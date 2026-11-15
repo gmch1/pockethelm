@@ -21,12 +21,15 @@ from their require() calls is always a real failure.
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PROTOCOL_VERSION = 1
 STEP_TIMEOUT = 30.0
@@ -98,6 +101,10 @@ class AcpClient:
             self.proc.stdin.flush()
 
     def request(self, method, params, timeout=STEP_TIMEOUT):
+        message_id, box = self.request_async(method, params)
+        return self.await_response(method, message_id, box, timeout)
+
+    def request_async(self, method, params):
         with self._lock:
             self._next_id += 1
             message_id = self._next_id
@@ -105,6 +112,9 @@ class AcpClient:
             self._pending[message_id] = box
         self._send_raw(json.dumps({"jsonrpc": "2.0", "id": message_id,
             "method": method, "params": params}))
+        return message_id, box
+
+    def await_response(self, method, message_id, box, timeout):
         deadline = time.monotonic() + timeout
         while not box and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -113,6 +123,10 @@ class AcpClient:
         if not box:
             raise ProbeFailure(f"{method}: no response within {timeout}s")
         return box[0]
+
+    def notify(self, method, params):
+        """Fire-and-forget notification; $/cancel_request reaches dsh this way."""
+        self._send_raw(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}))
 
     def notifications_for(self, session_id, since=0):
         picked = []
@@ -192,6 +206,27 @@ class Probe:
         return wrap
 
     def run(self):
+        if self.args.via_jump:
+            # Real-chain smoke per the task's P3 gate: [测试] session -> send -> cancel
+            # -> close. Also collects the first real-wire evidence for stopReason=cancelled.
+            self.step("boot")(self._boot)
+            self.step("initialize")(self._initialize)
+            self.step("list-first-page")(self._list_first_page)
+            self.step("session-new")(self._new_one)
+            self.step("model-cheapest-check")(self._model_check)
+            self.step("prompt-real-turn")(self._prompt_real)
+            self.step("prompt-cancel-turn")(self._prompt_cancel)
+            self.step("close-then-listed")(self._close_p3_listed)
+            self.step("stdin-eof-exit")(self._eof_exit)
+            failed = [r for r in self.results if r["status"] == "error"]
+            summary = {"dsh": self.args.dsh, "viaJump": True, "deployment": str(self.args.deployment),
+                "results": self.results, "failed": len(failed)}
+            (self.evidence / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+            self.raw_log.close()
+            if self.client is not None and self.client.proc.poll() is None:
+                self.client.close()
+            print(f"\nevidence: {self.evidence}\nfailed steps: {len(failed)}")
+            return 1 if failed else 0
         if self.args.forced_command:
             # Minimal read-only handshake through the deployed forced-command
             # path; never creates sessions in the real DSH_HOME.
@@ -216,7 +251,7 @@ class Probe:
         self.step("list-hides-active")(self._list_hides_active)
         self.step("invalid-cursor-rejected")(self._invalid_cursor)
         self.step("set-config-option")(self._set_config)
-        self.step("close-then-listed")(self._close_then_listed)
+        self.step("close-then-listed")(self._close_p3_listed)
         self.step("list-item-shape")(self._list_item_shape)
         self.step("resume-no-replay")(self._resume_no_replay)
         self.step("resume-cwd-mismatch")(self._resume_cwd_mismatch)
@@ -247,6 +282,24 @@ class Probe:
         return out.stdout.strip()
 
     def _boot(self):
+        if self.args.via_jump:
+            # P3 smoke: the real admin -> jump -> target SSH chain to the deployed
+            # dispatcher, exactly the phone's engine path minus the phone itself.
+            from pairing.config import load, DEFAULT_CONFIG
+            cfg = load(self.args.deployment or DEFAULT_CONFIG)
+            remote = "SSH_ORIGINAL_COMMAND=pockethelm-dsh-v1 exec " + shlex.quote(cfg["proxyPath"])
+            hop = "ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 " + \
+                shlex.quote(cfg["targetAlias"]) + " " + shlex.quote(remote)
+            argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                "-o", "ConnectTimeout=15", cfg["adminSsh"], hop]
+            env = os.environ.copy(); env.pop("DSH_HOME", None)
+            self.client = AcpClient(argv, env, self.workspace, self.evidence / "dsh-stderr.log")
+            self.client.raw_log = self.raw_log
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and self.client.proc.poll() is None:
+                time.sleep(0.05)
+            require(self.client.proc.poll() is None, "via-jump chain exited during boot, see dsh-stderr.log")
+            return f"via-jump pid {self.client.proc.pid}"
         if self.args.forced_command:
             # Simulate the sshd forced-command execution: the dispatcher matches
             # SSH_ORIGINAL_COMMAND and execs the registered engine launcher. This
@@ -275,6 +328,48 @@ class Probe:
             time.sleep(0.05)
         require(self.client.proc.poll() is None, "dsh exited during boot, see dsh-stderr.log")
         return f"pid {self.client.proc.pid}"
+
+    def _new_one(self):
+        response = self.client.request("session/new", {"cwd": str(self.workspace), "mcpServers": []})
+        result, error = result_payload(response)
+        require(error is None, f"session/new rejected: {error}")
+        session_id = result.get("sessionId")
+        require(bool(session_id), "session/new returned no sessionId")
+        self.sessions = {"s1": session_id}
+        self.config_options = result.get("configOptions")
+        (self.evidence / "session-new-result.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+        return {"sessionId": session_id}
+
+    def _model_check(self):
+        # Cost guard: the deployment default must stay the verified cheapest flash tier.
+        options = self.config_options or []
+        model = next((o for o in options if o.get("id") == "model"), None)
+        require(model is not None, "no model config option in session/new result")
+        current = model.get("currentValue") or ""
+        require("flash" in current.lower(), f"model is not the flash tier: {current}")
+        return {"currentValue": current}
+
+    def _prompt_cancel(self):
+        # dsh 0.2.2-rc.1 has no session/cancel method (live -32601 on 2026-11-15);
+        # cancellation is the JSON-RPC $/cancel_request notification with the prompt's id.
+        s1 = self.sessions["s1"]
+        message_id, box = self.client.request_async("session/prompt",
+            {"sessionId": s1, "prompt": [{"type": "text", "text": "从一数到十，每数一个停顿一秒"}]})
+        time.sleep(2.0)
+        self.client.notify("$/cancel_request", {"requestId": message_id})
+        response = self.client.await_response("session/prompt", message_id, box, PROMPT_TIMEOUT)
+        result, error = result_payload(response)
+        require(error is None, f"cancelled prompt returned an error: {error}")
+        stop = result.get("stopReason")
+        require(stop == "cancelled", f"stopReason after cancel is {stop!r}, expected 'cancelled'")
+        return {"stopReason": stop}
+
+    def _close_p3_listed(self):
+        self._close("s1")
+        listed = self._listed_ids()
+        require(self.sessions["s1"] in listed, "closed [测试] session did not reappear in list")
+        return {"visible": listed}
 
     def _list_first_page(self):
         response = self.client.request("session/list", {})
@@ -537,6 +632,10 @@ def main():
         help="configure this llm provider route in the probe profile (requires --keep-home)")
     parser.add_argument("--model", default=None,
         help="model id to select for --provider; requires --provider")
+    parser.add_argument("--via-jump", action="store_true",
+        help="P3 smoke over the real admin->jump->target SSH chain to the deployed dispatcher")
+    parser.add_argument("--deployment", default=None,
+        help="pairing deployment config for --via-jump (default ~/.config/pockethelm/deployment.json)")
     parser.add_argument("--forced-command", default=None,
         help="execute this deployed dispatcher (SSH_ORIGINAL_COMMAND=pockethelm-dsh-v1) "
              "instead of spawning dsh directly; runs a minimal read-only handshake")
@@ -544,6 +643,8 @@ def main():
     if args.evidence_dir is None:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         args.evidence_dir = str(Path.home() / f".local/state/pockethelm/dsh/probe-{stamp}")
+    if args.via_jump and (args.home != parser.get_default("home") or args.keep_home or args.page_size is not None or args.provider is not None):
+        parser.error("--via-jump runs against the real home over SSH; home/provider/page-size flags do not apply")
     if (args.page_size is not None or args.provider is not None) and not args.keep_home:
         parser.error("--page-size/--provider require --keep-home so the profile patch survives boot")
     if (args.model is None) != (args.provider is None):

@@ -26,8 +26,13 @@ class DshEngineClientTest {
         var promptResponse: JSONObject = JSONObject().put("stopReason", "end_turn")
         var promptError: Exception? = null
         var failNextWrite = false
+        val notifications = mutableListOf<Pair<String, JSONObject>>()
+        var nextFakeId = 0
+        override suspend fun writeNotification(method: String, params: JSONObject) {
+            notifications += method to params
+        }
         override suspend fun call(method: String, params: JSONObject, timeout: Long,
-            onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
+            onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject {
             if (failNextWrite && method == "session/prompt") { failNextWrite = false; throw IOException("pipe broken") }
             methods += method; this.params += params; order += "wire:$method"
             return when (method) {
@@ -43,8 +48,9 @@ class DshEngineClientTest {
                 "session/new" -> obj("sessionId" to "new-1", "configOptions" to configOptions())
                 "session/prompt" -> {
                     concurrentPrompts++; maxConcurrentPrompts = maxOf(maxConcurrentPrompts, concurrentPrompts)
+                    nextFakeId++
                     try {
-                        onDispatched?.invoke()
+                        onDispatched?.invoke("fake-id-$nextFakeId")
                         promptGate.await()
                         promptError?.let { throw it }
                         promptResponse
@@ -85,7 +91,7 @@ class DshEngineClientTest {
         // A mismatched server answers a different protocolVersion.
         val mismatch = object : RpcEndpoint by bad {
             override suspend fun call(method: String, params: JSONObject, timeout: Long,
-                onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject =
+                onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject =
                 if (method == "initialize") obj("protocolVersion" to 2) else bad.call(method, params, timeout, onResult, onDispatched)
         }
         val error = runCatching { DshEngineClient(origin, mismatch, CoroutineScope(SupervisorJob()), { _, _, _ -> }).handshake() }.exceptionOrNull()
@@ -185,10 +191,25 @@ class DshEngineClientTest {
         assertTrue(result is DshTurnResult.Rejected && result.code == -32602 && result.message.contains("already in flight"))
     }
 
-    @Test fun cancelCloseResumeUseSessionIdOnly() = runBlocking {
-        val fake = AcpFake(); val client = adapter(fake, mutableListOf())
+    @Test fun interruptSendsJsonRpcCancelForTheInFlightPromptOnly() = runBlocking {
+        val fake = AcpFake(); val outcomes = mutableListOf<Pair<String, DshTurnResult>>()
+        val client = adapter(fake, outcomes)
+        // No in-flight prompt: no cancel surface, and no request is written at all.
         client.interrupt(ref("s1"), "run", "cmd")
-        assertEquals("session/cancel", fake.methods.last()); assertEquals("s1", fake.params.last().optString("sessionId"))
+        assertTrue(fake.notifications.isEmpty())
+        // Dispatch a held prompt, then cancel: the notification must echo its wire id.
+        client.send(EngineMessage(ref("s1"), "cmd-1", "count")) { }
+        withTimeout(3000) { while (fake.maxConcurrentPrompts < 1) delay(10) }
+        client.interrupt(ref("s1"), "run", "cmd")
+        assertEquals(1, fake.notifications.size)
+        assertEquals("$/cancel_request", fake.notifications.single().first)
+        assertEquals("fake-id-1", fake.notifications.single().second.optString("requestId"))
+        fake.releasePrompts()
+        withTimeout(3000) { while (synchronized(outcomes) { outcomes.isEmpty() }) delay(10) }
+    }
+
+    @Test fun closeResumeUseSessionIdOnly() = runBlocking {
+        val fake = AcpFake(); val client = adapter(fake, mutableListOf())
         client.closeSession(ref("s1"))
         assertEquals("session/close", fake.methods.last())
         val options = client.resume(ref("s1", "/one"))

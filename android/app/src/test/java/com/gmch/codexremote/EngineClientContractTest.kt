@@ -16,13 +16,14 @@ class EngineClientContractTest {
         data class Request(val method: String, val params: JSONObject, val timeout: Long)
         val requests = mutableListOf<Request>()
         val order = mutableListOf<String>()
-        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
+        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject {
             requests += Request(method, params, timeout)
             val response = answer(method, params)
             onResult?.invoke(response)
             order += "next-event"
             return response
         }
+        override suspend fun writeNotification(method: String, params: JSONObject) {}
     }
     private fun codexWire() = Wire { method, _ -> when (method) {
         "thread/list" -> obj("data" to JSONArray().put(obj("id" to "s", "name" to "session", "cwd" to "/work", "updatedAt" to 1700000000L,

@@ -112,13 +112,14 @@ class ProtocolTest {
         val output = ByteArrayOutputStream()
         val client = RpcClient(source, output, {}, {})
         try {
-            var dispatched = false
+            var dispatchedId: String? = null
             val request = async { client.call("session/prompt", obj("sessionId" to "s"),
-                timeout = 5000, onDispatched = { dispatched = true }) }
+                timeout = 5000, onDispatched = { dispatchedId = it }) }
             withTimeout(3000) { while (output.toString().lines().none { it.contains("session/prompt") }) delay(5) }
-            assertTrue(dispatched)
             assertFalse(request.isCompleted)
             val id = JSONObject(output.toString().lines().first { it.contains("session/prompt") }).getString("id")
+            // The callback carries the frame's request id — that is what $/cancel_request echoes.
+            assertEquals(id, dispatchedId)
             server.write(("{\"id\":\"$id\",\"result\":{\"stopReason\":\"end_turn\"}}\n").toByteArray()); server.flush()
             assertEquals("end_turn", request.await().string("stopReason"))
         } finally { client.close(); server.close(); source.close() }

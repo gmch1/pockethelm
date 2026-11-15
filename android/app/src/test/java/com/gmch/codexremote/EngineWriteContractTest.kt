@@ -14,10 +14,11 @@ class EngineWriteContractTest {
     private class Wire(val answer: (String, JSONObject) -> JSONObject) : RpcEndpoint {
         val methods = mutableListOf<String>()
         val params = mutableListOf<JSONObject>()
-        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
+        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject {
             methods += method; this.params += params
             return answer(method, params).also { onResult?.invoke(it) }
         }
+        override suspend fun writeNotification(method: String, params: JSONObject) {}
     }
     private fun origin(id: String) = EngineOrigin("env", id, "one")
     private fun attached(runtime: String) = obj("approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"),

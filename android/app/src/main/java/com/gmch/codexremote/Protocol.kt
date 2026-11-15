@@ -225,7 +225,7 @@ class RpcClient(
     override suspend fun call(
         method: String, params: JSONObject, timeout: Long,
         onResult: (suspend (JSONObject) -> Unit)?,
-        onDispatched: (() -> Unit)?
+        onDispatched: ((requestId: String) -> Unit)?
     ): JSONObject {
         check(!closed) { "连接已关闭" }
         val id = serial.incrementAndGet().toString()
@@ -273,7 +273,7 @@ class RpcClient(
                             // The callback must stay non-blocking — it only completes latches.
                             synchronized(writeState) {
                                 written.set(true)
-                                onDispatched?.invoke()
+                                onDispatched?.invoke(id)
                             }
                             }
                         }
@@ -307,6 +307,9 @@ class RpcClient(
 
     /** Answer a server-initiated request. The id must be echoed back verbatim, including type. */
     suspend fun respond(id: Any, result: JSONObject) = write(obj("id" to id, "result" to result))
+
+    override suspend fun writeNotification(method: String, params: JSONObject) =
+        write(obj("jsonrpc" to "2.0", "method" to method, "params" to params))
 
     suspend fun write(message: JSONObject) {
         val budget = minOf(45_000L, currentCoroutineContext()[RecoveryDeadline]?.remainingMillis() ?: 45_000L)

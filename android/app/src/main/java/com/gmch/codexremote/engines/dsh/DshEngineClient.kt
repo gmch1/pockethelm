@@ -28,7 +28,8 @@ internal class DshEngineClient(
     init { require(origin.engine == "dsh") }
     override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, false)
     override val operations = setOf(EngineOperation.Create, EngineOperation.Send, EngineOperation.Interrupt)
-    private val prompts = ConcurrentHashMap<String, String>() // sessionId -> in-flight commandId
+    private class PromptHandle(val commandId: String, @Volatile var wireId: String? = null)
+    private val prompts = ConcurrentHashMap<String, PromptHandle>() // sessionId -> in-flight prompt
 
     fun session(sessionId: String, cwd: String) = EngineSessionRef(origin, sessionId, cwd)
 
@@ -78,17 +79,21 @@ internal class DshEngineClient(
         require(message.commandId.isNotBlank() && message.text.isNotBlank()) { "请输入消息" }
         check(message.attachments.isEmpty()) { "dsh 引擎一期不支持图片发送" }
         val sessionId = message.session.nativeId
-        check(prompts.putIfAbsent(sessionId, message.commandId) == null) { "该会话已有在途任务" }
+        val handle = PromptHandle(message.commandId)
+        check(prompts.putIfAbsent(sessionId, handle) == null) { "该会话已有在途任务" }
         val written = CompletableDeferred<Unit>()
         try {
             beforeDispatch()
-        } catch (t: Throwable) { prompts.remove(sessionId, message.commandId); throw t }
+        } catch (t: Throwable) { prompts.remove(sessionId, handle); throw t }
         scope.launch {
             try {
                 val response = rpc.call("session/prompt",
                     obj("sessionId" to sessionId, "prompt" to textArray(message.text)),
-                    timeout = PROMPT_TIMEOUT, onDispatched = { written.complete(Unit) })
-                prompts.remove(sessionId, message.commandId)
+                    timeout = PROMPT_TIMEOUT, onDispatched = { wireId ->
+                        handle.wireId = wireId
+                        written.complete(Unit)
+                    })
+                prompts.remove(sessionId, handle)
                 onTurnOutcome(message.session, message.commandId, DshTurnResult.Responded(response.string("stopReason")))
             } catch (t: Throwable) {
                 // R18: on disconnect the scope is cancelled first, so this Lost branch is
@@ -96,7 +101,7 @@ internal class DshEngineClient(
                 // timeout); the disconnect path itself marks UNCERTAIN in the ViewModel.
                 val dispatched = written.isCompleted
                 written.completeExceptionally(t)
-                prompts.remove(sessionId, message.commandId)
+                prompts.remove(sessionId, handle)
                 val result = when {
                     !dispatched -> DshTurnResult.WriteIncomplete(t.message ?: t.javaClass.simpleName)
                     t is RpcException -> DshTurnResult.Rejected(t.code, t.message.orEmpty())
@@ -109,10 +114,16 @@ internal class DshEngineClient(
         return EngineReceipt(message.commandId, ReceiptDelivery.Accepted, message.session)
     }
 
-    /** Cancel is an independent request: an in-flight prompt never blocks it (review R1). */
+    /**
+     * Cancel the in-flight prompt. dsh 0.2.2-rc.1 has no session/cancel method (live
+     * -32601, P3 2026-11-15): cancellation is the JSON-RPC `$/cancel_request`
+     * notification carrying the prompt's request id. With no in-flight prompt there is
+     * no cancel surface, so this is a no-op — the UI gates the button on local state.
+     */
     override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {
         validate(session, null)
-        rpc.call("session/cancel", obj("sessionId" to session.nativeId), timeout = 30_000)
+        val wireId = prompts[session.nativeId]?.wireId ?: return
+        rpc.writeNotification("$/cancel_request", obj("requestId" to wireId))
     }
 
     override suspend fun rename(session: EngineSessionRef, title: String) =
