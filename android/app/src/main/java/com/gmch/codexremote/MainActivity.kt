@@ -137,7 +137,6 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
 @Composable
 private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, String) -> Unit) {
     val session = state.selected!!
-    var steer by rememberSaveable(session.id) { mutableStateOf(false) }
     var confirmUncertain by remember { mutableStateOf(false) }
     // Only this thread's approvals render here; other threads keep their cards in state.
     val approvals = state.approvals.filter { it.threadId == session.id }
@@ -167,7 +166,7 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
         val pickImage = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
         ChatComposer(state.draft, vm::draft, state.sending,
             state.connected && !state.busy && !state.sending && !state.attachmentsBusy && (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null,
-            steer, { steer = it }, { vm.send(steer && session.runtime == "active") },
+            { vm.send(false) },
             attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
             canAttach = !state.attachmentsBusy && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending,
             attach = pickImage,

@@ -38,7 +38,7 @@ data class ZcodeState(
     val historyLoading: Boolean = false, val historyError: String? = null, val sending: Boolean = false,
     val outgoing: List<OutgoingMessage> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(), val phase: String = "", val executionId: String = "",
-    val interactionCount: Int = 0, val draft: String = "", val delivery: String = "queue",
+    val interactionCount: Int = 0, val draft: String = "",
     val quota: String = "点击读取额度", val quotaSummary: String = "额度 ▾", val pending: Boolean = false, val pendingUnknown: Boolean = false,
     val commandInFlight: Boolean = false,
     val notice: String = "", val beforeRow: Double? = null, val logEpoch: String = "", val revision: Long = 0,
@@ -700,7 +700,6 @@ class ZcodeViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(draft = value) }
         mutable.value.selected?.let { vault.put(key("draft", it.id), value) }
     }
-    fun delivery(value: String) { mutable.update { it.copy(delivery = value) } }
     private data class SnapshotVersion(val epoch: String, val revision: Long, val retired: Set<String> = emptySet())
     private val snapshotVersions = HashMap<String, SnapshotVersion>()
     private val snapshotRequests = HashMap<String, Long>()
@@ -849,8 +848,7 @@ class ZcodeViewModel(app: Application) : AndroidViewModel(app) {
             // params are assembled only afterwards — refs exist exclusively after upload.
             if (attachments.isNotEmpty()) uploadAttachments(session)
             check(gen == generation && ownerSelection == attachmentSelection) { "会话已切换，消息尚未发送" }
-            val request = EngineMessage(ref, commandId, text,
-                if (state.delivery == "guide") MessageDelivery.Steer else MessageDelivery.Queue,
+            val request = EngineMessage(ref, commandId, text, MessageDelivery.Queue,
                 choice = choice, attachments = attachments.map { item ->
                     EngineAttachment(ref, attachmentRefs[item.id] ?: error("图片尚未上传完成：${item.displayName}"),
                         item.fileName, item.mime, item.bytes.toLong())

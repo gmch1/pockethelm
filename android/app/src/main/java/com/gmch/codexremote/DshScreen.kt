@@ -83,7 +83,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         state.agentVersion.ifBlank { "版本" }, { settings = true }, { showVersion = true })
                     ChatComposer(state.draft, vm::draft, state.sending,
                         state.connected && !state.busy && !state.sending && state.draft.isNotBlank(),
-                        false, {}, vm::send, insertAvailable = false)
+                        vm::send)
                 }
             }
         }

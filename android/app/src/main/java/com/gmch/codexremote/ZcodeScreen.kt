@@ -108,7 +108,7 @@ internal fun ZcodeScreen(vm: ZcodeViewModel, app: AppViewModel) {
                     val pickImage = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
                     ChatComposer(state.draft, vm::draft, state.sending,
                         state.connected && !state.busy && !state.pending && !state.sending && !state.attachmentsBusy && (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.selection != null,
-                        state.delivery == "guide", { vm.delivery(if (it) "guide" else "queue") }, vm::send,
+                        vm::send,
                         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
                         canAttach = state.attachmentsEnabled && !state.attachmentsBusy
                             && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending && !state.busy,

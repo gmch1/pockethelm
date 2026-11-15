@@ -389,10 +389,9 @@ internal fun rememberAttachmentPicker(scope: () -> String,
 
 @Composable
 internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
-    insert: Boolean, changeInsert: (Boolean) -> Unit, send: () -> Unit,
+    send: () -> Unit,
     attachments: List<ChatAttachment> = emptyList(), attachmentsBusy: Boolean = false,
-    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {},
-    insertAvailable: Boolean = true) {
+    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {}) {
     val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
     var editing by remember { mutableStateOf(false) }
     Surface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp),
@@ -416,22 +415,8 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Bool
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val mode = if (insert) "插入" else "排队"
-                // Engines without an insert/queue mode (dsh ACP) hide the toggle entirely.
-                if (insertAvailable) Box(Modifier.width(64.dp).height(48.dp).focusProperties { canFocus = false }
-                    .semantics { contentDescription = "发送方式"; stateDescription = mode }
-                    .clickable(role = Role.Button, onClickLabel = if (insert) "切换为排队" else "切换为插入") { changeInsert(!insert) },
-                    contentAlignment = Alignment.Center) {
-                    Surface(Modifier.fillMaxWidth().height(28.dp), shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center) {
-                            Text(mode, fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Outlined.SwapVert, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+                // 2026-11-15: the 排队/插入 toggle is gone — sending always takes the engine's
+                // default delivery; "send it now" lives on the queued message's own actions.
                 IconButton(attach, enabled = canAttach, modifier = Modifier.size(40.dp)
                     .semantics { contentDescription = "添加图片" }) {
                     if (attachmentsBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
