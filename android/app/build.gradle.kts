@@ -12,8 +12,8 @@ android {
         applicationId = "com.gmch.codexremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "0.4.29"
+        versionCode = 40
+        versionName = "0.4.30"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

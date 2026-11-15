@@ -350,14 +350,17 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 try { adapter.closeSession(EngineSessionRef(adapter.origin, open.id, open.cwd)) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { } // Close failure only keeps the session hidden until reconnect.
+                if (epoch == generation) activeIds.remove(open.id)
                 // D10: the projection is the only copy of this conversation (dsh never
                 // replays); closing unloads the server session, never the local transcript.
-                if (epoch == generation) activeIds.remove(open.id)
+                // Refresh strictly AFTER the unload — the server hides active sessions, so
+                // a list read racing ahead of close would drop this session until the next
+                // manual refresh (P3 device finding, relisted flake).
+                if (epoch == generation) loadSessions()
             }
         }
         mutable.update { it.copy(selected = null, items = emptyList(), outgoing = emptyList(), queue = emptyList(),
             draft = "", historyHint = false, notice = "", config = emptyList(), promptInFlight = false) }
-        if (mutable.value.connected) loadSessions()
     }
 
     fun create(path: String) = action {

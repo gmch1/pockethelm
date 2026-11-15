@@ -22,60 +22,70 @@ class DshDeviceIntegrationTest {
         const val TEST_CWD = "/tmp/pockethelm-dsh-p3"
     }
 
-    @Test fun pairedDshFullFlow() = runBlocking {
+    @Test fun pairedDshFullFlow(): Unit = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as android.app.Application
         val vault = Vault(app)
         assumeTrue("Paired device profile is not installed", vault.get("profile") != null)
         lateinit var vm: DshViewModel
         fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
-        suspend fun awaitState(test: (DshState) -> Boolean) = withTimeout(120_000) {
-            while (!test(vm.state.value)) {
-                vm.state.value.error?.let { error(it) }; delay(100)
+        fun snapshot(s: DshState) = "conn=${s.connected} busy=${s.busy} sel=${s.selected?.id?.take(8)} " +
+            "items=${s.items.size} out=[${s.outgoing.joinToString { "${it.state}:${it.receipt.ifBlank { "-" }}" }}] " +
+            "queue=${s.queue.size} inFlight=${s.promptInFlight} sending=${s.sending} cfg=${s.config.size} fresh=${s.sessionsFresh}"
+        // Each wait names its step; a timeout surfaces the full state snapshot.
+        suspend fun awaitState(step: String, test: (DshState) -> Boolean) {
+            try {
+                withTimeout(120_000) {
+                    while (!test(vm.state.value)) {
+                        vm.state.value.error?.let { error("$step: $it") }
+                        delay(100)
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                error("$step timed out; state: ${snapshot(vm.state.value)}")
             }
         }
         onMain { vm = DshViewModel(app); vm.enter() }
         try {
             // Connect + flat list; rows carry no time (the engine has none).
-            awaitState { it.connected && !it.busy && it.sessionsFresh }
+            awaitState("connect+list") { it.connected && !it.busy && it.sessionsFresh }
             assertTrue(vm.state.value.agentVersion.isNotBlank())
-            val created: DshSessionRow
             onMain { vm.create(TEST_CWD) }
-            awaitState { !it.busy && it.selected?.cwd == TEST_CWD && it.config.isNotEmpty() }
-            created = DshSessionRow(vm.state.value.selected!!.id, TEST_CWD)
+            awaitState("create") { !it.busy && it.selected?.cwd == TEST_CWD && it.config.isNotEmpty() }
+            val created = DshSessionRow(vm.state.value.selected!!.id, TEST_CWD)
             // Cost guard: the deployment default must stay the verified cheapest tier.
             val model = vm.state.value.config.first { it.id == "model" }
             assertTrue("model not the flash tier: ${model.currentValue}", model.currentValue.contains("flash", true))
             // One real turn with live output.
             onMain { vm.draft("回复 POCKETHELM_DSH_OK"); vm.send() }
-            awaitState { !it.sending && it.outgoing.any { row -> row.state == OutgoingState.ACCEPTED } }
-            awaitState { it.items.any { row -> row.kind == "agentMessage" && row.text.contains("POCKETHELM_DSH_OK") } }
+            awaitState("turn1-accepted") { !it.sending && it.outgoing.any { row -> row.state == OutgoingState.ACCEPTED } }
+            awaitState("turn1-output") { it.items.any { row -> row.kind == "agentMessage" && row.text.contains("POCKETHELM_DSH_OK") } }
             // Queue a message behind a long turn, then interrupt it ($/cancel_request on the wire).
             onMain { vm.draft("从一数到十，每数一个停顿一秒"); vm.send() }
-            awaitState { it.promptInFlight }
+            awaitState("turn2-inflight") { it.promptInFlight }
             onMain { vm.draft("回复 ok"); vm.send() }
-            awaitState { it.queue.isNotEmpty() && it.outgoing.any { row -> row.state == OutgoingState.QUEUED } }
+            awaitState("queued-bubble") { it.queue.isNotEmpty() && it.outgoing.any { row -> row.state == OutgoingState.QUEUED } }
             onMain { vm.stop() }
-            awaitState { it.outgoing.any { row -> row.receipt == "已中断" } }
+            awaitState("interrupted") { it.outgoing.any { row -> row.receipt == "已中断" } }
             // A cancelled turn pauses the queue; explicit 立即发送 resumes the head.
             onMain { vm.promoteQueued(vm.state.value.queue.first()) }
-            awaitState { !it.busy && it.outgoing.any { row -> row.state == OutgoingState.ACCEPTED && row.receipt == "已完成" && row.text == "回复 ok" } }
+            awaitState("resumed-complete") { !it.busy && it.outgoing.any { row -> row.state == OutgoingState.ACCEPTED && row.receipt == "已完成" && row.text == "回复 ok" } }
             // Config switching is per-session and reflects the server state.
             onMain { vm.setConfig("reasoning_effort", "high") }
-            awaitState { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue == "high" }
+            awaitState("effort-high") { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue == "high" }
             onMain { vm.setConfig("reasoning_effort", "") }
-            awaitState { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue.isEmpty() }
+            awaitState("effort-default") { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue.isEmpty() }
             // close-on-back: the session reappears in the list and the transcript survives.
             onMain { vm.back() }
-            awaitState { it.selected == null }
-            awaitState { it.sessionsFresh && it.sessions.any { row -> row.id == created.id } }
+            awaitState("back") { it.selected == null }
+            awaitState("relisted") { it.sessionsFresh && it.sessions.any { row -> row.id == created.id } }
             onMain { vm.open(vm.state.value.sessions.first { row -> row.id == created.id }) }
-            awaitState { it.selected?.id == created.id && it.config.isNotEmpty() && it.historyHint }
+            awaitState("reopen") { it.selected?.id == created.id && it.config.isNotEmpty() && it.historyHint }
             assertTrue("transcript lost after back+reopen (D10)",
-                vm.state.value.items.any { row -> row.kind == "agentMessage" && row.text.contains("POCKETHELM_DSH_OK") })
+                vm.state.value.items.any { row -> row.kind == "agentMessage" && row.text.contains("POCKETHELM_DSH_OK") } )
             // Honest cleanup boundary: unload only; the [测试] session stays on disk.
             onMain { vm.back() }
-            awaitState { it.selected == null }
+            awaitState("final-back") { it.selected == null }
         } finally { onMain { vm.leave() } }
     }
 }

@@ -1,6 +1,6 @@
 # DeepSeek dsh 引擎接入（ACP 入口）
 
-状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21 + 回看 D10–D18）；P3 已完成并通过 G3（含 F1/F2 真机发现与修复）；P4 发布待用户指示。
+状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21 + 回看 D10–D18）；P3 已完成并通过 G3（含 F1–F3 真机发现与修复）；P4 发布执行中（见商店发布记录）。
 
 ## 需求与验收
 
@@ -236,6 +236,12 @@
 - 版本递增、release 构建、`apkanalyzer manifest debuggable` 与签名核验、上传商店并验证索引与下载包（沿用既有授权与流程，发布时机经用户确认）。
 - G4 通过标准：商店版本、索引与实际下载包哈希一致，发布记录回写本文档。
 
+#### P4 实施记录（2026-11-16）
+
+- **发行复验期间发现并修复 F3（close/刷新竞态）**：back() 原 fire-and-forget close 后立即同步 loadSessions()，列表读取在服务端与 close 竞态——active 会话被隐藏，退出的会话不进列表（上一轮通过属时序运气；本轮 instrument-0.4.30.txt `relisted` 超时复现，靠测试新加的步骤标签+状态快照定位）。修复：loadSessions() 移入 close 协程成功路径之后。**R27（已知取舍）**：loadSessions 的在途守卫（listJob 活跃时直接 return）在并发刷新时可能丢弃 close 后的补偿刷新，风险低（在途结果多已含该会话），下轮可改 pending 标志补偿。
+- **dsh 发行复核（R26/R27）**：R26（blocker）README/SECURITY 版本口径陈旧（首行 0.4.18、ZCode 段 0.4.1/11、SECURITY 标题 0.2.x）——按本次交付一并修正为 0.4.30 / 去版本化 / 改"自 0.4.1 起"；R27 记录如上；竞态修复与文档事实性复核全部通过，评审明确"修正后直接提交上传，无需回复核"。
+- 发行产物：`app-release.apk` SHA-256 **aff2bf2484b30f9cb5bbe252c8f7f24dd97edefbdcbf96829fa62abfa4501126**，versionCode 40 / versionName 0.4.30，签名 54c2508d… 不变，badging 正常（icon 无 422 风险）、非 debuggable。JVM 190/0/1；129 以该包安装（哈希一致）复跑三类真机 **OK (3 tests)**（证据 `~/.local/state/pockethelm/dsh/p3-device/instrument-0.4.30-final.txt`）。
+
 ### 二期候选（本次不做）
 
 历史回放（评估 dsh `session-persistence`/`session-projection` 公开包做只读导出助手，或等待上游 ACP 回放能力）、额度展示、重命名（2026-11-15 设计回看 D15：可提前做客户端本地别名，存 vault）、图片实发、目录浏览器、跨引擎统一队列语义。
@@ -306,4 +312,4 @@ P2 代码 review（dsh 会话，2026-11-15，实现完成后）：
 
 ## 发布或完成
 
-（待发布时填写。）
+（0.4.30 发布记录见下方「0.4.30 商店发布记录」。）

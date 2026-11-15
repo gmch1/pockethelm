@@ -1,6 +1,6 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。当前版本 0.4.18，协议按 Codex CLI 0.165.0 验证。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。当前版本 0.4.30，协议按 Codex CLI 0.165.0 验证。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
@@ -154,7 +154,7 @@ python3 scripts/zcode/install.py
 
 安装覆盖私有部署配置指定的 forced-command 入口，只有精确命令 `pockethelm-zcode-v1` 路由到 ZCode；其余请求保留原来的 Codex proxy。原始 SSH 命令从不求值。既有扫码设备无需重新配对。以后再次执行 `pair.py --deploy` 会恢复 Codex 入口，需要重新执行上述安装命令。
 
-ZCode 通过原 App 更新提供，保留包名 `com.gmch.codexremote`、签名、配对和本地数据。使用上述 release 构建和发布流程；界面中保留「ZCode · 实验」标记。版本 0.4.1 / versionCode 11。
+ZCode 通过原 App 更新提供，保留包名 `com.gmch.codexremote`、签名、配对和本地数据。使用上述 release 构建和发布流程；界面中保留「ZCode · 实验」标记（ZCode 集成自 0.4.1 起）。
 
 目前支持：
 
@@ -185,3 +185,34 @@ ZCode 通过原 App 更新提供，保留包名 `com.gmch.codexremote`、签名�
 可选实机测试通过 `-PpockethelmTestBuildType=release :app:assembleReleaseAndroidTest` 构建，仅在专用测试安装的私有目录放入短期 `pairing-qr.png` 和自己的 `zcode-test-target.json` 后运行 `ZcodeDeviceIntegrationTest`。测试包不发布。二维码图片导入增加纯二维码解码回退，覆盖某些高密度图像定位失败的情况。
 
 图片真实模型 smoke 使用 `scripts/image_e2e.py`，必须显式传入引擎、`--model`、ZCode 的 `--provider` 和 `--cost-evidence` 私有 JSON（字段见脚本 `--help`）；先核实视觉能力及最低适用费用。ZCode 合成 JPEG 生成需要 Pillow，建议装在仓库外 venv。脚本会确认回合停止后归档 Codex / 原生删除 ZCode 测试会话；ZCode 首条带 `[测试]` 的图片消息持久化后立即原生改名并读回确认；命名失败不会重发消息，仍进入停止与清理。确认停止后，Codex 即使归档失败也会继续精确删图并汇总错误；无法确认停止时保留文件。
+
+## DeepSeek dsh 集成
+
+`main` 之后的版本包含独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。按开发机 dsh **0.2.2-rc.1**（ACP v1）验证；dsh 为 pre-1.0，升级后必须重跑协议探针与真机冒烟（`python3 scripts/dsh/probe.py` 与 `--via-jump`）。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
+
+```text
+手机 → 原有 SSH 链路 → forced-command dispatcher → pockethelm-dsh-v1 → acp-entry → dsh --profile acp
+```
+
+dsh 是公开 ACP 协议，**不需要桥接器**：手机直接与 dsh 的 JSON-RPC stdio 服务对话（换行分帧）。开发机部署：
+
+```sh
+python3 scripts/dsh/install.py
+# 生成 launcher ~/.local/share/pockethelm/dsh/acp-entry（node PATH 注入、managed patch 保护）
+# 注册 engineEndpoints 路由 pockethelm-dsh-v1；zcode / codex 路由不受影响
+```
+
+- 部署前需有一次可写 `DSH_HOME` 的 `dsh --profile acp` 首跑完成 profile 初始化；用户层 `cordis.patch.yml` 必须写完整 acp 配置（同 id 条目整体替换，不是合并），provider/model 用本机实际可用路由。
+- 既有配对设备无需重新扫码；dsh 凭据（如 token plan）留在开发机凭据服务。
+
+目前支持：平铺会话列表（服务端摘要仅 sessionId/cwd，标题由客户端从目录合成，无时间字段，不显示时间）、手输绝对路径新建会话（附最近路径）、发送并实时查看流式输出、工具一行折叠、本地串行排队（dsh 每会话仅一个在途 prompt；同会话严格 FIFO，排队项可移出/提前，跨会话互不阻塞）、打断（JSON-RPC `$/cancel_request`，服务端无 `session/cancel` 方法）、模型与推理档位按会话切换并断言服务端生效、权限请求应答（仅 allow-once/reject-once，cancelled 不视为拒绝）。
+
+边界：
+
+- **历史不回放**：dsh ACP 不提供回放，打开既有会话仅显示本次连接后的新活动；返回列表再进入时已见内容保留在内存投影中，断连不丢失（重启 App 后仅新活动可见）。
+- **无会话删除/重命名**：dsh 未实现 ACP delete；close 仅从进程卸载会话（磁盘保留，重连后列表可见）。真机测试的 `[测试]` 会话因此残留，属已知引擎限制。
+- 发送回执语义：断连或结果未知时进入「结果待确认」，绝不自动重发；dsh 无命令查询面，只能手动核对后解除。`end_turn` 零输出按「已结束，无输出」防御显示（服务端会把 blocked/error 压平为 end_turn）。
+- 图片发送二期（能力协商值仅记录不显示入口）；额度展示、目录浏览器、usage 明细未接入。
+- ACP 面等同开发账号全权（与 Codex/ZCode YOLO 同级），forced-command 路由是唯一入口约束。
+
+测试：`python3 -m unittest discover -s scripts/dsh`；协议/链路探针 `python3 scripts/dsh/probe.py`（支持 `--run-turn`、`--page-size`、`--forced-command`、`--via-jump`）。真机 `DshDeviceIntegrationTest` 覆盖配对连接、`[测试]` 会话全流程（真实回合、排队、打断、续发、切换、close 重现、投影保留）。任务记录见 `docs/tasks/2026-11-11-dsh-acp-engine.md`。

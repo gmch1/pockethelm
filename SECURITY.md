@@ -2,13 +2,14 @@
 
 PocketHelm is a personal remote-control client for a privileged development workflow. Valid device credentials can use the development account's Codex capabilities. The YOLO policy is intentional; it is not a multi-tenant sandbox.
 
-## Controls in 0.2.x
+## Controls
 
 - Empty client defaults. Private administrator configuration lives outside the repository and must be owner-only (0600).
 - Profile and host keys are delivered through an authenticated, pinned SSH enrollment channel. The phone generates its own key. Administrator keys and Codex login credentials are never distributed.
 - Enrollment tickets expire after five minutes and bind one public key. A stolen unbound ticket is a credential: anyone holding it may enroll first.
 - Permanent jump access uses a dedicated unprivileged account. Server configuration restricts TCP forwarding to local forwarding to the configured destination, denies remote listeners and Unix socket forwarding, and denies shell, PTY, agent and X11 access.
 - Target access uses a forced Codex proxy command. The target operating-system account, not the UI's default project directory, defines the access boundary.
+- Engine endpoints behind the same forced command are equally privileged: the ZCode bridge and the dsh ACP launcher (`pockethelm-dsh-v1` → `dsh --profile acp`) each expose the development account's full agent capability, the same YOLO level as Codex. dsh provider credentials (e.g. token plans) stay in the dev machine's credential service and are never sent to the phone; the launcher registry maps fixed route names to absolute argv and never evaluates phone-supplied shell text. The ACP surface has no session deletion, so revoking a phone key does not erase sessions it created.
 - Durable device intent precedes permanent authorization. Re-pairing retains every recorded target route, including the previous single-target ledger format. All enrollment/revocation operations share a process lock. Retries reconcile grants; revocation tombstones prevent delayed grants from resurrecting a revoked key. The jump entry is removed before all target cleanups are attempted. An offline target leaves the device in `revoking` without preventing other targets from being cleaned up; `revoked` requires success on every target.
 - Release builds are not debuggable. Signing inputs and actual device artifacts are excluded from the source tree. The existing private installation certificate is retained for upgrade compatibility; certificate subject text does not determine whether an APK is debuggable.
 - Device private keys and cached configuration are encrypted using Android Keystore AES-GCM with field-bound AAD. Backup and device-transfer extraction are disabled. This does not protect a running app from a fully compromised device.
