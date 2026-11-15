@@ -92,6 +92,29 @@ class DshOutboxTest {
         assertEquals("c2", effect.nextDispatch!!.item.commandId)
     }
 
+    @Test fun pausedQueueKeepsFifoAndExplicitContinueDispatchesHead() {
+        // D16 invariant: the wire slot always goes to the OLDEST item — nothing ever
+        // leapfrogs a paused queue, and nothing is left silently hanging.
+        val outbox = DshOutbox()
+        outbox.offer("s1", item("c1")); outbox.offer("s1", item("c2"))
+        val effect = outbox.settle("s1", "c1", DshTurnResult.Responded("cancelled"), true)!!
+        assertNull(effect.nextDispatch) // cancelled pauses the queue
+        // Explicit continue takes the head while idle.
+        assertEquals("c2", outbox.dispatchHead("s1")!!.commandId)
+        assertEquals(0, outbox.queued("s1").size)
+        assertNull(outbox.dispatchHead("s1")) // busy again
+        // A fresh send while the head is running queues behind FIFO order.
+        assertNull(outbox.offer("s1", item("c3")))
+        // Cancel again, then a NEW send must dispatch the OLD head, not itself.
+        outbox.settle("s1", "c2", DshTurnResult.Responded("cancelled"), true)
+        val dispatch = outbox.offer("s1", item("c4"))
+        assertEquals("c3", dispatch!!.item.commandId)
+        assertEquals(listOf("c4"), outbox.queued("s1").map { it.commandId })
+        // Normal completion resumes FIFO automatically.
+        val resumed = outbox.settle("s1", "c3", DshTurnResult.Responded("end_turn"), true)!!
+        assertEquals("c4", resumed.nextDispatch!!.item.commandId)
+    }
+
     @Test fun disconnectKeepsInFlightForUncertainMarkingAndFailsUndispatched() {
         val outbox = DshOutbox()
         outbox.offer("s1", item("c1")); outbox.offer("s1", item("c2")); outbox.offer("s1", item("c3"))

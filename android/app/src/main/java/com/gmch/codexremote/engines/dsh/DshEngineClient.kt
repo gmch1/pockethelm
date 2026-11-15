@@ -161,9 +161,10 @@ internal class DshEngineClient(
     }
 
     companion object {
-        // Backstop only (design review D14): long agent turns are legitimate, so this
-        // must sit far above realistic task length; real loss detection is the transport
-        // onClosed path. A timeout settles UNCERTAIN while the server may still stream.
+        // Backstop only (design review D14/D17): long agent turns are legitimate, so this
+        // must sit far above realistic task length. Hitting it only settles the client
+        // side as UNCERTAIN — it neither interrupts the server-side turn nor closes the
+        // connection (the frame was already written); real loss detection is onClosed.
         val PROMPT_TIMEOUT = 4 * 60 * 60_000L
         val CLOSE_TIMEOUT = 30_000L
     }

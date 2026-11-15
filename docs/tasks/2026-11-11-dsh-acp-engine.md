@@ -228,7 +228,7 @@
 
 ### 二期候选（本次不做）
 
-历史回放（评估 dsh `session-persistence`/`session-projection` 公开包做只读导出助手，或等待上游 ACP 回放能力）、额度展示、重命名、图片实发、目录浏览器、跨引擎统一队列语义。
+历史回放（评估 dsh `session-persistence`/`session-projection` 公开包做只读导出助手，或等待上游 ACP 回放能力）、额度展示、重命名（2026-11-15 设计回看 D15：可提前做客户端本地别名，存 vault）、图片实发、目录浏览器、跨引擎统一队列语义。
 
 ## 风险与既定取舍
 
@@ -288,6 +288,9 @@ P2 代码 review（dsh 会话，2026-11-15，实现完成后）：
 - **D13 适配器生命周期双模式（建议，已注释）**：dsh 每连接一例（正确，因持连接级状态）、ZCode 每次新建（侥幸无状态）——`ZcodeViewModel.sessionClient()` 加注释：引入实例状态前必须改每连接单例。记为已知不一致。
 - **D14 prompt 30 分钟超时缺依据（建议，已修复）**：长 agent 任务超 30 分钟不罕见，超时会“时间线仍在更新、气泡却待确认”。PROMPT_TIMEOUT 提到 4 小时仅作兜底；真正断连判定靠传输层 onClosed。
 - **D15 一期砍掉项复核（记录）**：图片发送/usage/目录浏览器维持推迟；**重命名可提前**——仅能做客户端本地别名（存 vault），列为下一个小需求候选（缓解同目录标题重复）。
+- **D16 暂停队列的 FIFO 不变量（收尾复看新增，已修复）**：原 offer 在空闲时直接派发新消息，会插队悬挂暂停队列的旧项；promote 只重排不派发，“立即发送”在暂停态点击无效。修复：offer 改为“入队后派发最旧项”（严格 FIFO，wire 槽位永远给队首）；DshOutbox 增 dispatchHead（显式续发），VM.promoteQueued 在空闲时自动续发队首。新增 DshOutboxTest.pausedQueueKeepsFifoAndExplicitContinueDispatchesHead。
+- **D17 超时注释与事实不符（收尾复看新增，已修复）**：超时只结算客户端为 UNCERTAIN，不断连接、不打断服务端回合（写已完成时 abandonWrite 不判死连接）——注释按此改写。
+- **D18 在途行挂载队列按钮（收尾复看新增，核实不适用）**：QueuedItemActions 仅在 row.queued 分支渲染，在途行（outgoing 分支）无按钮；无需改动。
 
 - 评审最终结论（2026-11-15 复看后）：**代码 review 通过**。R13 修复被确认建立真实 happens-before（beforeDispatch 同步 await 先于 scope.launch 写帧），两条新增测试为真实回归守卫；R14–R16/R18/R19/R21 复核到位；R17/R20 处置获认可。评审方独立复跑 JVM 186/0/1（含新增两条用例实际执行核对）与 Python 套件 10/10、78/78。评审沙箱产生的临时 Gradle 缓存 `android/.local-gradle/`（约 2GB）已删除，未入库。
 

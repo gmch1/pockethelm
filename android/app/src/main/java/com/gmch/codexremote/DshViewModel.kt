@@ -40,7 +40,7 @@ data class DshState(
     val sessionsFresh: Boolean = false,
     val selected: DshOpenSession? = null,
     val items: List<TimelineItem> = emptyList(),
-    // dsh never replays history: this hint stays visible on resumed sessions.
+    // dsh never replays history: this orientation hint shows on resumed sessions until dismissed.
     val historyHint: Boolean = false,
     val sending: Boolean = false, val promptInFlight: Boolean = false,
     val outgoing: List<OutgoingMessage> = emptyList(),
@@ -505,6 +505,15 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val selected = mutable.value.selected ?: return
         if (!outbox.promoteQueued(selected.id, item.id)) return
         mutable.update { it.copy(queue = queuedRows(selected.id)) }
+        continueQueueIfIdle(selected)
+    }
+
+    /** A paused queue resumes explicitly: 立即发送 on the head dispatches it (D16). */
+    private fun continueQueueIfIdle(open: DshOpenSession) {
+        if (!mutable.value.connected || outbox.inFlight(open.id) != null) return
+        val head = outbox.dispatchHead(open.id) ?: return
+        mutable.update { it.copy(queue = queuedRows(open.id), promptInFlight = true) }
+        dispatchNext(open, head)
     }
 
     /** The no-replay hint is initial orientation, not a permanent state (D12). */

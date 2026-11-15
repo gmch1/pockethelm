@@ -59,11 +59,25 @@ internal class DshOutbox {
     private class Box(var inFlight: DshQueuedItem? = null, val queue: ArrayDeque<DshQueuedItem> = ArrayDeque())
     private val boxes = HashMap<String, Box>()
 
-    /** Registers the item; dispatches immediately when the session is idle, else queues it. */
+    /**
+     * Registers the item and returns the dispatch that owns the wire. When the session
+     * is idle the OLDEST queued item is dispatched — a fresh send must never leapfrog a
+     * queue left paused by a cancelled/uncertain turn (design review D16).
+     */
     fun offer(sessionId: String, item: DshQueuedItem): DshDispatch? = synchronized(boxes) {
         val box = boxes.getOrPut(sessionId) { Box() }
-        if (box.inFlight != null) { box.queue.addLast(item); null }
-        else { box.inFlight = item; DshDispatch(item) }
+        box.queue.addLast(item)
+        if (box.inFlight != null) null
+        else { val head = box.queue.removeFirst(); box.inFlight = head; DshDispatch(head) }
+    }
+
+    /** Explicit continue for a paused queue: marks the head in-flight and returns it. */
+    fun dispatchHead(sessionId: String): DshQueuedItem? = synchronized(boxes) {
+        val box = boxes[sessionId] ?: return null
+        if (box.inFlight != null) return null
+        val head = box.queue.removeFirstOrNull() ?: return null
+        box.inFlight = head
+        head
     }
 
     /**

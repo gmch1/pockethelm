@@ -23,3 +23,6 @@ config/deployment.json
 config/signing.properties
 security_best_practices_report.md
 .zcode/
+
+# dsh review-sandbox Gradle home (recreated on demand; never commit)
+android/.local-gradle/
