@@ -224,7 +224,8 @@ class RpcClient(
 
     override suspend fun call(
         method: String, params: JSONObject, timeout: Long,
-        onResult: (suspend (JSONObject) -> Unit)?
+        onResult: (suspend (JSONObject) -> Unit)?,
+        onDispatched: (() -> Unit)?
     ): JSONObject {
         check(!closed) { "连接已关闭" }
         val id = serial.incrementAndGet().toString()
@@ -264,10 +265,16 @@ class RpcClient(
                                     if (abandoned) throw CancellationException("请求已取消")
                                     writing.set(true)
                                 }
-                                check(!closed) { "连接已关闭" }
-                                output.write((obj("id" to id, "method" to method, "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8))
-                                output.flush()
+                            check(!closed) { "连接已关闭" }
+                            output.write((obj("id" to id, "method" to method, "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8))
+                            output.flush()
+                            // Paired with abandonWrite's snapshot under the same lock: after
+                            // this point a failure is "outcome unknown", never "not sent".
+                            // The callback must stay non-blocking — it only completes latches.
+                            synchronized(writeState) {
                                 written.set(true)
+                                onDispatched?.invoke()
+                            }
                             }
                         }
                     }

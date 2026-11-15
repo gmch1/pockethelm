@@ -104,6 +104,44 @@ class ProtocolTest {
         } finally { client.close(); server.close(); source.close() }
     }
 
+
+    /** dsh ACP two-phase send: onDispatched fires once the frame is flushed, before
+     *  any response exists — that is exactly the "request left this device" boundary. */
+    @Test fun dispatchedCallbackFiresAfterFlushAndBeforeAnyResponse() = runBlocking {
+        val source = PipedInputStream(); val server = PipedOutputStream(source)
+        val output = ByteArrayOutputStream()
+        val client = RpcClient(source, output, {}, {})
+        try {
+            var dispatched = false
+            val request = async { client.call("session/prompt", obj("sessionId" to "s"),
+                timeout = 5000, onDispatched = { dispatched = true }) }
+            withTimeout(3000) { while (output.toString().lines().none { it.contains("session/prompt") }) delay(5) }
+            assertTrue(dispatched)
+            assertFalse(request.isCompleted)
+            val id = JSONObject(output.toString().lines().first { it.contains("session/prompt") }).getString("id")
+            server.write(("{\"id\":\"$id\",\"result\":{\"stopReason\":\"end_turn\"}}\n").toByteArray()); server.flush()
+            assertEquals("end_turn", request.await().string("stopReason"))
+        } finally { client.close(); server.close(); source.close() }
+    }
+
+    /** A request whose frame never leaves the device must not fire onDispatched; the
+     *  caller gets a definite failure and the channel is retired (review R1/R12). */
+    @Test fun stalledWriteNeverFiresDispatchedAndFailsDefinitely() = runBlocking {
+        val source = PipedInputStream(); val server = PipedOutputStream(source)
+        val blocking = object : java.io.OutputStream() {
+            override fun write(b: Int) { try { Thread.sleep(60_000) } catch (_: InterruptedException) {} }
+        }
+        val client = RpcClient(source, blocking, {}, {})
+        try {
+            var dispatched = false
+            val failure = runCatching { client.call("session/prompt", obj(), timeout = 150,
+                onDispatched = { dispatched = true }) }.exceptionOrNull()
+            assertFalse(dispatched)
+            assertTrue("expected transport failure: $failure", failure is java.io.IOException)
+            assertFalse(failure is RpcException)
+        } finally { client.close(); server.close(); source.close() }
+    }
+
     @Test fun approvalKeysKeepNumberAndStringIdsDistinct() {
         assertEquals("n:7", PendingApproval.keyOf(7))
         assertEquals("s:7", PendingApproval.keyOf("7"))

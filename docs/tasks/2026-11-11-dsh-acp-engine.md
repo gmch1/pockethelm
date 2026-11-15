@@ -1,6 +1,6 @@
 # DeepSeek dsh 引擎接入（ACP 入口）
 
-状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 待实施。
+状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21）；P3 真机与 P4 发布待用户指示。
 
 ## 需求与验收
 
@@ -136,6 +136,83 @@
   - 新增 JVM 测试用假 ACP 服务覆盖：分帧与通知解码、列表分页、创建、发送回执/去重/断连不重发、本地队列串行、打断、配置选项读写、权限请求应答、时间线投影顺序、历史空页语义。
   - 既有全部 JVM 测试与 Python 套件通过；记录通过/失败/跳过数与日志位置。
 
+#### P2 设计方案（已评审，2026-11-15；评审记录见 Review 节 R1–R12）
+
+**代码布局**（新增 `engines/dsh/` + 应用层文件，均不改 Codex/ZCode 内部）：
+
+- `engines/dsh/DshModels.kt`：`DshSession`（EngineSession 实现；title=cwd 末段合成、空则短 ID 兜底，updatedAtMillis=0）、`DshConfigOptions`（session/new / resume / set_config_option 返回的选项全量解析；model 的 value 是 `["provider","model"]` JSON 数组字符串，按不透明字符串处理）、`DshInitializeResult`（agentInfo.version、promptCapabilities.image、sessionCapabilities）、`DshPermissionRequest`（rawId 原样保存供回显应答）。
+- `engines/dsh/AcpUpdates.kt`：`session/update` 通知解码 + 时间线投影（纯 Kotlin，可 JVM 测试）；`session/request_permission` 请求解码与应答编码。
+- `engines/dsh/DshEngineClient.kt`：EngineClient 实现 + dsh 原生扩展（握手/resume/setConfigOption/closeSession）。**每连接一个实例**（构造注入连接级 CoroutineScope 与 onTurnOutcome 回调），不像 Zcode 每次调用新建。
+- `engines/dsh/DshOutbox.kt`：发送事务与本地串行队列**唯一**状态机（纯 Kotlin，可 JVM 测试；不引入 EngineSessionController——理由见 Review R2）。
+- `DshViewModel.kt` / `DshScreen.kt`：按 ZcodeViewModel/ZcodeScreen 模式裁剪（无额度区、无重命名、无目录浏览器、无轮询——dsh 全推送）。
+- `Protocol.kt`：`RpcClient.call` 增加可选 `onDispatched: (() -> Unit)?`（默认 null；在写临界区 `flush` 成功、`written.set(true)` 之后、`synchronized(writeState)` 块内同步调用，非阻塞）。加性改动，现有调用方不受影响（R1）。
+- 注册：`BuiltinEndpoints.Dsh`（id=`dsh`、framing=`JsonLines`、command=`pockethelm-dsh-v1`）、`BuiltinEngines` 增 `DshHost` 与第三 UI 槽位、`MainActivity` 增 `DshViewModel`。引擎标签 `DeepSeek · 实验`。
+
+**连接与握手**：`SshTransport` + endpoint Dsh → `RpcClient(input, output, onEvent, onClosed)`（复用现有 JSONL 分帧与写入保护）。握手不走 `RpcClient.initialize()`（Codex 专有形状），直接 `call("initialize", {protocolVersion:1, clientCapabilities:{}})`，校验返回 `protocolVersion==1`；`agentInfo.version` 存入连接状态；ACP 无 `initialized` 通知，不发。
+
+**EngineClient 契约映射（实现口径）**：
+
+- `capabilities = EngineReadCapabilities(Paged, false)`；`operations = {Create, Send, Interrupt}`。
+- `sessions(query)`：`session/list`（有 cursor 传 cursor；ACP 无 limit 参数，limit 语义为“服务端决定”，客户端忽略）；条目只有 `sessionId`/`cwd` → `DshSession`；保持服务端返回顺序（updatedAt 全 0 时稳定排序即原序）；`nextCursor` 透传为 `SessionCursor`。非法游标的服务端错误原样透出。
+- `projects()`：返回空目录（不伪造引擎级项目）；列表平铺，空列表显示明确空态文案。
+- `create()`：`session/new {cwd, mcpServers:[]}`；title 必须为空；路径校验错误原样透出；返回 sessionId + configOptions。
+- `send()`（**两段式**，R1/R12）：`beforeDispatch()`（VM 持久化 pending send 记录）**先于**写帧 await 完成 → 连接级协程 `rpc.call("session/prompt", …, timeout=30min, onDispatched=…)` → `send()` 仅等待“写完成”信号，返回 `EngineReceipt(Accepted)`（runId 恒空，dsh 无 run 概念）。回合结果由后台协程异步结算并经 onTurnOutcome 回调 VM。写完成前失败（`written.await()` 抛出）→ send() 上抛 → FAILED（明确未送达）；写完成后 IOException/超时/断连 → UNCERTAIN（R12）。
+- `interrupt()`：`session/cancel {sessionId}`（runId/commandId 仅占位）；独立请求不被在途 prompt 阻塞；取消后 prompt 以 stopReason=cancelled 结算。
+- `rename()` / `choices()`：`UnsupportedEngineQuery`（模型目录是会话级，非全局面）。
+- `history()`：恒空页（items=[], next=null）；“历史不回放”提示由 UI 层展示。
+
+**stopReason 结算映射**（R4 定稿；dsh 0.2.2-rc.1 实测取值域仅 `end_turn`/`max_tokens`/`cancelled`，无 `refusal`；harness 的 blocked/error 被压平为 `end_turn`，需客户端防御）：
+
+| stopReason | 气泡终态 | 文案 | 自动出队下一条 |
+| --- | --- | --- | --- |
+| `end_turn` 且本轮有输出（message/tool 任一） | ACCEPTED | 已完成 | 是 |
+| `end_turn` 且本轮零输出 | ACCEPTED | 已结束，无输出 | 否（error/blocked 压平防御） |
+| `cancelled` | ACCEPTED | 已中断 | 否（用户要求停止） |
+| `max_tokens` | ACCEPTED | 输出达到长度上限 | 否（截断，由用户决定续发） |
+| 未知值 | UNCERTAIN | 结果待确认（原文标注） | 否 |
+| JSON-RPC error（-32602 等） | FAILED | 服务端原文 | 否 |
+
+“本轮有无输出”由通知路由在派发→结算窗口内按会话标记。`cancelled`/`max_tokens` 真实报文 P3 真机补证；零输出判定为纯客户端防御分支。
+
+**dsh 原生扩展**（不经引擎中立契约）：`resume(ref)`（session/resume，cwd 取自 ref；cwd 不匹配错误原样透出）、`setConfigOption(ref, configId, value)`（返回的 configOptions 全量刷新显示，并断言 currentValue 已变化——R2 教训内化）、`closeSession(ref)`。
+
+**会话生命周期**：ViewModel 维护本连接 `activeIds`（new/resume 成功加入，close 成功移除）与打开去重（同一会话 resume 在途时不重复发起，R8）。打开列表会话：不在 activeIds → resume（首入显示“历史不回放，仅显示新活动”横幅）；在 activeIds → 本地重选。返回列表（back）：无在途 prompt → 后台 close（fire-and-forget，call timeout 30s，失败仅记录；R9）；有在途 prompt → 不 close，保持挂载继续接收更新。断开连接：不做显式 close（stdin EOF → dsh 进程退出，会话自然卸载）；重连后 activeIds 清空，全部按列表 resume 语义处理。
+
+**发送事务与本地串行队列（DshOutbox，唯一状态机）**：每会话状态 IDLE / IN_FLIGHT(commandId) + FIFO 本地队列；**同会话必串行、跨会话可并发**（dsh 服务端仅限制同会话单在途）。IN_FLIGHT 时新消息入队（UI 显示“本地排队”行，复用现有折叠行样式，只读）；IDLE 时立即派发。派发流程：vault 持久化 pending → 写帧 → ACCEPTED-回执（发送中气泡）→ 异步结算（上表）→ 按表自动/暂停出队（仍连接且会话仍打开时）。断连：已派发未结算 → UNCERTAIN 保持；未派发队列项 → FAILED（receipt“连接断开，未发送”），不回填草稿。UNCERTAIN 以顶部常驻横幅 + 会话内气泡呈现，仅用户“我已核对”手动解除（dsh 无 command/query，无法自动对账；重连不自动清除）。Outbox 记录以 commandId 为主键，重复完成回调只结算一次；气泡复用 `OutgoingLedger` + `OutgoingMessage`。
+
+**通知路由与时间线投影**：`onEvent` 按 method 分派。`session/update` 按 `params.sessionId` 路由到对应会话的投影缓冲（未打开的活跃会话也缓冲，上限 500 条，切回可见；投影顺序=到达顺序）：
+
+- `agent_message_chunk{messageId, content.text}` → 按 messageId 累积，kind=`agentMessage`；
+- `agent_thought_chunk` → 同上累积，kind=`reasoning`；
+- `tool_call{toolCallId, title, kind, status, rawInput}` → 新建单行折叠卡（复用 kind=`mcpToolCall` 的“工具调用”行），text=title+rawInput 紧凑 JSON，status 原样（in_progress 显示进行中）；kind 仅影响展示，不进持久化 key；
+- `tool_call_update{toolCallId, status, content[]}` → 原位更新同一 toolCallId 行：status 替换、content 各块 text 追加；
+- `config_option_update` → 刷新该会话配置显示；`usage_update` → 忽略（一期）；
+- 未知 `sessionUpdate` 种类 → 保留原始 JSON 单行卡片（向前兼容 pre-1.0 漂移）。
+
+`session/request_permission`（server→client 请求）：解码 options（线上 optionId 为 `allow-once`/`reject-once`）；卡片按钮 允许一次/拒绝（其他 optionId 原样显示）；应答 `respond(rawId, {outcome:{outcome:"selected", optionId}})`；关闭卡片 → `respond(rawId, {outcome:{outcome:"cancelled"}})`，cancelled 不记为拒绝；应答只发一次（sent 后按钮禁用）。
+
+**重连恢复**：无轮询。重连后刷新列表第一页；已打开会话 → resume 重挂（失败显示错误并保留已显示内容）。resume 后时间线不重置：保留本次 App 内已见条目继续追加（横幅说明“历史不回放”）。草稿按会话存 vault；最近使用路径存 vault（≤8 条，来自列表 cwd 与本机创建记录），供新建对话框快速选择。不接 ResumeCache（无可回放历史，时间线仅本次连接可见内容）。
+
+**UI（DshScreen）**：列表页 `WorkspaceListPage` 平铺（title=cwd 末段、updatedAt=0 → 不显示时间与相对时间，符合“UI 不暗示时间”验收；status 仅本地已知：在途=执行中）。新建对话框：手输绝对路径 + 最近路径，无标题输入。聊天页：`ChatRunHeader`（运行状态=本地在途判断）、`ChatTimeline`（hasMore 恒 false，无“加载更早”）、`ChatComposer`（无 steer 开关；无图片入口——一期固定 canAttach=false，`promptCapabilities.image` 仅记录待二期）。设置 sheet：model 分组下拉 + reasoning_effort 下拉；切换即 set_config_option 并以返回状态刷新；文案“切换后下次发送生效”。权限：横幅 + sheet。UNCERTAIN 顶部常驻横幅。
+
+**测试（JVM）**：
+
+- `DshEngineClientTest`（fake RpcEndpoint，仿 EngineClientContractTest.Wire）：initialize 校验、列表分页与游标透传、非法游标错误透出、创建参数与错误透出、send 参数形状与两段式时序（**持久化回调先于 wire 写入**的顺序断言，R3；**写完成前失败 → FAILED**，R12）、stopReason 五分支+未知值（R4 定稿表）、cancel/close/resume/set_config_option 参数与返回解析（含 set 后 currentValue 断言）、history 空页、choices/rename 抛 Unsupported、跨引擎 ref 校验先于任何 RPC。
+- `AcpUpdatesTest`：各 update 种类解码与投影顺序、chunk 累积、tool_call_update 原位更新、未知种类兜底、permission 解码与应答编码（selected/cancelled）、cancelled 不映射为拒绝。
+- `DshOutboxTest`：同会话串行（第二条入队不并发）+ **跨会话并发**断言（防后人误加全局单锁，R2）、end_turn 自动出队、cancelled/max_tokens/未知不自动出队、error→FAILED、写前失败→FAILED、写后 IOException→UNCERTAIN、断连未派发→FAILED、UNCERTAIN 不自动重发、commandId 去重。
+- `ProtocolTest` 增补：onDispatched 在 flush 成功后触发、abandon 后不触发（R1 实现位要求）。
+- RpcClient 分帧已由 ProtocolTest 覆盖，ACP 层不重复造分帧测试。全量 JVM 回归 + Python 套件（scripts/dsh、scripts/zcode、scripts/probe.py）。
+
+**明确不做（一期）**：图片入口（即使 image=true 也不显示，能力值仅记录）、全局模型目录、目录浏览器、重命名、额度、服务端队列操作、usage 展示、ResumeCache。
+
+#### P2 实施与 G2 实测记录（2026-11-15）
+
+- 实现（分支 `feat-dsh-acp-engine`）：新增 `engines/dsh/`（`DshModels.kt` / `AcpUpdates.kt`（AcpProjection）/ `DshOutbox.kt`（唯一串行状态机 + settleDshTurn）/ `DshEngineClient.kt`（两段式 send））、`DshViewModel.kt`、`DshScreen.kt`；共享文件加性改动：`RpcEndpoint.call`/`RpcClient.call` 增 `onDispatched`（写临界区 flush 后同步调用）、`ChatComposer` 增 `insertAvailable`（dsh 隐藏插入开关）；注册 `BuiltinEndpoints.Dsh`（JsonLines / `pockethelm-dsh-v1`）与 `BuiltinEngines` 第三槽位（标签 DeepSeek · 实验）。测试新增 `DshEngineClientTest` / `AcpUpdatesTest` / `DshOutboxTest`，`ProtocolTest` 增 2 个 onDispatched 用例，3 个既有 RpcEndpoint fake 同步签名。
+- G2 自动化（2026-11-15）：JVM 全量 `./gradlew :app:testDebugUnitTest` **186 通过 / 0 失败 / 1 跳过**（跳过项 SshIntegrationTest，无 SSH 环境时既有基线即跳过）；`python3 -m unittest discover -s scripts/dsh` 10/10；`-s scripts/zcode` 78/78；`python3 scripts/probe.py` PASS；`:app:assembleDebug` 构建通过。结果文件 `android/app/build/test-results/testDebugUnitTest/`。
+- 与设计的偏差记录：a) 权限 sheet 的关闭仅收起视图（横幅保留），应答 cancelled 走显式按钮，避免误触取消在途回合；b) R17 维持“断连时在途一律 UNCERTAIN”（与验收原文一致，方向保守），未给 outbox 增加写帧完成回传；c) R20 已知缺口：DshViewModel 无 JVM 直接测试（与 ZcodeViewModel 同口径），VM 路径由 P3 真机覆盖。
+- 真机（P3）：按用户指示本轮不做，待后续执行。
+
+
 ### P3 SSH 链路冒烟与真机验证
 
 - `scripts/dsh/probe.py --via-jump --run-turn`：经真实跳板路径完整跑一轮新建 `[测试]` 会话 → 发送 → 中断 → close。
@@ -167,9 +244,9 @@
 
 ## 实现与验证
 
-- 改动摘要与关键文件：P0 新增 `scripts/dsh/probe.py`（ACP 换行分帧 JSON-RPC 客户端 + 14 步探针：initialize/创建/列表分页/配置切换/resume/close/prompt/EOF 退出，支持 `--run-turn`、`--provider/--model`、`--page-size`、`--keep-home`，证据落盘 `~/.local/state/pockethelm/dsh/`）；任务文档映射表按实测修订。P1 新增 `scripts/dsh/install.py` 与 `scripts/dsh/test_install.py`，探针加 `--forced-command` 模式。
+- 改动摘要与关键文件：P0 新增 `scripts/dsh/probe.py`（ACP 换行分帧 JSON-RPC 客户端 + 14 步探针：initialize/创建/列表分页/配置切换/resume/close/prompt/EOF 退出，支持 `--run-turn`、`--provider/--model`、`--page-size`、`--keep-home`，证据落盘 `~/.local/state/pockethelm/dsh/`）；任务文档映射表按实测修订。P1 新增 `scripts/dsh/install.py` 与 `scripts/dsh/test_install.py`，探针加 `--forced-command` 模式。P2 新增 `engines/dsh/`（DshModels / AcpUpdates / DshOutbox / DshEngineClient 两段式 send）+ `DshViewModel` / `DshScreen` + 注册（BuiltinEndpoints.Dsh / BuiltinEngines 第三槽位），共享文件加性改动 `RpcEndpoint.call`/`RpcClient.call` onDispatched、`ChatComposer` insertAvailable；测试新增 DshEngineClientTest / AcpUpdatesTest / DshOutboxTest，ProtocolTest 增 onDispatched 用例。
 - 代码版本或源码快照标识：分支 `feat-dsh-acp-engine`（基于 5150a6d / 0.4.29）；P0 提交 784632d，review 修复为随后提交（见 git log）；dsh 版本 0.2.2-rc.1（`dsh --version` 已存证）。
-- 自动化检查：`python3 scripts/dsh/probe.py` 三轮（无凭据协议遍 / `--page-size 2` 分页遍 / `--provider qwen-token-plan-cn --model deepseek-v4.1-flash-1017 --run-turn` 真实回合遍）全部 `failed steps: 0`；证据目录 `probe-20261111-013502 / -014530 / -015114`（wire.jsonl、summary.json、dsh-stderr.log、initialize/session-new 结果 JSON）。既有 Codex/ZCode 套件未受影响（P0 无产品代码改动），P1 完成后按 G1 重跑。
+- 自动化检查：`python3 scripts/dsh/probe.py` 三轮（无凭据协议遍 / `--page-size 2` 分页遍 / `--provider qwen-token-plan-cn --model deepseek-v4.1-flash-1017 --run-turn` 真实回合遍）全部 `failed steps: 0`；证据目录 `probe-20261111-013502 / -014530 / -015114`（wire.jsonl、summary.json、dsh-stderr.log、initialize/session-new 结果 JSON）。既有 Codex/ZCode 套件未受影响（P0 无产品代码改动），P1 完成后按 G1 重跑。P2（G2，2026-11-15）：JVM `./gradlew :app:testDebugUnitTest` 186/0/1（跳过 SshIntegrationTest，既有基线）；`scripts/dsh` 10/10、`scripts/zcode` 78/78、`scripts/probe.py` PASS；`:app:assembleDebug` 通过；结果在 `android/app/build/test-results/testDebugUnitTest/`。
 - 真机环境：设备代号、Android 版本、应用版本、包名。（待填）
 - 真机验证：步骤、预期、实际结果、证据位置。（待填）
 - 待发布 APK：本地位置、SHA-256、版本号、签名摘要、debuggable 检查。（待填）
@@ -179,6 +256,31 @@
 ## Review
 
 P0 集中 review 见「P0 review」节（R1–R5）。整体结论：R1–R4 修复并复测通过，R5 记录在案，P0 review 通过。后续阶段 review 问题在下方按编号追加。
+
+### P2 设计 review（dsh 会话，2026-11-15）
+
+评审人：dsh（DeepSeek Harness，复用 2026-11-10 任务文档评审会话）。对象：P2 设计方案评审稿。结论：**设计可通过**，R1–R4 blocker 全部按修订方案关闭，R12 为评审新增要求。定稿设计见「P2 设计方案（已评审）」小节。
+
+- **R1 send() 30 分钟长阻塞（blocker，关闭）**：评审指出回合级长请求会与写互斥语义冲突（通用控制器路径全程持锁；自定义 ViewModel 的 action{} 同样长持锁堵死打断），interrupt 会被自己在途请求阻塞，违反“打断运行”验收。修复方向采纳：send() 改两段式——prompt 在连接级协程长驻，send() 在写帧完成后即返回 Accepted，回合结果异步结算；`RpcClient.call` 增可选 `onDispatched`（写临界区 flush 后同步调用）。同时关闭 D4（原设计把同步语义错误当参数问题）。
+- **R2 双串行状态机风险（blocker，关闭）**：评审最初建议复用 EngineSessionController；经澄清 P2 走自定义 DshViewModel（任务文档既定路径，Zcode 同样不用控制器），评审撤回该建议并确认反提案：DshOutbox 为唯一串行状态机；跨会话并发、同会话串行（控制器全局单锁会错误地串行化跨会话发送）；采纳三条实质要求——未派发断连→FAILED 不回填草稿、先持久化后写、UNCERTAIN 仅手动解除。追加要求：测试显式断言跨会话并发+同会话串行。
+- **R3 beforeDispatch 持久化顺序（blocker，关闭）**：持久化必须先于 wire 写入，否则进程被杀时静默丢记录（服务端可能已执行并计费）。修复：beforeDispatch()（vault 持久化）在发起写帧前 await 完成；补顺序断言测试。
+- **R4 cancelled→Accepted 语义（blocker，关闭）**：评审指出 cancelled 走成功路径会掩盖中断、无法区分“没跑”与“跑完没内容”；并纠正事实：dsh 0.2.2-rc.1 的 stopReason 取值域仅 `end_turn`/`max_tokens`/`cancelled`（无 `refusal`），且 harness 的 `blocked`/`error` 被压平为 `end_turn`。定稿映射见设计稿 stopReason 表（cancelled→ACCEPTED+已中断+不自动出队；max_tokens→ACCEPTED+长度上限+不自动出队；end_turn 零输出→“已结束，无输出”防御；未知→UNCERTAIN）。cancelled/max_tokens 真实报文 P3 补证。
+- **R5–R11（建议，全部采纳）**：R5 history 恒空页（无“加载更多”，无回放横幅）；R6 updatedAt=0 列表渲染已核实安全；R7 limit 语义注明“服务端决定”；R8 resume 在途去重；R9 close 火忘即返 + 30s 超时；R10 projects 空目录 + 空态文案；R11 工具行 kind 仅展示用。
+- **R12（新增，采纳）**：两段式下写完成（onDispatched）之前的失败必须判 FAILED（明确未送达），不得进 UNCERTAIN；结算分支必须使用写完成状态位。
+
+P2 代码 review（dsh 会话，2026-11-15，实现完成后）：
+
+- **R13 零输出防御时序缺陷（blocker，已修复）**：`resetOutputMarker()` 原在 `send()` 返回后调用——写帧与重置之间存在窗口，本回合先到的 chunk 会被抹掉，有真实输出的回合概率性被结算为“已结束，无输出”；fast-fail（blocked/error 压平）恰是最易命中场景。修复：重置移入 `beforeDispatch`（与持久化同点，严格先于写帧，与本回合 chunk 构成 happens-before）；`DshEngineClientTest` order 断言扩为 [persist, reset-marker, wire]，`AcpUpdatesTest` 增 `outputMarkerIsPerTurnAndResetSurvivesInterleavedChunks`。
+- **R14 onTurnOutcome 代际守卫恒真（已修复）**：原 `epoch != generation` 同段两读恒 false，属“看似有防护”；实际靠 disconnect 清空 outbox 兜底。修复：connect() 内 adapter 构造捕获 epoch，回调入口校验，过期连接的迟到结算不再触碰新状态。
+- **R15 权限应答未绑定连接（已修复）**：应答捕获 generation + rpc 引用双校验，rawId 绝不写给新连接。
+- **R16 权限选项白名单（已修复）**：仅 `allow-once`/`reject-once` 可点；未来新增选项只读展示。
+- **R17 断连在途项 UNCERTAIN 口径（维持现状，记录）**：与验收原文“发送中的消息进入‘结果待确认’”一致且方向保守；未给 outbox 加写帧完成回传。
+- **R18 Lost 分支可达性（注释澄清）**：仅活连接传输故障（prompt 超时等）可达；断连路径由 VM 标 UNCERTAIN。
+- **R19 双路上报（注释澄清）**：dispatchPrompt catch 与 adapter catch 可能各报同一 commandId，依赖 `DshOutbox.settle` 按 commandId 幂等为有意设计。
+- **R20 无 DshViewModelTest（已知缺口）**：与 ZcodeViewModel 同口径（本项目 ViewModel 层无 JVM 测试先例），VM 路径由 P3 真机覆盖。
+- **R21 跨会话排队不自动续发无提示（已修复）**：DshState.queuedSessions + 列表行“有本地排队”状态。
+- 注册点补 `endpointRegistrationMatchesTheDeployedDispatcher` 断言（id/framing/command）。
+- 评审最终结论（2026-11-15 复看后）：**代码 review 通过**。R13 修复被确认建立真实 happens-before（beforeDispatch 同步 await 先于 scope.launch 写帧），两条新增测试为真实回归守卫；R14–R16/R18/R19/R21 复核到位；R17/R20 处置获认可。评审方独立复跑 JVM 186/0/1（含新增两条用例实际执行核对）与 Python 套件 10/10、78/78。评审沙箱产生的临时 Gradle 缓存 `android/.local-gradle/`（约 2GB）已删除，未入库。
 
 ## 发布或完成
 

@@ -391,7 +391,8 @@ internal fun rememberAttachmentPicker(scope: () -> String,
 internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
     insert: Boolean, changeInsert: (Boolean) -> Unit, send: () -> Unit,
     attachments: List<ChatAttachment> = emptyList(), attachmentsBusy: Boolean = false,
-    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {}) {
+    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {},
+    insertAvailable: Boolean = true) {
     val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
     var editing by remember { mutableStateOf(false) }
     Surface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp),
@@ -416,7 +417,8 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Bool
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val mode = if (insert) "插入" else "排队"
-                Box(Modifier.width(64.dp).height(48.dp).focusProperties { canFocus = false }
+                // Engines without an insert/queue mode (dsh ACP) hide the toggle entirely.
+                if (insertAvailable) Box(Modifier.width(64.dp).height(48.dp).focusProperties { canFocus = false }
                     .semantics { contentDescription = "发送方式"; stateDescription = mode }
                     .clickable(role = Role.Button, onClickLabel = if (insert) "切换为排队" else "切换为插入") { changeInsert(!insert) },
                     contentAlignment = Alignment.Center) {

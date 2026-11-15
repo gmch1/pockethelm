@@ -14,7 +14,7 @@ class EngineWriteContractTest {
     private class Wire(val answer: (String, JSONObject) -> JSONObject) : RpcEndpoint {
         val methods = mutableListOf<String>()
         val params = mutableListOf<JSONObject>()
-        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?): JSONObject {
+        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
             methods += method; this.params += params
             return answer(method, params).also { onResult?.invoke(it) }
         }

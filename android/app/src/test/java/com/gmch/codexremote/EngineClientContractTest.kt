@@ -16,7 +16,7 @@ class EngineClientContractTest {
         data class Request(val method: String, val params: JSONObject, val timeout: Long)
         val requests = mutableListOf<Request>()
         val order = mutableListOf<String>()
-        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?): JSONObject {
+        override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
             requests += Request(method, params, timeout)
             val response = answer(method, params)
             onResult?.invoke(response)

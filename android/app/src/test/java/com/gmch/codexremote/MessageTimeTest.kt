@@ -46,7 +46,7 @@ class MessageTimeTest {
     }
     @Test fun codexReadsEntryTimestampNotOnlyNestedItemAndPreservesCallbackOrder() = runBlocking {
         val rpc = object : RpcEndpoint {
-            override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?): JSONObject {
+            override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: (() -> Unit)?): JSONObject {
                 val result = obj("data" to JSONArray().put(obj("startedAtMs" to time,
                     "item" to obj("id" to "i", "type" to "agentMessage", "text" to "answer"))))
                 onResult?.invoke(result); return result
