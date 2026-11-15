@@ -266,7 +266,9 @@ class RpcClient(
                                     writing.set(true)
                                 }
                             check(!closed) { "连接已关闭" }
-                            output.write((obj("id" to id, "method" to method, "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8))
+                            // jsonrpc member is mandatory in 2.0: the ACP SDK (dsh) rejects frames
+                                // without it with -32600 and an uncorrelatable null id.
+                                output.write((obj("jsonrpc" to "2.0", "id" to id, "method" to method, "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8))
                             output.flush()
                             // Paired with abandonWrite's snapshot under the same lock: after
                             // this point a failure is "outcome unknown", never "not sent".
@@ -301,12 +303,12 @@ class RpcClient(
         val result = call("initialize", obj(
             "clientInfo" to obj("name" to "codex_remote_android", "title" to "PocketHelm", "version" to "0.3.1"),
             "capabilities" to obj("experimentalApi" to true)))
-        write(obj("method" to "initialized"))
+        write(obj("jsonrpc" to "2.0", "method" to "initialized"))
         return result
     }
 
     /** Answer a server-initiated request. The id must be echoed back verbatim, including type. */
-    suspend fun respond(id: Any, result: JSONObject) = write(obj("id" to id, "result" to result))
+    suspend fun respond(id: Any, result: JSONObject) = write(obj("jsonrpc" to "2.0", "id" to id, "result" to result))
 
     override suspend fun writeNotification(method: String, params: JSONObject) =
         write(obj("jsonrpc" to "2.0", "method" to method, "params" to params))

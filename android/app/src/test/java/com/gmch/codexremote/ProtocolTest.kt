@@ -105,6 +105,26 @@ class ProtocolTest {
     }
 
 
+    /** JSON-RPC 2.0 mandates the jsonrpc member; the ACP SDK (dsh) answers frames
+     *  without it with -32600 and a null id nothing can correlate (P3 F2). */
+    @Test fun requestFramesCarryTheMandatoryJsonRpcMember() = runBlocking {
+        val source = PipedInputStream(); val server = PipedOutputStream(source)
+        val output = ByteArrayOutputStream()
+        val client = RpcClient(source, output, {}, {})
+        try {
+            val request = async { client.call("initialize", obj("protocolVersion" to 1), timeout = 5000) }
+            withTimeout(3000) { while (output.toString().lines().none { it.contains("initialize") }) delay(5) }
+            val frame = JSONObject(output.toString().lines().first { it.contains("initialize") })
+            assertEquals("2.0", frame.getString("jsonrpc"))
+            client.respond(7, obj("outcome" to obj("outcome" to "selected")))
+            val answer = JSONObject(output.toString().lines().last { it.isNotBlank() })
+            assertEquals("2.0", answer.getString("jsonrpc"))
+            val reply = "{\"id\":\"" + frame.getString("id") + "\",\"result\":{}}\n"
+            server.write(reply.toByteArray()); server.flush()
+            assertEquals(0, request.await().length())
+        } finally { client.close(); server.close(); source.close() }
+    }
+
     /** dsh ACP two-phase send: onDispatched fires once the frame is flushed, before
      *  any response exists — that is exactly the "request left this device" boundary. */
     @Test fun dispatchedCallbackFiresAfterFlushAndBeforeAnyResponse() = runBlocking {

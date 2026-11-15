@@ -1,6 +1,6 @@
 # DeepSeek dsh 引擎接入（ACP 入口）
 
-状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21）；P3 真机与 P4 发布待用户指示。
+状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21 + 回看 D10–D18）；P3 已完成并通过 G3（含 F1/F2 真机发现与修复）；P4 发布待用户指示。
 
 ## 需求与验收
 
@@ -225,8 +225,10 @@
 - **F1 重大发现：`session/cancel` 不存在（已修复）**。via-jump 真实链路实测 `session/cancel` 返回 `-32601 Method not found`——P0 从源码推断的映射错误。核实 `@agentclientprotocol/sdk` 与 dsh-acp：取消是 JSON-RPC `$/cancel_request` 通知（params.requestId=在途 prompt 的请求 id，dsh-acp requestSignal 触发 cancelPrompt，interrupted→cancelled）。App 修复：`onDispatched` 改为携带请求 id，`RpcEndpoint` 增 `writeNotification`，`DshEngineClient.interrupt` 改发 `$/cancel_request`（无在途时 no-op）；probe 与 JVM 测试同步（189/0/1）。映射表 interrupt 行按此修正（上文表格已更正为原始 P0 表述的反面——以本节为准）。
 - **via-jump 全链冒烟（G3 前半）**：`scripts/dsh/probe.py --via-jump` 9 步全绿（证据 `~/.local/state/pockethelm/dsh/p3-viajump-20261115-214424/`）：真实 admin→跳板→dispatcher→launcher→dsh 链路；initialize v1；真实 home 列表 15 会话；`[测试]` 新建；模型守卫确认 flash 最便宜档；真实回合 end_turn（agent_message_chunk 流式）；**`$/cancel_request` → `stopReason: "cancelled"` 首次真实报文补证（P0 转移项落地）**；close 后列表重现；EOF 退出 0。上一轮失败运行残留一个 `[测试]` 会话（d38c5ff6，dsh 无删除，已知）。
 - **真机测试已就绪**：`DshDeviceIntegrationTest`（配对连接→平铺列表→固定目录 `/tmp/pockethelm-dsh-p3` 新建 `[测试]` 会话→模型守卫→真实回合 `POCKETHELM_DSH_OK`→长任务+本地排队→`$/cancel_request` 打断→暂停队列显式续发→reasoning_effort 切换→close-on-back 重现→重开且投影保留（D10 回归））+ `EngineSmokeDeviceTest`（Codex/ZCode 连接+列表最小回归）。签名 release + androidTest APK 已构建并核验（同签名 54c2508d…、非 debuggable、39/0.4.29）。
-- **阻塞（2026-11-15 晚）**：129 手机从局域网失联（ping 100% 丢包、SSH 8022 与商店 8767 均无路由、adb 列表为空）；有界重试约 2 分钟未恢复。等待手机重新入网（Wi-Fi/唤醒）后执行：
-  `python3 scripts/android/device_test.py --serial <endpoint> --install --class 'com.gmch.codexremote.DshDeviceIntegrationTest,com.gmch.codexremote.EngineSmokeDeviceTest' --timeout 600 --out ~/.local/state/pockethelm/dsh/p3-device/instrument.txt`
+- **阻塞解除与固定端口**：2026-11-16 手机回网；按新约定改用固定无线 ADB `192.168.31.129:5555`（直连即通，root/权限基线由入口重放核验）。
+- **F2 真机发现（blocker，已修复）：请求帧缺 `jsonrpc` 成员**。首轮真机运行 dsh 连接中断（Codex/ZCode 同批通过，证明通道无恙）。对 launcher 做临时双旁路诊断（stdin/stdout/stderr 落盘 `/tmp/dsh-p3-diag/`，事后 `scripts/dsh/install.py` 已恢复正式 launcher）：手机发出的 initialize 帧为 `{"id":"1","method":...}`——`RpcClient.call` 从未写 `"jsonrpc":"2.0"` 成员；Codex 服务端宽容、ZCode 桥接自行解析，唯独 ACP SDK 严格按 JSON-RPC 2.0 校验 → `-32600 Invalid request` 且响应 `id:null` 无法关联 → App 挂起至连接失败。修复：`RpcClient` 全部出站帧（call/respond/initialized/writeNotification）补 `"jsonrpc":"2.0"`；新增 `ProtocolTest.requestFramesCarryTheMandatoryJsonRpcMember` 防回归；JVM 全量 190/0/1。
+- **G3 真机验证通过（2026-11-16，`OK (3 tests)`，25.15s，逐项 STATUS_CODE 全 0）**：`DshDeviceIntegrationTest.pairedDshFullFlow`——真实配对连接（agentVersion 非空）、平铺列表、固定目录 `/tmp/pockethelm-dsh-p3` 新建 `[测试]` 会话、flash 最便宜档守卫、真实回合流式输出 `POCKETHELM_DSH_OK`、长任务在途本地排队、**`$/cancel_request` 真机打断（receipt 已中断）**、暂停队列显式续发（receipt 已完成）、reasoning_effort 高/默认往返切换（服务端 currentValue 断言）、close-on-back 后列表重现、重开 resume 且投影保留（D10 真机回归）。`EngineSmokeDeviceTest`——Codex、ZCode 连接+列表刷新最小回归各 1 项通过（验证 jsonrpc 帧改动对既有引擎零回归）。证据：`~/.local/state/pockethelm/dsh/p3-device/instrument-final.txt`（及两轮失败复跑 instrument*.txt、`/tmp/dsh-p3-diag/` 诊断、`p3-device/list-after/`）。
+- **残留如实记录**：dsh 无会话删除，真实 home 列表从 15 增至 18，均为 cwd=`/tmp/pockethelm-dsh-p3` 的 `[测试]` 会话（含两轮失败复跑各创建的会话），供人工识别；`/tmp/pockethelm-dsh-p3` 与 `/tmp/dsh-p3-diag` 为本机临时产物。测试包已由入口自动卸载，权限基线与正式 App 数据保留。
 
 ### P4 文档与发布
 
@@ -255,8 +257,8 @@
 - 改动摘要与关键文件：P0 新增 `scripts/dsh/probe.py`（ACP 换行分帧 JSON-RPC 客户端 + 14 步探针：initialize/创建/列表分页/配置切换/resume/close/prompt/EOF 退出，支持 `--run-turn`、`--provider/--model`、`--page-size`、`--keep-home`，证据落盘 `~/.local/state/pockethelm/dsh/`）；任务文档映射表按实测修订。P1 新增 `scripts/dsh/install.py` 与 `scripts/dsh/test_install.py`，探针加 `--forced-command` 模式。P2 新增 `engines/dsh/`（DshModels / AcpUpdates / DshOutbox / DshEngineClient 两段式 send）+ `DshViewModel` / `DshScreen` + 注册（BuiltinEndpoints.Dsh / BuiltinEngines 第三槽位），共享文件加性改动 `RpcEndpoint.call`/`RpcClient.call` onDispatched、`ChatComposer` insertAvailable；测试新增 DshEngineClientTest / AcpUpdatesTest / DshOutboxTest，ProtocolTest 增 onDispatched 用例。
 - 代码版本或源码快照标识：分支 `feat-dsh-acp-engine`（基于 5150a6d / 0.4.29）；P0 提交 784632d，review 修复为随后提交（见 git log）；dsh 版本 0.2.2-rc.1（`dsh --version` 已存证）。
 - 自动化检查：`python3 scripts/dsh/probe.py` 三轮（无凭据协议遍 / `--page-size 2` 分页遍 / `--provider qwen-token-plan-cn --model deepseek-v4.1-flash-1017 --run-turn` 真实回合遍）全部 `failed steps: 0`；证据目录 `probe-20261111-013502 / -014530 / -015114`（wire.jsonl、summary.json、dsh-stderr.log、initialize/session-new 结果 JSON）。既有 Codex/ZCode 套件未受影响（P0 无产品代码改动），P1 完成后按 G1 重跑。P2（G2，2026-11-15）：JVM `./gradlew :app:testDebugUnitTest` 186/0/1（跳过 SshIntegrationTest，既有基线）；`scripts/dsh` 10/10、`scripts/zcode` 78/78、`scripts/probe.py` PASS；`:app:assembleDebug` 通过；结果在 `android/app/build/test-results/testDebugUnitTest/`。
-- 真机环境：设备代号、Android 版本、应用版本、包名。（待填）
-- 真机验证：步骤、预期、实际结果、证据位置。（待填）
+- 真机环境：M2104K10AC（chopin）/ Android 13 / 0.4.29（39，分支构建覆盖安装，同签名 54c2508d…、非 debuggable）/ com.gmch.codexremote；无线 ADB 192.168.31.129:5555。
+- 真机验证：G3 见「P3 实施记录」节——`OK (3 tests)`（dsh 全流程 + Codex/ZCode 回归），证据 `~/.local/state/pockethelm/dsh/p3-device/`。
 - 待发布 APK：本地位置、SHA-256、版本号、签名摘要、debuggable 检查。（待填）
 - 测试清理结果：（待填）
 - 已知限制与未验证项：（待填）
