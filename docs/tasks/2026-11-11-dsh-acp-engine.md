@@ -1,6 +1,6 @@
 # DeepSeek dsh 引擎接入（ACP 入口）
 
-状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21 + 回看 D10–D18）；P3 已完成并通过 G3（含 F1–F3 真机发现与修复）；P4 发布执行中（见商店发布记录）。
+状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 已完成并通过 review（设计 R1–R12 + 代码 R13–R21 + 回看 D10–D18）；P0–P4 全部完成；0.4.30/40 已发布 129 商店并验证。
 
 ## 需求与验收
 
@@ -313,3 +313,11 @@ P2 代码 review（dsh 会话，2026-11-15，实现完成后）：
 ## 发布或完成
 
 （0.4.30 发布记录见下方「0.4.30 商店发布记录」。）
+
+## 0.4.30 商店发布记录（2026-11-16）
+
+- 代码提交 `803567c`（分支 feat-dsh-acp-engine，沿用 0.4.29 惯例本地提交、不 push、不合并 main）。
+- **已发布 PocketHelm 0.4.30 / versionCode 40**：上传 129 商店返回 published（upload.json）；公开 HTTPS 索引 `https://store.901200.xyz/fdroid/repo` 的版本、包名、签名（54c2508d…）与哈希一致，完整下载 `com.gmch.codexremote_40.apk` SHA-256 `aff2bf2484b30f9cb5bbe252c8f7f24dd97edefbdcbf96829fa62abfa4501126` 与本地发行包、129 安装包三方一致。
+- 发布前 dsh 发行复核：R26（文档版本口径陈旧）已修正；R27（并发刷新丢弃补偿）记为已知取舍；竞态修复 F3 与文档事实性复核通过。
+- 证据：`~/.local/state/pockethelm/release-0.4.30/`（badging.txt、upload.json、index-v1.jar、download.apk、store-verified.json）与 `~/.local/state/pockethelm/dsh/p3-device/`。
+- 129 手机当前安装即为该发行包（复验覆盖安装，哈希一致），后续商店同步无需再升级。G4 达成：商店版本、索引与实际下载包哈希一致。
