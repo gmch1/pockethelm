@@ -280,6 +280,15 @@ P2 代码 review（dsh 会话，2026-11-15，实现完成后）：
 - **R20 无 DshViewModelTest（已知缺口）**：与 ZcodeViewModel 同口径（本项目 ViewModel 层无 JVM 测试先例），VM 路径由 P3 真机覆盖。
 - **R21 跨会话排队不自动续发无提示（已修复）**：DshState.queuedSessions + 列表行“有本地排队”状态。
 - 注册点补 `endpointRegistrationMatchesTheDeployedDispatcher` 断言（id/framing/command）。
+### P2 设计回看（dsh 会话，2026-11-15，实现落地后）
+
+- **D10 close-on-back 丢弃会话内容（严重产品缺陷，已修复）**：原实现返回列表时 `projections.remove` 清掉内存投影——dsh 不回放，这是该对话唯一副本，重进即“聊天记录丢失”。修复：back() 只卸载服务端会话与 activeIds，投影保留（仅 resetForEnvironment 清理），重进经 `projections[id].snapshot()` 回填。
+- **D11 dsh 排队行只读（建议-高，已修复）**：本地排队完全在客户端，移除/提前不需要服务端能力——补 `DshOutbox.removeQueued/promoteQueued` + VM/Screen 接线，排队行获得 移出队列/立即发送（=提前到队首，当前任务结束后发出）。
+- **D12 横幅堆叠（建议，已缓解）**：historyHint 改为可点击关闭的一次性认知提示；UNCERTAIN 横幅文案压到一行（动作入口保留）；横幅优先级 UNCERTAIN > 权限 > notice > historyHint。
+- **D13 适配器生命周期双模式（建议，已注释）**：dsh 每连接一例（正确，因持连接级状态）、ZCode 每次新建（侥幸无状态）——`ZcodeViewModel.sessionClient()` 加注释：引入实例状态前必须改每连接单例。记为已知不一致。
+- **D14 prompt 30 分钟超时缺依据（建议，已修复）**：长 agent 任务超 30 分钟不罕见，超时会“时间线仍在更新、气泡却待确认”。PROMPT_TIMEOUT 提到 4 小时仅作兜底；真正断连判定靠传输层 onClosed。
+- **D15 一期砍掉项复核（记录）**：图片发送/usage/目录浏览器维持推迟；**重命名可提前**——仅能做客户端本地别名（存 vault），列为下一个小需求候选（缓解同目录标题重复）。
+
 - 评审最终结论（2026-11-15 复看后）：**代码 review 通过**。R13 修复被确认建立真实 happens-before（beforeDispatch 同步 await 先于 scope.launch 写帧），两条新增测试为真实回归守卫；R14–R16/R18/R19/R21 复核到位；R17/R20 处置获认可。评审方独立复跑 JVM 186/0/1（含新增两条用例实际执行核对）与 Python 套件 10/10、78/78。评审沙箱产生的临时 Gradle 缓存 `android/.local-gradle/`（约 2GB）已删除，未入库。
 
 ## 发布或完成

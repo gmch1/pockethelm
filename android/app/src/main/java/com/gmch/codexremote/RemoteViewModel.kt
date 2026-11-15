@@ -805,6 +805,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** UI entry (2026-11-15): the 排队/插入 toggle is gone and callers send(false);
+     * the steer parameter stays as the contract/test channel only. */
+    fun send() = send(false)
+
     fun send(steer: Boolean) = action {
         val selected = mutable.value.selected ?: return@action
         val selection = selectionVersion
@@ -816,7 +820,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val text = mutable.value.draft.trim()
         val attachments = mutable.value.attachments
         require(text.isNotBlank() || attachments.isNotEmpty()) { "请先输入消息或添加图片" }
-        check(!steer || attachments.isEmpty()) { "带图片的消息暂不支持介入执行，请关闭插入模式" }
+        check(!steer || attachments.isEmpty()) { "带图片的消息暂不支持介入执行" }
         check(!mutable.value.attachmentsBusy) { "图片处理中，请稍候再发送" }
         check(mutable.value.uncertain == null) { "先核对上一条消息的发送状态" }
         // A previous send may still be in flight after a switch away and back; its persisted

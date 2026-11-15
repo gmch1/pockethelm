@@ -94,16 +94,6 @@ class ReadingUiDeviceTest {
         return false
     }
 
-    private fun deliveryMode(): String? {
-        // Compose exposes the content description as a virtual child; the button
-        // ancestor owns its state description and click action.
-        var node = matching("发送方式").firstOrNull()
-        while (node != null) {
-            node.stateDescription?.toString()?.let { return it }
-            node = node.parent
-        }
-        return null
-    }
     private fun touch(node: AccessibilityNodeInfo) {
         val rect = android.graphics.Rect().also { node.getBoundsInScreen(it) }
         assertFalse("Touch target must be visible", rect.isEmpty)
@@ -113,64 +103,6 @@ class ReadingUiDeviceTest {
                 rect.exactCenterX(), rect.exactCenterY(), 0)
             event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
             try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
-        }
-    }
-
-    @Test fun deliveryToggleKeepsKeyboardFocusSelectionAndDraftWhileTyping() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            val inserted = java.util.concurrent.atomic.AtomicBoolean(false)
-            val sends = java.util.concurrent.atomic.AtomicInteger(0)
-            scenario.onActivity { activity -> activity.setContent {
-                PocketHelmTheme {
-                    var draft by remember { mutableStateOf("任务abcdef") }
-                    var insert by remember { mutableStateOf(false) }
-                    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                        Spacer(Modifier.weight(1f))
-                        ChatComposer(draft, { draft = it }, false, true, insert,
-                            { insert = it; inserted.set(it) }, { sends.incrementAndGet() })
-                    }
-                }
-            } }
-            fun editor() = nodes().first { it.isVisibleToUser && it.isEditable }
-            fun keyboardVisible(): Boolean {
-                var visible = false
-                scenario.onActivity { activity -> visible = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
-                    ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true }
-                return visible
-            }
-            await { nodes().any { it.isEditable && it.isVisibleToUser } }
-            touch(editor())
-            await { keyboardVisible() && editor().isFocused }
-            val selection = android.os.Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 2)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 4)
-            }
-            assertTrue(editor().performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
-            await { editor().textSelectionStart == 2 && editor().textSelectionEnd == 4 }
-            val before = android.graphics.Rect().also { editor().getBoundsInScreen(it) }
-            captureList("composer-queue")
-            for (label in listOf("插入", "排队", "插入", "排队")) {
-                var target: AccessibilityNodeInfo? = matching("发送方式").first()
-                while (target != null && !target.isClickable) target = target.parent
-                touch(target!!)
-                await { inserted.get() == (label == "插入") && deliveryMode() == label }
-                assertTrue(matching(if (label == "插入") "排队" else "插入").isEmpty())
-                // Observe the animation interval as well as the final state; a hide/show flash fails.
-                repeat(6) {
-                    assertTrue("Keyboard must stay open", keyboardVisible())
-                    val field = editor()
-                    assertTrue("Editor must keep input focus", field.isFocused)
-                    assertEquals("任务abcdef", field.text.toString())
-                    assertEquals(2, field.textSelectionStart); assertEquals(4, field.textSelectionEnd)
-                    assertEquals(before, android.graphics.Rect().also { field.getBoundsInScreen(it) })
-                    Thread.sleep(60)
-                }
-                if (label == "插入") captureList("composer-insert")
-            }
-            instrumentation.sendStringSync("X")
-            await { editor().text?.toString() == "任务Xcdef" }
-            assertEquals(0, sends.get())
-            assertTrue(keyboardVisible())
         }
     }
 
@@ -279,18 +211,12 @@ class ReadingUiDeviceTest {
                 captureList("zcode-chat-toolbar")
                 assertEquals(send, bounds("发送消息")); assertEquals(back, bounds("返回会话"))
                 assertEquals(question, bounds("选择要跳转的消息"))
-                click("发送方式")
-                await { z.state.value.delivery == "guide" }
-                await { deliveryMode() == "插入" }
-                assertTrue(matching("排队").isEmpty())
+                // 2026-11-15: the 发送方式 toggle is gone; engine switching still keeps
+                // each engine's own draft and the shared toolbar placement.
                 scenario.onActivity { c.engine("codex") }
                 await { matching("Codex草稿").isNotEmpty() }
-                await { deliveryMode() == "排队" }
-                assertTrue(matching("插入").isEmpty())
                 scenario.onActivity { c.engine("zcode") }
                 await { matching("ZCode草稿").isNotEmpty() }
-                await { deliveryMode() == "插入" }
-                assertTrue(matching("排队").isEmpty())
                 assertFalse(z.state.value.busy)
                 // Shared connection UI must act on the selected engine, not the other channel.
                 scenario.onActivity {

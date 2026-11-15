@@ -74,6 +74,24 @@ class DshOutboxTest {
         assertEquals("x1", outbox.inFlight("s2")!!.commandId)
     }
 
+    @Test fun queuedItemsCanBeRemovedAndPromotedLocally() {
+        // D11: the dsh queue is client-side only, so row actions need no server surface.
+        val outbox = DshOutbox()
+        outbox.offer("s1", item("c1")); outbox.offer("s1", item("c2")); outbox.offer("s1", item("c3"))
+        assertEquals(listOf("c2", "c3"), outbox.queued("s1").map { it.commandId })
+        assertTrue(outbox.promoteQueued("s1", "c3"))
+        assertEquals(listOf("c3", "c2"), outbox.queued("s1").map { it.commandId })
+        // The in-flight item is not removable or promotable from the queue.
+        assertFalse(outbox.promoteQueued("s1", "c1"))
+        assertNull(outbox.removeQueued("s1", "c1"))
+        assertEquals("c3", outbox.removeQueued("s1", "c3")!!.commandId)
+        assertEquals(listOf("c2"), outbox.queued("s1").map { it.commandId })
+        assertNull(outbox.removeQueued("s1", "ghost"))
+        // Auto-dequeue still hands out the promoted head after the turn completes.
+        val effect = outbox.settle("s1", "c1", DshTurnResult.Responded("end_turn"), true)!!
+        assertEquals("c2", effect.nextDispatch!!.item.commandId)
+    }
+
     @Test fun disconnectKeepsInFlightForUncertainMarkingAndFailsUndispatched() {
         val outbox = DshOutbox()
         outbox.offer("s1", item("c1")); outbox.offer("s1", item("c2")); outbox.offer("s1", item("c3"))

@@ -161,7 +161,10 @@ internal class DshEngineClient(
     }
 
     companion object {
-        val PROMPT_TIMEOUT = 30 * 60_000L
+        // Backstop only (design review D14): long agent turns are legitimate, so this
+        // must sit far above realistic task length; real loss detection is the transport
+        // onClosed path. A timeout settles UNCERTAIN while the server may still stream.
+        val PROMPT_TIMEOUT = 4 * 60 * 60_000L
         val CLOSE_TIMEOUT = 30_000L
     }
 }

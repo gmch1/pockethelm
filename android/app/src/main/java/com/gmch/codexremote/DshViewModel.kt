@@ -350,7 +350,9 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 try { adapter.closeSession(EngineSessionRef(adapter.origin, open.id, open.cwd)) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { } // Close failure only keeps the session hidden until reconnect.
-                if (epoch == generation) { activeIds.remove(open.id); projections.remove(open.id) }
+                // D10: the projection is the only copy of this conversation (dsh never
+                // replays); closing unloads the server session, never the local transcript.
+                if (epoch == generation) activeIds.remove(open.id)
             }
         }
         mutable.update { it.copy(selected = null, items = emptyList(), outgoing = emptyList(), queue = emptyList(),
@@ -489,6 +491,24 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             catch (_: Exception) { /* settled through the outcome path or dispatchPrompt itself */ }
         }
     }
+
+    /** Queue rows are purely local: removal and reorder need no server surface (D11). */
+    fun removeQueued(item: QueuedMessage) {
+        val selected = mutable.value.selected ?: return
+        val removed = outbox.removeQueued(selected.id, item.id) ?: return
+        outgoingLedger.remove(outgoingKey(selected.id), removed.commandId)
+        mutable.update { it.copy(queue = queuedRows(selected.id)) }
+        publishQueueState(selected.id)
+    }
+
+    fun promoteQueued(item: QueuedMessage) {
+        val selected = mutable.value.selected ?: return
+        if (!outbox.promoteQueued(selected.id, item.id)) return
+        mutable.update { it.copy(queue = queuedRows(selected.id)) }
+    }
+
+    /** The no-replay hint is initial orientation, not a permanent state (D12). */
+    fun dismissHistoryHint() { mutable.update { it.copy(historyHint = false) } }
 
     fun stop() = action {
         val open = mutable.value.selected ?: return@action

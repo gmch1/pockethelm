@@ -167,7 +167,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         if (attached.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
         val steering = message.delivery == MessageDelivery.Steer
         if (steering) check(metadata.runtime == "active" && message.expectedRunId.isNotBlank()) { "当前没有可介入的执行，请刷新后重试" }
-        check(!steering || message.attachments.isEmpty()) { "带图片的消息暂不支持介入执行，请关闭插入模式" }
+        check(!steering || message.attachments.isEmpty()) { "带图片的消息暂不支持介入执行" }
         val paths = message.attachments.map {
             require(it.session == message.session && it.reference.matches(Regex("/tmp/pockethelm-img-[A-Za-z0-9_-]+\\.jpg"))) { "图片引用不属于当前会话" }
             it.reference

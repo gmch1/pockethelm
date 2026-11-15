@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -59,15 +60,17 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         if (state.promptInFlight) "执行中" else "空闲", false, state.connected,
                         state.promptInFlight, state.connected && !state.busy && state.promptInFlight, vm::stop)
                     if (state.historyHint)
-                        Text("该引擎不回放历史：仅显示本次连接后的新活动。", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
+                        Text("该引擎不回放历史：仅显示本次连接后的新活动。点击关闭", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .clickable { vm.dismissHistoryHint() })
                     val openPermission = state.permission?.takeIf { it.sessionId == state.selected?.id }
                     if (openPermission != null) InteractionBanner("权限请求", 1) { permissionSheet = true }
                     else if (state.permission != null) Text("另一会话有待应答的权限请求，打开该会话处理。", fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                     if (state.outgoing.any { it.state == OutgoingState.UNCERTAIN }) Surface(color = MaterialTheme.colorScheme.errorContainer) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            Text("有消息结果待确认（断连或超时）。dsh 无法自动对账，请核对会话后解除；不会自动重发。",
+                            Text("有消息结果待确认，核对后解除；不会自动重发。",
                                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
                             TextButton({ acknowledge = true }, enabled = !state.busy) { Text("我已核对，解除待确认") }
                         }
@@ -78,6 +81,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         hasMore = false, loading = false, error = null, connected = state.connected, busy = state.busy,
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },
+                        removeQueued = vm::removeQueued, promoteQueued = vm::promoteQueued,
                         dismissFailed = vm::dismissFailed)
                     ChatSettingsBar(dshSettingsSummary(state.config),
                         state.agentVersion.ifBlank { "版本" }, { settings = true }, { showVersion = true })

@@ -75,7 +75,7 @@ class ImagePickerUiTest {
                         }
                         Column {
                             Text("Picker test")
-                            ChatComposer("", {}, false, false, false, {}, {}, attachments = attachments,
+                            ChatComposer("", {}, false, false, {}, attachments = attachments,
                                 canAttach = true, attach = picker,
                                 removeAttachment = { id -> attachments = attachments.filterNot { it.id == id } })
                         }

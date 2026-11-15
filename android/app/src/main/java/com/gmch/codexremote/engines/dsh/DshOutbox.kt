@@ -95,6 +95,23 @@ internal class DshOutbox {
     /** Sessions with any outbox state (in-flight or queued) — disconnect marking input. */
     fun sessions(): List<String> = synchronized(boxes) { boxes.keys.toList() }
 
+    /** Removes a never-dispatched queue item (purely client-side); the in-flight prompt is untouched. */
+    fun removeQueued(sessionId: String, commandId: String): DshQueuedItem? = synchronized(boxes) {
+        val box = boxes[sessionId] ?: return null
+        val item = box.queue.firstOrNull { it.commandId == commandId } ?: return null
+        box.queue.remove(item)
+        if (box.inFlight == null && box.queue.isEmpty()) boxes.remove(sessionId)
+        item
+    }
+
+    /** Moves a queued item to the front — it dispatches right after the in-flight turn (design review D11). */
+    fun promoteQueued(sessionId: String, commandId: String): Boolean = synchronized(boxes) {
+        val box = boxes[sessionId] ?: return false
+        val item = box.queue.firstOrNull { it.commandId == commandId } ?: return false
+        box.queue.remove(item); box.queue.addFirst(item)
+        true
+    }
+
     /** Disconnect handling: the in-flight id stays for the caller's UNCERTAIN marking. */
     fun takeInFlight(sessionId: String): DshQueuedItem? = synchronized(boxes) { boxes[sessionId]?.inFlight }
 

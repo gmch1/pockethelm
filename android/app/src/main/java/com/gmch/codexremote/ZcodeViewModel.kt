@@ -195,6 +195,9 @@ class ZcodeViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun key(type: String, id: String = "") = "zcode:$type:${if (type == "pending-interact") profile?.resumeIdentity else profile?.identity}:$id"
     private fun client() = rpc ?: error("请先连接 ZCode")
+    // Fresh-per-call is only safe while the adapter holds no instance state. If it ever
+    // gains connection-level state (cache/dedup/serial bookkeeping, like DshEngineClient's
+    // prompt registry), switch to one instance per connection (design review D13).
     internal fun sessionClient(connection: RpcClient = client()) = ZcodeEngineClient(
         EngineOrigin(profile?.resumeIdentity ?: "unconfigured", "zcode", "bridge-v1"), connection)
     private suspend fun call(method: String, params: JSONObject = obj()) = client().call(method, params, timeout = 90_000)

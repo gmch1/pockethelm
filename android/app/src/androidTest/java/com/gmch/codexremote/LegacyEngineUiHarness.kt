@@ -13,7 +13,8 @@ import kotlinx.coroutines.cancel
 @Composable
 internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
     val app = remember(codex) { AppViewModel(codex.getApplication()) }
-    val registry = remember(codex, zcode) { builtinEngines(app.viewModelScope, codex, zcode) }
+    val dsh = remember(codex) { DshViewModel(codex.getApplication()) }
+    val registry = remember(codex, zcode) { builtinEngines(app.viewModelScope, codex, zcode, dsh) }
     val legacy by codex.state.collectAsState()
     remember(app, registry) {
         app.bind(registry.runtime, legacyEnvironmentVerifier)
@@ -22,7 +23,7 @@ internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
     LaunchedEffect(legacy.engine) { app.selectEngine(legacy.engine) }
     DisposableEffect(app) {
         app.start()
-        onDispose { app.stop(); app.viewModelScope.cancel() }
+        onDispose { app.stop(); app.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
     }
     RegisteredEngineApp(app, registry)
 }
@@ -31,11 +32,12 @@ internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
 internal fun RemoteApp(vm: RemoteViewModel) {
     val app = remember(vm) { AppViewModel(vm.getApplication()) }
     val zcode = remember(vm) { ZcodeViewModel(vm.getApplication()) }
-    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, zcode) }
+    val dsh = remember(vm) { DshViewModel(vm.getApplication()) }
+    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, zcode, dsh) }
     remember(app) { app.bind(registry.runtime, legacyEnvironmentVerifier) }
     DisposableEffect(app) {
         app.start()
-        onDispose { app.stop(); app.viewModelScope.cancel(); zcode.viewModelScope.cancel() }
+        onDispose { app.stop(); app.viewModelScope.cancel(); zcode.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
     }
     CompositionLocalProvider(LocalEngineDescriptors provides registry.runtime.descriptors) { RemoteApp(vm, app) }
 }

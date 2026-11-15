@@ -166,7 +166,7 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
         val pickImage = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
         ChatComposer(state.draft, vm::draft, state.sending,
             state.connected && !state.busy && !state.sending && !state.attachmentsBusy && (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null,
-            { vm.send(false) },
+            vm::send,
             attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
             canAttach = !state.attachmentsBusy && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending,
             attach = pickImage,
