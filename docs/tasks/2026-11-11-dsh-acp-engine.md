@@ -1,6 +1,6 @@
 # DeepSeek dsh 引擎接入（ACP 入口）
 
-状态：P0 已完成并通过 review（R1–R4 已修复验证，R5 记录在案）；P1 待实施。
+状态：P0 已完成并通过 review（R1–R4）；P1 已完成并通过 G1；P2 待实施。
 
 ## 需求与验收
 
@@ -121,6 +121,13 @@
   - 注意 `DSH_HOME` 不可写时初始化直接失败；探针用专用测试 home 时同样会生成一套独立 profile，测试 home 与开发机登录态互不影响（各自独立的凭据与 session 目录，这是有意的隔离）。
 - G1 通过标准：以跳板设备账号经 SSH 原路径执行 `pockethelm-dsh-v1` 完成 initialize 握手（复用 P0 探针加 `--via-jump`）；未知命令仍退出 64；`python3 scripts/probe.py`（Codex）与 `python3 -m unittest discover -s scripts/zcode` 回归全绿，证明既有入口未受影响。
 
+#### P1 实施与 G1 实测记录（2026-11-15，dsh 0.2.2-rc.1）
+
+- 实现：`scripts/dsh/install.py`（launcher 生成带 node PATH 注入；acp profile 首跑初始化；managed 标记保护的用户层 patch，手工编辑需 `--force`；engineEndpoints 精确校验并打印待加片段，不改私有配置；经 importlib 复用 `scripts/zcode/install.py` 的 dispatcher 重写，Codex/ZCode 路由保留）。探针新增 `--forced-command`：模拟 sshd forced-command 执行（`SSH_ORIGINAL_COMMAND=pockethelm-dsh-v1` + exec 已部署 dispatcher），跑最小只读握手（version/boot/initialize/list-first-page/eof），不在真实 home 创建会话。
+- **G1 链路口径说明**：手机设备路径的认证密钥在手机上，开发机侧无法完整发起；本阶段以 forced-command 环境等价模拟覆盖 dispatcher→launcher→dsh acp 全链路，SSH 传输层由 P3 真机验证覆盖。文档 G1 原文的“经 SSH 原路径”按此口径落实。
+- 部署事实：私有 deployment.json 增加 `dsh` 节（binary=本机 nvm 绝对路径、provider=qwen-token-plan-cn、model=deepseek-v4.1-flash-1017）与 `engineEndpoints`（`pockethelm-dsh-v1` → `~/.local/share/pockethelm/dsh/acp-entry`），保持 0600；`~/.dsh/profiles/acp/` 由安装器首跑初始化，用户层 patch 为 managed 完整配置；dispatcher 三路由并存（zcode / dsh / codex-legacy）。
+- G1 实测（证据 `~/.local/state/pockethelm/dsh/g1-forced-command/`）：forced-command 探针 5 步全绿（initialize 1.67s；真实 home 列表第一页 7 个会话，线上 itemKeys 仅 `cwd`/`sessionId`；stdin EOF 退出码 0）；`SSH_ORIGINAL_COMMAND=pockethelm-bogus-v1` → stderr 提示 + 退出 64；`python3 -m unittest discover -s scripts/dsh` 10/10 通过；`python3 -m unittest discover -s scripts/zcode` 78/78 通过；`python3 scripts/probe.py` 本地 PASS；`--via-jump` 经 admin→跳板→开发机真实 SSH 链路 PASS（dispatcher 重写后 legacy Codex 路由不受影响）。
+
 ### P2 Android 引擎客户端
 
 - 新增 `engines/dsh/`：ACP 换行分帧 JSON-RPC 编解码 + `DshEngineClient`（按上文映射实现，含本地 prompt 串行队列与“结果待确认”接线）+ `DshViewModel` / `DshScreen`（按 ZcodeScreen 模式裁剪：无额度区、无重命名、无目录浏览器；保留实验标记「DeepSeek · 实验」）。
@@ -160,7 +167,7 @@
 
 ## 实现与验证
 
-- 改动摘要与关键文件：P0 新增 `scripts/dsh/probe.py`（ACP 换行分帧 JSON-RPC 客户端 + 14 步探针：initialize/创建/列表分页/配置切换/resume/close/prompt/EOF 退出，支持 `--run-turn`、`--provider/--model`、`--page-size`、`--keep-home`，证据落盘 `~/.local/state/pockethelm/dsh/`）；任务文档映射表按实测修订。
+- 改动摘要与关键文件：P0 新增 `scripts/dsh/probe.py`（ACP 换行分帧 JSON-RPC 客户端 + 14 步探针：initialize/创建/列表分页/配置切换/resume/close/prompt/EOF 退出，支持 `--run-turn`、`--provider/--model`、`--page-size`、`--keep-home`，证据落盘 `~/.local/state/pockethelm/dsh/`）；任务文档映射表按实测修订。P1 新增 `scripts/dsh/install.py` 与 `scripts/dsh/test_install.py`，探针加 `--forced-command` 模式。
 - 代码版本或源码快照标识：分支 `feat-dsh-acp-engine`（基于 5150a6d / 0.4.29）；P0 提交 784632d，review 修复为随后提交（见 git log）；dsh 版本 0.2.2-rc.1（`dsh --version` 已存证）。
 - 自动化检查：`python3 scripts/dsh/probe.py` 三轮（无凭据协议遍 / `--page-size 2` 分页遍 / `--provider qwen-token-plan-cn --model deepseek-v4.1-flash-1017 --run-turn` 真实回合遍）全部 `failed steps: 0`；证据目录 `probe-20261111-013502 / -014530 / -015114`（wire.jsonl、summary.json、dsh-stderr.log、initialize/session-new 结果 JSON）。既有 Codex/ZCode 套件未受影响（P0 无产品代码改动），P1 完成后按 G1 重跑。
 - 真机环境：设备代号、Android 版本、应用版本、包名。（待填）

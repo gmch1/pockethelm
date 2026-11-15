@@ -192,6 +192,23 @@ class Probe:
         return wrap
 
     def run(self):
+        if self.args.forced_command:
+            # Minimal read-only handshake through the deployed forced-command
+            # path; never creates sessions in the real DSH_HOME.
+            self.step("dsh-version")(self._version)
+            self.step("boot")(self._boot)
+            self.step("initialize")(self._initialize)
+            self.step("list-first-page")(self._list_first_page)
+            self.step("stdin-eof-exit")(self._eof_exit)
+            failed = [r for r in self.results if r["status"] == "error"]
+            summary = {"dsh": self.args.dsh, "forcedCommand": self.args.forced_command,
+                "results": self.results, "failed": len(failed)}
+            (self.evidence / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+            self.raw_log.close()
+            if self.client is not None and self.client.proc.poll() is None:
+                self.client.close()
+            print(f"\nevidence: {self.evidence}\nfailed steps: {len(failed)}")
+            return 1 if failed else 0
         self.step("dsh-version")(self._version)
         self.step("boot")(self._boot)
         self.step("initialize")(self._initialize)
@@ -230,6 +247,18 @@ class Probe:
         return out.stdout.strip()
 
     def _boot(self):
+        if self.args.forced_command:
+            # Simulate the sshd forced-command execution: the dispatcher matches
+            # SSH_ORIGINAL_COMMAND and execs the registered engine launcher. This
+            # exercises dispatcher -> launcher -> dsh on the real DSH_HOME; the
+            # SSH transport itself is covered by device verification.
+            env = os.environ.copy()
+            env["SSH_ORIGINAL_COMMAND"] = "pockethelm-dsh-v1"
+            self.client = AcpClient([self.args.forced_command], env,
+                self.workspace, self.evidence / "dsh-stderr.log")
+            self.client.raw_log = self.raw_log
+            require(self.client.proc.poll() is None, "forced command exited during boot, see dsh-stderr.log")
+            return f"forced-command pid {self.client.proc.pid}"
         if self.home.exists() and not self.args.keep_home:
             shutil.rmtree(self.home)
         self.home.mkdir(parents=True, exist_ok=True)
@@ -246,6 +275,14 @@ class Probe:
             time.sleep(0.05)
         require(self.client.proc.poll() is None, "dsh exited during boot, see dsh-stderr.log")
         return f"pid {self.client.proc.pid}"
+
+    def _list_first_page(self):
+        response = self.client.request("session/list", {})
+        result, error = result_payload(response)
+        require(error is None, f"session/list rejected: {error}")
+        items = (result or {}).get("sessions", [])
+        return {"count": len(items), "itemKeys": sorted({key for item in items for key in item}),
+            "nextCursor": (result or {}).get("nextCursor")}
 
     def _initialize(self):
         response = self.client.request("initialize", {
@@ -500,6 +537,9 @@ def main():
         help="configure this llm provider route in the probe profile (requires --keep-home)")
     parser.add_argument("--model", default=None,
         help="model id to select for --provider; requires --provider")
+    parser.add_argument("--forced-command", default=None,
+        help="execute this deployed dispatcher (SSH_ORIGINAL_COMMAND=pockethelm-dsh-v1) "
+             "instead of spawning dsh directly; runs a minimal read-only handshake")
     args = parser.parse_args()
     if args.evidence_dir is None:
         stamp = time.strftime("%Y%m%d-%H%M%S")
