@@ -28,7 +28,7 @@
 | `projects()` | 无对应面；由 `session/list` 的 `cwd` 去重合成虚拟目录，或直接平铺列表 | P0 后按现有 UI 契约定，不伪造引擎级项目 |
 | `create()` | `session/new(cwd, mcpServers=[])` | cwd 手输 + 最近记录；服务端发布前校验绝对路径（`additionalDirectories` 必须空），错误原样透出 |
 | `send()` | `session/prompt(contentList)` | 每会话一次一个 prompt：客户端本地串行排队；commandId 用 JSON-RPC 请求 id；完成由 prompt 响应（stopReason）判定 |
-| `interrupt()` | `session/cancel` | 无 ACP prompt 在途时取消自主工作，未知 id 空操作 |
+| `interrupt()` | `$/cancel_request` 通知（P3 F1 更正；原记 `session/cancel` 实测 -32601 不存在） | JSON-RPC 标准取消，requestId=在途 prompt 的请求 id；无在途 prompt 时无操作面 |
 | `rename()` | 抛 `UnsupportedEngineQuery` | dsh 未实现 |
 | `history()` | 返回空页 + UI 明示不回放 | 断连重连后同规则，不因重连假装有历史 |
 | `close()` | `session/close` | 仅从本进程卸载会话，**不删磁盘**；close 后同一连接内 `session/list` 会再次列出该会话（见风险） |
@@ -219,6 +219,14 @@
 - 新增 `DshDeviceIntegrationTest`（仅测试 APK），经统一入口 `scripts/android/device_test.py` 执行：复用既有配对连接 dsh 引擎，列会话、在固定测试目录新建 `[测试]` 会话、以已核实费用的最便宜可用模型发送最少短消息、实时输出与打断、切模型档位、应答权限（若 P0 确认可触发）、close 清理。
 - 清理边界如实记录：dsh ACP 无删除能力，`session/close` 只把会话从当前进程卸载、**不删磁盘**，测试会话在重连后的列表中仍会出现，标注 `[测试]` 供人工识别；不静默报“已删除”，也不因同一连接内暂时看不到该会话就报“已清理”。
 - G3 通过标准：instrumentation 报告 `OK (N tests)`、预期数量与退出状态核对；截图/日志入 `.local/`；Codex/ZCode 各做一次最小真机回归（连接 + 列表刷新）。
+
+#### P3 实施记录（2026-11-15，进行中）
+
+- **F1 重大发现：`session/cancel` 不存在（已修复）**。via-jump 真实链路实测 `session/cancel` 返回 `-32601 Method not found`——P0 从源码推断的映射错误。核实 `@agentclientprotocol/sdk` 与 dsh-acp：取消是 JSON-RPC `$/cancel_request` 通知（params.requestId=在途 prompt 的请求 id，dsh-acp requestSignal 触发 cancelPrompt，interrupted→cancelled）。App 修复：`onDispatched` 改为携带请求 id，`RpcEndpoint` 增 `writeNotification`，`DshEngineClient.interrupt` 改发 `$/cancel_request`（无在途时 no-op）；probe 与 JVM 测试同步（189/0/1）。映射表 interrupt 行按此修正（上文表格已更正为原始 P0 表述的反面——以本节为准）。
+- **via-jump 全链冒烟（G3 前半）**：`scripts/dsh/probe.py --via-jump` 9 步全绿（证据 `~/.local/state/pockethelm/dsh/p3-viajump-20261115-214424/`）：真实 admin→跳板→dispatcher→launcher→dsh 链路；initialize v1；真实 home 列表 15 会话；`[测试]` 新建；模型守卫确认 flash 最便宜档；真实回合 end_turn（agent_message_chunk 流式）；**`$/cancel_request` → `stopReason: "cancelled"` 首次真实报文补证（P0 转移项落地）**；close 后列表重现；EOF 退出 0。上一轮失败运行残留一个 `[测试]` 会话（d38c5ff6，dsh 无删除，已知）。
+- **真机测试已就绪**：`DshDeviceIntegrationTest`（配对连接→平铺列表→固定目录 `/tmp/pockethelm-dsh-p3` 新建 `[测试]` 会话→模型守卫→真实回合 `POCKETHELM_DSH_OK`→长任务+本地排队→`$/cancel_request` 打断→暂停队列显式续发→reasoning_effort 切换→close-on-back 重现→重开且投影保留（D10 回归））+ `EngineSmokeDeviceTest`（Codex/ZCode 连接+列表最小回归）。签名 release + androidTest APK 已构建并核验（同签名 54c2508d…、非 debuggable、39/0.4.29）。
+- **阻塞（2026-11-15 晚）**：129 手机从局域网失联（ping 100% 丢包、SSH 8022 与商店 8767 均无路由、adb 列表为空）；有界重试约 2 分钟未恢复。等待手机重新入网（Wi-Fi/唤醒）后执行：
+  `python3 scripts/android/device_test.py --serial <endpoint> --install --class 'com.gmch.codexremote.DshDeviceIntegrationTest,com.gmch.codexremote.EngineSmokeDeviceTest' --timeout 600 --out ~/.local/state/pockethelm/dsh/p3-device/instrument.txt`
 
 ### P4 文档与发布
 
