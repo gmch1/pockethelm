@@ -94,6 +94,8 @@ class ZcodeViewModel(app: Application) : AndroidViewModel(app) {
     private var readEpoch = 0
     private var addEpoch = 0
     private var profile: ConnectionProfile? = null
+    /** Dev-machine host for the composer placeholder (Codex 式"在 <host> 上工作"). */
+    internal val hostLabel: String get() = profile?.host.orEmpty()
     private var pending: JSONObject? = null
     private var browserEpoch = 0
     private var older = emptyList<TimelineItem>()

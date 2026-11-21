@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReadingRowsTest {
-    @Test fun groupsOnlyConsecutiveProcessItemsAndPreservesConversationAnchors() {
+    @Test fun keepsProcessItemsInlineAndPreservesConversationAnchors() {
         val source = listOf(
             TimelineItem("u", "userMessage", "需求"),
             TimelineItem("r", "reasoning", "摘要"),
@@ -16,24 +16,47 @@ class ReadingRowsTest {
             TimelineItem("unknown", "futureEvent", "must stay visible"))
         val outgoing = OutgoingMessage("s", "pending", "补充", OutgoingState.SENDING)
         val rows = readingRows(buildChatRows(source, listOf(outgoing)))
-        assertEquals(listOf("u", "activity-r", "a", "p", "activity-t", "unknown", "outgoing-pending"), rows.map { it.key })
-        assertEquals(source.subList(1, 4), rows[1].activity)
-        assertTrue(activityHasFailure(rows[1].activity))
-        assertEquals("工作过程 · 思考 · 2 项操作 · 有失败", activityLabel(rows[1].activity))
+        // Codex-style inline rows: every process item stays its own row in order.
+        assertEquals(listOf("u", "r", "c", "f", "a", "p", "t", "unknown", "outgoing-pending"),
+            rows.map { it.key })
+        assertTrue(rows.drop(1).dropLast(1).none { it.isUserRow })
         assertEquals(listOf("u", "pending"), rows.filter { it.isUserRow }.map { it.id })
-        assertEquals("结论", rows[2].text)
+        assertEquals("结论", rows.find { it.key == "a" }?.text)
     }
 
-    @Test fun growingProcessKeepsStableKeyAndDoesNotHideQueueOrBlankAnswer() {
+    @Test fun dropsBlankReasoningAndKeepsQueueVisible() {
         val tool = TimelineItem("c", "commandExecution", "output")
         val queue = listOf(QueuedMessage("q", "cmd", "queued"))
-        val first = readingRows(buildChatRows(listOf(tool), emptyList(), queue))
-        val next = readingRows(buildChatRows(listOf(tool, TimelineItem("c2", "fileChange", "diff")), emptyList(), queue))
-        assertEquals(first.first().key, next.first().key)
-        assertTrue(next.last().isUserRow)
+        val rows = readingRows(buildChatRows(listOf(tool), emptyList(), queue))
+        assertTrue(rows.last().isUserRow)
         val blank = readingRows(buildChatRows(listOf(TimelineItem("r", "reasoning", ""),
             TimelineItem("a", "agentMessage", "")), emptyList()))
         assertEquals(listOf("a"), blank.map { it.key })
+    }
+
+    @Test fun renderKindsRouteServerUserMessagesToTheBubble() {
+        // R28: a history userMessage must share the local bubble renderer, never the
+        // gray process row; plan rides with agent paragraphs; unknown kinds stay process rows.
+        fun rowOf(item: TimelineItem) = readingRows(buildChatRows(listOf(item), emptyList())).single()
+        assertEquals("userBubble", chatRowRenderKind(rowOf(TimelineItem("u", "userMessage", "历史消息"))))
+        assertEquals("userBubble", chatRowRenderKind(readingRows(buildChatRows(emptyList(),
+            listOf(OutgoingMessage("s", "c1", "本地", OutgoingState.SENDING)))).single()))
+        assertEquals("userBubble", chatRowRenderKind(readingRows(buildChatRows(emptyList(), emptyList(),
+            listOf(QueuedMessage("q", "c1", "排队")))).single()))
+        assertEquals("reasoningHeader", chatRowRenderKind(rowOf(TimelineItem("r", "reasoning", "摘要"))))
+        assertEquals("agentParagraph", chatRowRenderKind(rowOf(TimelineItem("a", "agentMessage", "结论"))))
+        assertEquals("agentParagraph", chatRowRenderKind(rowOf(TimelineItem("p", "plan", "计划"))))
+        assertEquals("processRow", chatRowRenderKind(rowOf(TimelineItem("c", "commandExecution", "make", "completed"))))
+        assertEquals("processRow", chatRowRenderKind(rowOf(TimelineItem("x", "futureEvent", "内容", ""))))
+    }
+
+    @Test fun inPlaceItemUpdatesKeepTheirRenderKey() {
+        // R35 regression guard: a tool row updating in place must not remount.
+        val first = readingRows(buildChatRows(listOf(TimelineItem("c", "mcpToolCall", "dsh send", "")), emptyList()))
+        val second = readingRows(buildChatRows(listOf(
+            TimelineItem("c", "mcpToolCall", "dsh send · dsh-baton\n{}", "completed")), emptyList()))
+        assertEquals(first.map { it.key }, second.map { it.key })
+        assertEquals(listOf("c"), first.map { it.key })
     }
 
     @Test fun listFiltersComposeAndSortFollowsPrototypeOrdering() {

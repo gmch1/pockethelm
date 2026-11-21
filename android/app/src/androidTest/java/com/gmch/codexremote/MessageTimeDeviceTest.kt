@@ -30,27 +30,34 @@ class MessageTimeDeviceTest {
         fun walk(n: AccessibilityNodeInfo?) { if (n == null) return; if (n.isVisibleToUser) result += n.text?.toString().orEmpty(); for (i in 0 until n.childCount) walk(n.getChild(i)) }
         walk(inst.uiAutomation.rootInActiveWindow); return result.joinToString("\n")
     }
-    @Test fun sharedCardsShowServerAndLocalTimesAndNeverInventQueueTime() {
+    @Test fun bubblesShowRealReceiptsAndNeverInventQueueTimes() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent { PocketHelmTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.25f)) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         SessionRow("时间展示测试", "test", "空闲", time) {}
-                        TimelineCard(TimelineItem("u", "userMessage", "这条消息何时发送？", timestampMs = time)) { _, _ -> }
-                        TimelineCard(TimelineItem("a", "agentMessage", "消息时间显示在标题行。", timestampMs = time + 60_000), "ZCode") { _, _ -> }
-                        OutgoingCard(OutgoingMessage("s", "local", "待确认的提交", OutgoingState.UNCERTAIN, createdAt = time + 120_000)) { _, _ -> }
-                        OutgoingCard(OutgoingMessage("s", "queue", "旧排队记录", OutgoingState.QUEUED, createdAt = 0)) { _, _ -> }
+                        // Codex-style rows carry no per-row time; the receipt states the delivery.
+                        UserBubble("这条消息何时发送？", receipt = "已接收", receiptFailed = false,
+                            actions = emptyList(), truncated = false) { _, _ -> }
+                        UserBubble("待确认的提交", receipt = "结果待确认", receiptFailed = true,
+                            actions = emptyList(), truncated = false) { _, _ -> }
+                        // A restored queue record has no submitted time — the label must not invent one.
+                        UserBubble("旧排队记录", receipt = "已排队", receiptFailed = false,
+                            actions = emptyList(), truncated = false) { _, _ -> }
                     }
                 }
             } } }
             val deadline = System.nanoTime() + 10_000_000_000
-            while (!text().contains("提交时间未提供") && System.nanoTime() < deadline) Thread.sleep(30)
+            while (!text().contains("已排队") && System.nanoTime() < deadline) Thread.sleep(30)
             val actual = text()
             assertTrue(actual.contains("更新于 ${messageTime(time)}"))
-            assertTrue(actual.contains("你 · ${messageTime(time)}"))
-            assertTrue(actual.contains("ZCode · ${messageTime(time + 60_000)}"))
-            assertTrue(actual.contains("本机提交 ${messageTime(time + 120_000)}"))
-            assertTrue(actual.contains("提交时间未提供"))
+            assertTrue(actual.contains("已接收"))
+            assertTrue(actual.contains("结果待确认"))
+            assertTrue(actual.contains("已排队"))
+            // Neither the epoch nor a fabricated submission time may surface.
+            assertFalse(actual.contains("提交时间未提供"))
+            assertFalse(actual.contains("1970"))
+            assertFalse(actual.contains("01-01"))
             inst.uiAutomation.takeScreenshot()?.let { bitmap ->
                 File(inst.targetContext.cacheDir, "message-time-review.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap.recycle()

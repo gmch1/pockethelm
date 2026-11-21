@@ -65,9 +65,16 @@ class ReadingUiDeviceTest {
                 }
             } }
             await { matching("旧失败文本").isNotEmpty() && matching("后续回复").isNotEmpty() }
-            fun top(text: String): Int = android.graphics.Rect().also { matching(text).first().getBoundsInScreen(it) }.top
-            assertTrue(top("旧失败文本") < top("后续成功消息"))
-            assertTrue(top("后续成功消息") < top("后续回复"))
+            fun top(text: String): Int = matching(text).minOf { node ->
+                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top
+            }
+            val failedTop = top("旧失败文本"); val userTop = top("后续成功消息"); val replyTop = top("后续回复")
+            assertTrue("failed=$failedTop user=$userTop reply=$replyTop",
+                failedTop < userTop && userTop < replyTop)
+            assertTrue(matching("发送失败").isNotEmpty())
+            // The removal moved into the bubble's own overflow menu (消息操作); the failed
+            // bubble is the first row, so the first menu button belongs to it.
+            click("消息操作")
             click("移除失败记录")
             await { matching("旧失败文本").isEmpty() }
             assertTrue(matching("后续回复").isNotEmpty())
@@ -106,40 +113,37 @@ class ReadingUiDeviceTest {
         }
     }
 
-    @Test fun processDetailsHiddenUntilOpenedAndFailuresRemainVisible() {
+    @Test fun processRowsStayInlineOpenDetailsAndFlagFailures() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val process = listOf(TimelineItem("r", "reasoning", "测试思考摘要"),
                 TimelineItem("c", "commandExecution", "$ printf fixture\nfixture output", "completed"),
-                TimelineItem("f", "fileChange", "fixture.patch", "failed"))
+                TimelineItem("f", "fileChange", "fixture.patch", "failed"),
+                TimelineItem("a", "agentMessage", "正文结论保留"))
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
                     var details by remember { mutableStateOf("") }
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        TimelineCard(TimelineItem("u", "userMessage", "用户需求保留")) { _, _ -> }
-                        ActivitySummary(process) { _, text -> details = text }
-                        TimelineCard(TimelineItem("a", "agentMessage", "正文结论保留")) { _, _ -> }
+                        ChatTimeline("s", "ZCode", process, emptyList(), emptyList(),
+                            false, false, null, true, false, Modifier.weight(1f).fillMaxWidth(), {}, {},
+                            { _, text -> details = text })
                         if (details.isNotEmpty()) Text("详情：$details")
                     }
                 }
             } }
             await { matching("正文结论保留").isNotEmpty() }
-            assertTrue(matching("有失败").isNotEmpty())
-            assertTrue(matching("printf fixture").isEmpty())
-            click("工作过程")
-            // A short landscape sheet may show only the first (reasoning) entry.
-            // Exercise scrolling instead of assuming every tool fits in the first viewport.
-            await { matching("printf fixture").isNotEmpty() || nodes().any { it.isScrollable } }
-            if (matching("printf fixture").isEmpty()) {
-                assertTrue(nodes().first { it.isScrollable }.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-            }
-            await { matching("printf fixture").isNotEmpty() }
-            click("printf fixture")
+            // Codex-style inline rows: every process item is its own gray row, no collapsed group.
+            assertTrue(matching("已运行 printf fixture").isNotEmpty())
+            assertTrue(matching("失败：fixture.patch").isNotEmpty())
+            assertTrue(matching("工作过程").isEmpty())
+            // A settled reasoning summary renders as a bold header, not a card.
+            assertTrue(matching("测试思考摘要").isNotEmpty())
+            click("已运行 printf fixture")
             await { matching("详情：").isNotEmpty() }
             assertTrue(matching("fixture output").isNotEmpty())
         }
     }
 
-    @Test fun foldedTimelineOpensAtTailAndStickyQuestionJumpsBack() {
+    @Test fun timelineOpensAtTailAndStickyQuestionJumpsBack() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val history = listOf(TimelineItem("u", "userMessage", "定位用户问题")) +
                 (1..30).map { TimelineItem("t$it", "mcpToolCall", "hidden command $it", "completed") } +
@@ -147,12 +151,13 @@ class ReadingUiDeviceTest {
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme { ZcodeTimeline(ZcodeState(items = history), androidx.lifecycle.ViewModelProvider(activity)[ZcodeViewModel::class.java], Modifier.fillMaxSize().safeDrawingPadding(), {}, {}) { _, _ -> } }
             } }
-            await { matching("定位用户问题").size == 1 && matching("工作过程").isEmpty() }
+            // Opens at the tail: the latest answer is visible, no collapsed activity group exists.
+            await { matching("这是第 40 行回答内容").isNotEmpty() && matching("工作过程").isEmpty() }
+            assertTrue(matching("定位用户问题").size == 1)
             click("定位用户问题")
-            await { matching("定位用户问题").size >= 2 && matching("工作过程").isNotEmpty() }
-            assertTrue(matching("30 项操作").isNotEmpty())
+            await { matching("定位用户问题").size >= 2 && matching("已完成：hidden command 1").isNotEmpty() }
             click("回到最新")
-            await { matching("定位用户问题").size == 1 && matching("工作过程").isEmpty() }
+            await { matching("定位用户问题").size == 1 && matching("这是第 40 行回答内容").isNotEmpty() }
         }
     }
     @Test fun enginesShareChatGeometryAndPreserveIndependentDraftsAndDelivery() {
@@ -201,8 +206,11 @@ class ReadingUiDeviceTest {
                     assertTrue(matching("刷新").isNotEmpty())
                 }
                 assertChatToolbar()
-                assertTrue(matching("重命名").isNotEmpty())
+                // 重命名 lives in the top bar's overflow menu now.
+                click("更多")
+                await { matching("重命名会话").isNotEmpty() }
                 captureList("codex-chat-toolbar")
+                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                 // Chat deliberately has no engine tabs. Switch the fixture's engine
                 // directly here to compare retained chat states; list tabs are tested separately.
                 scenario.onActivity { c.engine("zcode") }

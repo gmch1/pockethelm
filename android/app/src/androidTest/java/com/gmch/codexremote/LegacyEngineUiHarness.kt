@@ -16,9 +16,11 @@ internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
     val dsh = remember(codex) { DshViewModel(codex.getApplication()) }
     val registry = remember(codex, zcode) { builtinEngines(app.viewModelScope, codex, zcode, dsh) }
     val legacy by codex.state.collectAsState()
+    // Bind once per app/registry pair; remember must return a value (lint RememberReturnType).
     remember(app, registry) {
         app.bind(registry.runtime, legacyEnvironmentVerifier)
         app.selectEngine(codex.state.value.engine)
+        true
     }
     LaunchedEffect(legacy.engine) { app.selectEngine(legacy.engine) }
     DisposableEffect(app) {
@@ -34,7 +36,7 @@ internal fun RemoteApp(vm: RemoteViewModel) {
     val zcode = remember(vm) { ZcodeViewModel(vm.getApplication()) }
     val dsh = remember(vm) { DshViewModel(vm.getApplication()) }
     val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, zcode, dsh) }
-    remember(app) { app.bind(registry.runtime, legacyEnvironmentVerifier) }
+    remember(app) { app.bind(registry.runtime, legacyEnvironmentVerifier); true }
     DisposableEffect(app) {
         app.start()
         onDispose { app.stop(); app.viewModelScope.cancel(); zcode.viewModelScope.cancel(); dsh.viewModelScope.cancel() }

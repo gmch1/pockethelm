@@ -92,8 +92,7 @@ internal fun ZcodeScreen(vm: ZcodeViewModel, app: AppViewModel) {
                     var showSettings by remember { mutableStateOf(false) }
                     if (state.recoveryPhase == RecoveryPhase.Restoring) Text("正在恢复会话…", modifier = Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
                     ChatRunHeader(zcodeAgentRun(state.connected, state.phase, state.interactionCount), phaseLabel(state.phase),
-                        state.historyCached, state.connected, state.executionId.isNotBlank(),
-                        state.connected && !state.busy && !state.pending && !state.commandInFlight, vm::stop)
+                        state.historyCached, state.connected)
                     if (state.providers.find { it.id == state.selection?.provider }?.let { it.guard != state.selectionGuard } == true)
                         Text("额度来源已变化，请重新选择计划", color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp))
                     if (state.interactionsEnabled && state.interactions.isNotEmpty())
@@ -113,7 +112,10 @@ internal fun ZcodeScreen(vm: ZcodeViewModel, app: AppViewModel) {
                         canAttach = state.attachmentsEnabled && !state.attachmentsBusy
                             && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending && !state.busy,
                         attach = pickImage,
-                        removeAttachment = vm::removeAttachment)
+                        removeAttachment = vm::removeAttachment,
+                        inFlight = state.executionId.isNotBlank(),
+                        stop = if (state.connected && !state.busy && !state.pending && !state.commandInFlight) ({ vm.stop() }) else null,
+                        host = vm.hostLabel)
                     if (showSettings) ModalBottomSheet(onDismissRequest = { showSettings = false },
                         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
                         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())

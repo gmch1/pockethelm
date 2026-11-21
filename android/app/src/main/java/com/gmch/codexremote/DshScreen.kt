@@ -35,7 +35,6 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
     var newSession by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showVersion by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
     var permissionSheet by remember { mutableStateOf(false) }
     var acknowledge by remember { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
@@ -52,13 +51,13 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
             }
         }
         chat -> WorkspaceScaffold(state.selected!!.title, state.selected!!.cwd, chat = true,
-            busy = state.busy, back = vm::back, refresh = vm::refresh) {
+            busy = state.busy, back = vm::back, refresh = vm::refresh,
+            overflow = listOf("引擎信息" to { showVersion = true })) {
             WorkspaceError(state.error, vm::dismissError) { title, text -> detail = title to text }
             pages.SaveableStateProvider("chat:${state.selected!!.id}") {
                 Column(Modifier.fillMaxSize()) {
                     ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission != null),
-                        if (state.promptInFlight) "执行中" else "空闲", false, state.connected,
-                        state.promptInFlight, state.connected && !state.busy && state.promptInFlight, vm::stop)
+                        if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
                     if (state.historyHint)
                         Text("该引擎不回放历史：仅显示本次连接后的新活动。点击关闭", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier
@@ -82,12 +81,15 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },
                         removeQueued = vm::removeQueued, promoteQueued = vm::promoteQueued,
-                        dismissFailed = vm::dismissFailed)
-                    ChatSettingsBar(dshSettingsSummary(state.config),
-                        state.agentVersion.ifBlank { "版本" }, { settings = true }, { showVersion = true })
+                        dismissFailed = vm::dismissFailed, acknowledge = vm::acknowledgeUncertain)
                     ChatComposer(state.draft, vm::draft, state.sending,
                         state.connected && !state.busy && !state.sending && state.draft.isNotBlank(),
-                        vm::send)
+                        vm::send,
+                        inFlight = state.promptInFlight,
+                        stop = if (state.connected && !state.busy && state.promptInFlight) ({ vm.stop() }) else null,
+                        host = vm.hostLabel,
+                        settings = dshComposerSettings(state.config,
+                            state.connected && !state.busy && !state.configBusy) { id, value -> vm.setConfig(id, value) })
                 }
             }
         }
@@ -120,17 +122,6 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
             }
         }, confirmButton = { TextButton({ vm.create(path); newSession = false }, enabled = path.trim().startsWith('/')) { Text("创建") } },
             dismissButton = { TextButton({ newSession = false }) { Text("取消") } })
-    }
-    if (settings && state.selected != null) {
-        ModalBottomSheet(onDismissRequest = { settings = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("模型与推理", style = MaterialTheme.typography.titleLarge)
-                DshConfigControls(state, vm)
-                Text("切换立即写入会话，下次发送生效。", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
     if (permissionSheet && state.permission?.sessionId == state.selected?.id) {
         val permission = state.permission!!
@@ -190,52 +181,29 @@ private fun dshAgentRun(connected: Boolean, inFlight: Boolean, pendingPermission
     else -> AgentRun.Idle
 }
 
-private fun dshSettingsSummary(config: List<DshConfigOption>): String {
-    if (config.isEmpty()) return "打开会话后可切换模型"
-    val model = config.find { it.id == "model" }
-    val effort = config.find { it.id == "reasoning_effort" }
-    val modelName = model?.find(model.currentValue)?.let { it.label }
-        ?: model?.currentValue?.take(40).orEmpty().ifBlank { "模型" }
-    val effortLabel = effort?.find(effort.currentValue)?.let { it.label }.orEmpty()
-    return listOf(modelName, effortLabel.takeIf { it.isNotBlank() && it != "Provider default" }).filterNotNull().joinToString(" · ")
-}
+/**
+ * Composer chip menu entries (Codex 式模型/力度菜单): one flat list with group headers,
+ * checkmark on the current value; choose writes through setConfigOption immediately.
+ */
+private fun dshComposerSettings(config: List<DshConfigOption>, enabled: Boolean,
+    choose: (String, String) -> Unit): List<ComposerSetting> =
+    config.filter { it.id == "model" || it.id == "reasoning_effort" }.flatMap { option ->
+        option.groups.flatMap { group ->
+            group.choices.map { choice ->
+                ComposerSetting(
+                    group = when (option.id) {
+                        "reasoning_effort" -> "推理强度"
+                        else -> group.name.ifBlank { "模型" }
+                    },
+                    value = choice.value, label = choice.label,
+                    current = choice.value == option.currentValue, enabled = enabled,
+                    choose = { choose(option.id, choice.value) })
+            }
+        }
+    }
 
 private fun dshPermissionLabel(option: com.gmch.codexremote.engines.dsh.DshPermissionOption): String = when (option.optionId) {
     "allow-once" -> "允许一次"
     "reject-once" -> "拒绝"
     else -> option.name.ifBlank { option.optionId }
-}
-
-@Composable
-private fun DshConfigControls(state: DshState, vm: DshViewModel) {
-    val enabled = state.connected && !state.busy && !state.configBusy
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (option in state.config) when (option.id) {
-            "model" -> option.groups.forEach { group ->
-                DshChoice(group.name.ifBlank { "模型" }, enabled, option.currentValue,
-                    group.choices.map { it.value to it.label }) { value -> vm.setConfig(option.id, value) }
-            }
-            "reasoning_effort" -> {
-                val choices = option.groups.flatMap { it.choices }
-                DshChoice("推理强度", enabled, option.currentValue, choices.map { it.value to it.label }) { value ->
-                    vm.setConfig(option.id, value)
-                }
-            }
-        }
-        if (state.config.isEmpty()) Text("会话配置尚未加载；重新打开会话或刷新。", fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun DshChoice(label: String, enabled: Boolean, current: String, options: List<Pair<String, String>>, choose: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        AssistChip({ expanded = true }, label = {
-            val title = options.firstOrNull { it.first == current }?.second ?: current.ifBlank { label }
-            Text("$label · $title", Modifier.widthIn(max = 260.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }, enabled = enabled && options.isNotEmpty())
-        DropdownMenu(expanded, { expanded = false }) {
-            options.forEach { (value, title) -> DropdownMenuItem(text = { Text(title) }, onClick = { expanded = false; choose(value) }) }
-        }
-    }
 }

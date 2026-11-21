@@ -109,6 +109,8 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun client(): DshEngineClient = engine ?: error("请先连接 DeepSeek 引擎")
     internal fun engineClient(): EngineClient = client()
+    /** Dev-machine host for the composer placeholder (Codex 式"在 <host> 上工作"). */
+    internal val hostLabel: String get() = profile?.host.orEmpty()
 
     private fun action(block: suspend () -> Unit): Job = viewModelScope.launch {
         val epoch = generation

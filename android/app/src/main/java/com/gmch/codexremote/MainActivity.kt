@@ -45,10 +45,9 @@ import java.util.Date
 import java.util.Locale
 
 private val Green = Color(0xff226f50)
-private val Ink = Color(0xff182720)
-private val Paper = Color(0xfffbfcf8)
-private val Muted = Color(0xff58685e)
-private val Line = Color(0xffd8e2da)
+private val Paper = Color.White
+private val Muted = Color(0xff8a8a8e)
+private val Line = Color(0xffe6e6e8)
 
 class MainActivity : ComponentActivity() {
     private val app: AppViewModel by viewModels()
@@ -92,7 +91,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
             chat -> key(state.selected!!.id) {
                 WorkspaceScaffold(title = state.selected!!.title, subtitle = state.selected!!.project, chat = true,
                     busy = state.busy, back = vm::back, refresh = vm::refresh,
-                    actions = { IconButton({ rename = true }, enabled = state.connected && !state.busy) { Icon(Icons.Outlined.Edit, "重命名") } }) {
+                    overflow = listOf("重命名会话" to { rename = true })) {
                     WorkspaceError(state.error, vm::dismissError) { title, text -> details = title to text }
                     ChatScreen(state, vm) { title, text -> details = title to text }
                 }
@@ -142,8 +141,7 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
     val approvals = state.approvals.filter { it.threadId == session.id }
     var approvalSheet by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        ChatRunHeader(codexAgentRun(state.connected, session.runtime, approvals.size), session.status, state.historyCached, state.connected,
-            session.runtime == "active", state.connected && !state.busy && session.activeTurnId.isNotBlank(), vm::interrupt)
+        ChatRunHeader(codexAgentRun(state.connected, session.runtime, approvals.size), session.status, state.historyCached, state.connected)
         if (state.recoveryPhase == RecoveryPhase.Restoring) Text("正在恢复会话…", modifier = Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
         if (pendingProtectionVisible(state.uncertain != null, state.sending)) Surface(color = Color(0xfffaf0dc)) {
@@ -161,7 +159,8 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
             dismissButton = { TextButton({ confirmUncertain = false }) { Text("返回") } })
         ChatTimeline(session.id, "Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
             state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
-            vm::moreHistory, vm::retryHistory, detail, state.diff, vm::deleteQueued, dismissFailed = vm::dismissFailed)
+            history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
+            removeQueued = vm::deleteQueued, dismissFailed = vm::dismissFailed)
         ExecutionControls(state, vm)
         val pickImage = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
         ChatComposer(state.draft, vm::draft, state.sending,
@@ -170,7 +169,10 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
             attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
             canAttach = !state.attachmentsBusy && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending,
             attach = pickImage,
-            removeAttachment = vm::removeAttachment)
+            removeAttachment = vm::removeAttachment,
+            inFlight = session.runtime == "active",
+            stop = if (state.connected && !state.busy && session.activeTurnId.isNotBlank()) ({ vm.interrupt() }) else null,
+            host = state.profile.host)
     }
     if (approvalSheet && approvals.isNotEmpty()) {
         CodexApprovalSheet(approvals, state.items, state.connected && !state.busy, vm::decide) { approvalSheet = false }
@@ -254,12 +256,12 @@ internal fun UserMessageBar(
 ) {
     var showMessages by remember { mutableStateOf(false) }
     val latest = messages.lastOrNull()
-    Surface(color = Color(0xffeaf0e4), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).clickable {
                 if (latest != null) onJump(latest.id) else showMessages = true
             }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp)) {
-                if (!compact) Text("你的消息 · 点击定位" + (latest?.let { " · ${messageTime(it.timestampMs)}" } ?: ""), fontSize = 10.sp, color = Green)
+                if (!compact) Text("你的消息 · 点击定位" + (latest?.let { " · ${messageTime(it.timestampMs)}" } ?: ""), fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
                 Text(latest?.text?.take(300)?.ifBlank { "查看消息" } ?: "加载更早的消息", fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -281,112 +283,6 @@ internal fun UserMessageBar(
                 TextButton(onLoadMore, Modifier.fillMaxWidth(), enabled = canLoad && !loading) {
                     Text(if (loading) "加载中…" else "加载更早的消息")
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ActivitySummary(items: List<TimelineItem>, detail: (String, String) -> Unit) {
-    val failed = activityHasFailure(items)
-    var expanded by remember { mutableStateOf(false) }
-    TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
-        Icon(if (failed) Icons.Outlined.ErrorOutline else Icons.Outlined.MoreHoriz,
-            null, Modifier.size(18.dp), tint = if (failed) MaterialTheme.colorScheme.error else Muted)
-        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-            Text(activityLabel(items), fontSize = 12.sp, color = if (failed) MaterialTheme.colorScheme.error else Muted,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(messageTime(items.firstOrNull()?.timestampMs ?: 0), fontSize = 10.sp, color = Muted)
-        }
-        Icon(Icons.Outlined.ChevronRight, "展开工作过程", Modifier.size(18.dp), tint = Muted)
-    }
-    if (expanded) ModalBottomSheet(onDismissRequest = { expanded = false }, containerColor = Paper,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Text("工作过程", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp),
-            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(items, key = { it.id }) { item ->
-                TimelineCard(item) { title, text -> expanded = false; detail(title, text) }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun TimelineCard(item: TimelineItem, agentName: String = "Codex", detail: (String, String) -> Unit) {
-    if (item.kind == "reasoning" && item.text.isBlank()) return
-    val user = item.kind == "userMessage"
-    val message = user || item.kind == "agentMessage" || item.kind == "plan"
-    val title = when (item.kind) {
-        "userMessage" -> "你"; "agentMessage" -> agentName; "plan" -> "计划"; "reasoning" -> "思考摘要"
-        "commandExecution" -> "执行命令"; "fileChange" -> "文件修改"
-        "mcpToolCall", "dynamicToolCall" -> "工具调用"; "webSearch" -> "搜索"
-        "collabAgentToolCall" -> "子任务"; "contextCompaction" -> "整理上下文"; else -> item.kind
-    }
-    if (!message && item.kind != "reasoning") {
-        val summary = remember(item.text) {
-            val firstLine = item.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            (if (firstLine == "{") runCatching {
-                org.json.JSONObject(item.text).let { it.string("tool", it.string("name")) }
-            }.getOrDefault("") else firstLine).take(300)
-        }
-        val status = timelineStatusLabel(item.status)
-        Surface(onClick = { detail(title, item.text) }, color = Color(0xfff0f3ec), shape = RoundedCornerShape(10.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(title + if (summary.isNotBlank()) " · $summary" else "", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(messageTime(item.timestampMs), fontSize = 10.sp, color = Muted)
-                }
-                if (status.isNotBlank()) Text(status, Modifier.widthIn(max = 72.dp), fontSize = 10.sp,
-                    color = if (item.status == "failed" || item.status == "declined") MaterialTheme.colorScheme.error else Muted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Outlined.ChevronRight, "查看完整内容", Modifier.size(16.dp), tint = Muted)
-            }
-        }
-        return
-    }
-    Column(Modifier.fillMaxWidth().padding(start = if (user) 24.dp else 0.dp)) {
-        val statusLabel = timelineStatusLabel(item.status)
-        Text(listOf(title, statusLabel, messageTime(item.timestampMs)).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 10.sp, color = Muted, modifier = Modifier.padding(bottom = 6.dp))
-        Surface(color = if (user) Color(0xffeaf0e4) else if (message) Paper else Color(0xfff0f3ec), shape = RoundedCornerShape(12.dp)) {
-            Column(Modifier.fillMaxWidth().padding(if (message && !user) 0.dp else 12.dp)) {
-                SelectionContainer {
-                    Text(item.text.ifBlank { "执行中…" }.take(if (message) 24_000 else 800), fontSize = if (message) 14.sp else 11.sp,
-                        lineHeight = if (message) 23.sp else 18.sp, fontFamily = if (message) FontFamily.Default else FontFamily.Monospace,
-                        maxLines = if (message) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis)
-                }
-                if (!message || item.text.length > 24_000) TextButton({ detail(title, item.text) }, contentPadding = PaddingValues(top = 4.dp)) {
-                    Text("展开完整内容", fontSize = 11.sp)
-                }
-            }
-        }
-    }
-}
-
-/** Local bubble for a message sent from this device; the label states the real receipt. */
-@Composable
-internal fun OutgoingCard(message: OutgoingMessage, detail: (String, String) -> Unit) {
-    val label = outgoingStatusLabel(message)
-    val labelColor = when (message.state) {
-        OutgoingState.FAILED, OutgoingState.UNCERTAIN -> Color(0xffb65446)
-        else -> Muted
-    }
-    Column(Modifier.fillMaxWidth().padding(start = 24.dp)) {
-        Text("你 · $label · " + if (message.createdAt > 0) "本机提交 ${messageTime(message.createdAt)}" else "提交时间未提供", fontSize = 10.sp, color = labelColor, modifier = Modifier.padding(bottom = 6.dp))
-        Surface(color = Color(0xffeaf0e4), shape = RoundedCornerShape(12.dp)) {
-            // Same completeness as a settled user message: full text, with a detail sheet
-            // only when the hard 24k cap truncates it.
-            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                SelectionContainer {
-                    Text(message.text.take(24_000), fontSize = 14.sp, lineHeight = 23.sp)
-                }
-                if (message.text.length > 24_000)
-                    TextButton({ detail("你", message.text) }, contentPadding = PaddingValues(top = 4.dp)) {
-                        Text("展开完整内容", fontSize = 11.sp)
-                    }
             }
         }
     }

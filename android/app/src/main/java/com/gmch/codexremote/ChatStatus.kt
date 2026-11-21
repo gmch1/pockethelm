@@ -94,6 +94,63 @@ fun timelineStatusLabel(status: String) = when (status) {
     else -> ""
 }
 
+/** Statuses that keep a process row (or reasoning header) in its "working" presentation.
+ *  Both camelCase and snake_case forms are accepted: engines are expected to normalize
+ *  (AcpUpdates.mapStatus) but defensive matching keeps raw drift visible as "running". */
+val processRunningStatuses = setOf("inprogress", "in_progress", "running", "streaming")
+
+/** Statuses that render a process row in the failure color; everything else is settled. */
+val processFailedStatuses = setOf("failed", "error", "declined", "denied")
+
+fun processStatusRunning(status: String) = status.lowercase() in processRunningStatuses
+fun processStatusFailed(status: String) = status.lowercase() in processFailedStatuses
+
+/**
+ * Codex-app-style single-line process rows (原型 codex-chat): the leading verb states the
+ * outcome (已运行/已修改/已完成：), the rest is the item's own first meaningful line.
+ * Tool calls keep the official "状态：标题" colon shape; shell commands read as "已运行 cmd".
+ */
+fun processRowLabel(item: TimelineItem): String {
+    val running = processStatusRunning(item.status)
+    val failed = processStatusFailed(item.status)
+    val summary = processRowSummary(item.text, stripPrompt = item.kind == "commandExecution")
+    val prefix = when (item.kind) {
+        "commandExecution" -> when {
+            running -> "运行中 "; failed -> "失败："
+            else -> "已运行 "
+        }
+        "fileChange" -> when {
+            running -> "修改中 "; failed -> "失败："
+            else -> "已修改 "
+        }
+        "webSearch" -> when {
+            running -> "搜索中 "; failed -> "失败："
+            else -> "已搜索 "
+        }
+        "mcpToolCall", "dynamicToolCall" -> when {
+            running -> "处理中："; failed -> "失败："
+            item.status.isBlank() -> ""
+            else -> "${timelineStatusLabel(item.status).ifBlank { "已完成" }}："
+        }
+        else -> when {
+            running -> "处理中："; failed -> "失败："
+            item.status.isBlank() -> ""
+            else -> "${timelineStatusLabel(item.status).ifBlank { "已完成" }}："
+        }
+    }
+    return prefix + summary
+}
+
+/** First meaningful line, `$ ` prompt stripped for commands; blank text falls back to the kind. */
+fun processRowSummary(text: String, stripPrompt: Boolean = false): String {
+    val line = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val head = if (stripPrompt && line.startsWith("$ ")) line.removePrefix("$ ") else line
+    return head.ifBlank { "执行中…" }
+}
+
+/** Reasoning summaries render as bold headers; only streaming ones stay gray. */
+fun reasoningInProgress(item: TimelineItem) = processStatusRunning(item.status)
+
 /**
  * Authoritative per-turn change summary for the shared timeline badge (ZCode P1). Numbers
  * come from the CLI's turnHeader aggregation — the client never sums tool diffs itself.

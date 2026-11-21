@@ -20,7 +20,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Explicit green/neutral roles keep Material defaults from introducing purple accents. */
+/**
+ * Neutral Codex-app palette (任务 2026-11-18-codex-chat-restyle): white surfaces, near-black
+ * ink, iOS-style gray for secondary text. Green stays the brand accent for interactive
+ * elements outside the chat; diff colors are explicit in the badge composable.
+ */
 @Composable
 internal fun PocketHelmTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = lightColorScheme(
@@ -30,17 +34,17 @@ internal fun PocketHelmTheme(content: @Composable () -> Unit) {
         secondaryContainer = Color(0xffe5efe7), onSecondaryContainer = Color(0xff203c2b),
         tertiary = Color(0xff49675e), onTertiary = Color.White,
         tertiaryContainer = Color(0xffe0eee7), onTertiaryContainer = Color(0xff244037),
-        background = Color(0xfffbfcf8), onBackground = Color(0xff182720),
-        surface = Color(0xfffbfcf8), onSurface = Color(0xff182720),
-        surfaceVariant = Color(0xffe8eee8), onSurfaceVariant = Color(0xff58685e),
-        surfaceTint = Color(0xff226f50), surfaceBright = Color(0xfffbfcf8), surfaceDim = Color(0xffdce4dc),
-        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xfff1f5ef),
-        surfaceContainer = Color(0xffedf2eb), surfaceContainerHigh = Color(0xffe6ede4),
-        surfaceContainerHighest = Color(0xffe0e8de),
-        outline = Color(0xff7a8c80), outlineVariant = Color(0xffd8e2da),
-        inverseSurface = Color(0xff26352c), inverseOnSurface = Color(0xfff1f5ef), inversePrimary = Color(0xffa0d7b5),
-        error = Color(0xffa8362d), onError = Color.White,
-        errorContainer = Color(0xfffbe9e5), onErrorContainer = Color(0xff70251f)
+        background = Color.White, onBackground = Color(0xff161618),
+        surface = Color.White, onSurface = Color(0xff161618),
+        surfaceVariant = Color(0xfff2f2f3), onSurfaceVariant = Color(0xff8a8a8e),
+        surfaceTint = Color.White, surfaceBright = Color.White, surfaceDim = Color(0xffdddddd),
+        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xfff7f7f8),
+        surfaceContainer = Color(0xfff3f3f4), surfaceContainerHigh = Color(0xffededee),
+        surfaceContainerHighest = Color(0xffe7e7e9),
+        outline = Color(0xffc9c9cd), outlineVariant = Color(0xffe6e6e8),
+        inverseSurface = Color(0xff2a2a2c), inverseOnSurface = Color(0xfff3f3f4), inversePrimary = Color(0xffa0d7b5),
+        error = Color(0xffd0342c), onError = Color.White,
+        errorContainer = Color(0xfffdf0ee), onErrorContainer = Color(0xff8c2721)
     ), content = content)
 }
 

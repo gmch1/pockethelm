@@ -4,20 +4,25 @@ import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import com.gmch.codexremote.app.LocalEngineDescriptors
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -72,24 +77,83 @@ internal fun ZSession.workspace(projects: List<ZProject>, fresh: Boolean = true,
 internal fun WorkspaceScaffold(title: String, subtitle: String = "", chat: Boolean = false, tab: Int = 0, busy: Boolean = false,
     back: () -> Unit = {}, refresh: () -> Unit = {}, selectTab: (Int) -> Unit = {},
     engine: Pair<String, (String) -> Unit>? = null,
-    actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
+    actions: @Composable RowScope.() -> Unit = {},
+    overflow: List<Pair<String, () -> Unit>> = emptyList(),
+    content: @Composable () -> Unit) {
     val compact = LocalConfiguration.current.screenHeightDp < 480
     Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets.navigationBars,
-        topBar = { Column {
-            TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0), expandedHeight = if (compact) 48.dp else 64.dp,
-                title = { Column {
-                    if (!compact && subtitle.isNotBlank()) Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(title, fontSize = if (chat || compact) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } }, navigationIcon = { if (chat) IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回会话") } },
-                actions = {
-                    if (engine != null) EngineTabs(engine.first, engine.second, small = true)
-                    IconButton(refresh, enabled = !busy) { Icon(Icons.Outlined.Refresh, "刷新") }
-                    actions()
-                })
-            // Reserve the same height when loading, so titles and content never jump.
-            Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        } }, bottomBar = { if (!chat) WorkspaceNavBar(tab, selectTab) }) { padding -> Column(Modifier.fillMaxSize().padding(padding).imePadding()) { content() } }
+        topBar = {
+            if (chat) {
+                Column {
+                    ChatTopBar(title, subtitle, busy, back, refresh, actions, overflow)
+                    // Reserve the same height when loading, so titles and content never jump.
+                    Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+            } else Column {
+                TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0), expandedHeight = if (compact) 48.dp else 64.dp,
+                    title = { Column {
+                        if (!compact && subtitle.isNotBlank()) Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(title, fontSize = if (compact) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } },
+                    actions = {
+                        if (engine != null) EngineTabs(engine.first, engine.second, small = true)
+                        IconButton(refresh, enabled = !busy) { Icon(Icons.Outlined.Refresh, "刷新") }
+                        actions()
+                    })
+                // Reserve the same height when loading, so titles and content never jump.
+                Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            }
+        }, bottomBar = { if (!chat) WorkspaceNavBar(tab, selectTab) }) { padding -> Column(Modifier.fillMaxSize().padding(padding).imePadding()) { content() } }
+}
+
+/**
+ * Codex-app chat top bar (原型 codex-chat): floating circular back/refresh buttons around a
+ * white title pill with the working directory as the secondary line; the overflow menu
+ * carries engine-specific entries (rename, engine info).
+ */
+@Composable
+private fun ChatTopBar(title: String, subtitle: String, busy: Boolean, back: () -> Unit, refresh: () -> Unit,
+    actions: @Composable RowScope.() -> Unit, overflow: List<Pair<String, () -> Unit>>) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        CircleIconButton(back, Icons.AutoMirrored.Outlined.ArrowBack, "返回会话")
+        Spacer(Modifier.width(8.dp))
+        Surface(Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        CircleIconButton(refresh, Icons.Outlined.Refresh, "刷新", enabled = !busy)
+        actions()
+        if (overflow.isNotEmpty()) Box {
+            CircleIconButton({ menu = true }, Icons.Outlined.MoreVert, "更多")
+            DropdownMenu(menu, { menu = false }) {
+                overflow.forEach { (label, action) -> DropdownMenuItem({ Text(label) }, { menu = false; action() }) }
+            }
+        }
+    }
+}
+
+/** Codex floating circular icon button used across the chat chrome. */
+@Composable
+internal fun CircleIconButton(onClick: () -> Unit, icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String, enabled: Boolean = true) {
+    Surface(onClick = onClick, enabled = enabled, shape = CircleShape,
+        color = if (enabled) MaterialTheme.colorScheme.surfaceContainerLowest else MaterialTheme.colorScheme.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.size(36.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, description, Modifier.size(18.dp),
+                tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -387,16 +451,39 @@ internal fun rememberAttachmentPicker(scope: () -> String,
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 }
 
+/** One selectable entry of the composer settings menu (Codex 式模型/力度菜单). */
+internal data class ComposerSetting(
+    val group: String, val value: String, val label: String,
+    val current: Boolean, val enabled: Boolean = true, val choose: () -> Unit
+)
+
+private fun composerSettingsSummary(settings: List<ComposerSetting>) =
+    settings.filter { it.current }.map { it.label }.distinct().joinToString(" · ")
+        .ifBlank { "设置" }
+
+/** In-black used by the composer's send/stop circle (Codex composer 原型色). */
+private val ComposerInk = Color(0xff141414)
+private val DiffGreen = Color(0xff1a7f37)
+private val DiffRed = Color(0xffd1242f)
+
+/**
+ * Codex-app composer (原型 codex-composer): one white pill holding the attachment button,
+ * the editor and a black circular send/stop button; an optional settings chip row opens
+ * the model/effort menu with checkmarks. Stop replaces send while a turn is in flight.
+ */
 @Composable
 internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
     send: () -> Unit,
     attachments: List<ChatAttachment> = emptyList(), attachmentsBusy: Boolean = false,
-    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {}) {
+    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {},
+    inFlight: Boolean = false, stop: (() -> Unit)? = null, host: String = "",
+    settings: List<ComposerSetting> = emptyList()) {
     val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
     var editing by remember { mutableStateOf(false) }
-    Surface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp),
+    Surface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = androidx.compose.foundation.BorderStroke(1.dp,
-            if (editing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+            if (editing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outlineVariant)) {
         Column {
             if (attachments.isNotEmpty() || attachmentsBusy) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
@@ -414,35 +501,84 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Bool
                     if (attachmentsBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 // 2026-11-15: the 排队/插入 toggle is gone — sending always takes the engine's
                 // default delivery; "send it now" lives on the queued message's own actions.
                 IconButton(attach, enabled = canAttach, modifier = Modifier.size(40.dp)
                     .semantics { contentDescription = "添加图片" }) {
                     if (attachmentsBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.Image, "添加图片", Modifier.size(20.dp))
+                    else Icon(Icons.Outlined.Add, "添加图片", Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextField(draft, change, Modifier.weight(1f).onFocusChanged { editing = it.isFocused }.heightIn(max = if (compact) 88.dp else 160.dp),
-                    placeholder = { Text("描述任务，或补充要求…", fontSize = 13.sp) }, maxLines = if (compact) 2 else 5,
+                TextField(draft, change, Modifier.weight(1f).onFocusChanged { editing = it.isFocused }
+                    .heightIn(max = if (compact) 88.dp else 160.dp),
+                    placeholder = { Text(if (host.isNotBlank()) "在 $host 上工作" else "描述任务，或补充要求…", fontSize = 13.sp) },
+                    maxLines = if (compact) 2 else 5,
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-                FilledIconButton(send, enabled = canSend, modifier = Modifier.size(48.dp)) {
-                    if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.AutoMirrored.Outlined.Send, "发送消息")
+                if (inFlight && stop != null) {
+                    Surface(onClick = stop, shape = CircleShape, color = ComposerInk, modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            // Codex stop affordance: white rounded square in the black circle.
+                            Box(Modifier.size(13.dp).background(Color.White, RoundedCornerShape(3.dp)))
+                        }
+                    }
+                } else {
+                    Surface(onClick = send, enabled = canSend, shape = CircleShape,
+                        color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
+                        modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
+                        }
+                    }
                 }
             }
+            if (settings.isNotEmpty()) ComposerSettingsChip(settings)
         }
     }
 }
 
 @Composable
-internal fun ChatRunHeader(run: AgentRun, label: String, cached: Boolean, connected: Boolean,
-    stoppable: Boolean, canStop: Boolean, stop: () -> Unit) {
+private fun ComposerSettingsChip(settings: List<ComposerSetting>) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 8.dp),
+        contentAlignment = Alignment.Center) {
+        Surface(onClick = { expanded = true }, shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Outlined.Bolt, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(composerSettingsSummary(settings), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            var lastGroup by remember { mutableStateOf<String?>(null) }
+            settings.forEach { entry ->
+                if (entry.group != lastGroup) {
+                    lastGroup = entry.group
+                    Text(entry.group, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+                DropdownMenuItem(text = { Text(entry.label, fontSize = 14.sp) },
+                    onClick = { expanded = false; entry.choose() }, enabled = entry.enabled,
+                    trailingIcon = { if (entry.current) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
+            }
+        }
+    }
+}
+
+/**
+ * Status line only: stop lives in the composer's stop button (Codex style, task
+ * 2026-11-18-codex-chat-restyle), so the header never stacks a second action row.
+ */
+@Composable
+internal fun ChatRunHeader(run: AgentRun, label: String, cached: Boolean, connected: Boolean) {
     Column(Modifier.padding(horizontal = 16.dp)) {
         if (cached) Text("上次内容 · ${if (connected) "正在同步" else "离线可阅读"}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
             RunStatusRow(run, agentRunLabel(run, label), Modifier.weight(1f))
-            if (stoppable) TextButton(stop, enabled = canStop) { Text("停止") }
         }
     }
 }
@@ -480,18 +616,19 @@ internal fun ChatSettingsBar(summary: String, quota: String, settings: () -> Uni
 }
 
 @Composable
-internal fun ChatTimeline(sessionId: String, agent: String, items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>,
+internal fun ChatTimeline(sessionKey: String, agent: String, items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>,
     hasMore: Boolean, loading: Boolean, error: String?, connected: Boolean, busy: Boolean,
     modifier: Modifier, history: () -> Unit, retry: () -> Unit, detail: (String, String) -> Unit,
     diff: String = "", removeQueued: ((QueuedMessage) -> Unit)? = null,
     turnSummary: TurnDiffSummary? = null, onTurnDiff: (() -> Unit)? = null,
     editQueued: ((QueuedMessage, String) -> Unit)? = null, promoteQueued: ((QueuedMessage) -> Unit)? = null,
-    dismissFailed: ((OutgoingMessage) -> Unit)? = null) {
+    dismissFailed: ((OutgoingMessage) -> Unit)? = null,
+    acknowledge: ((OutgoingMessage) -> Unit)? = null) {
     val list = rememberLazyListState()
     var follow by rememberSaveable { mutableStateOf(true) }
     var jump by remember { mutableStateOf<String?>(null) }
-    var editingQueue by remember(sessionId) { mutableStateOf<QueuedMessage?>(null) }
-    var saveQueueEdit by remember(sessionId) { mutableStateOf<((QueuedMessage, String) -> Unit)?>(null) }
+    var editingQueue by remember(sessionKey) { mutableStateOf<QueuedMessage?>(null) }
+    var saveQueueEdit by remember(sessionKey) { mutableStateOf<((QueuedMessage, String) -> Unit)?>(null) }
     val rows = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
     val questions = remember(rows) { rows.filter { it.isUserRow } }
     val ime = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -529,20 +666,33 @@ internal fun ChatTimeline(sessionId: String, agent: String, items: List<Timeline
                 TimelineView.Empty -> item { Text("开始这次工作，输入任务后在开发机执行。", fontSize = 12.sp) }
                 TimelineView.Content -> {}
             }
-            items(rows, key = { it.key }) { row -> when {
-                row.activity.isNotEmpty() -> ActivitySummary(row.activity, detail)
-                row.item != null -> TimelineCard(row.item, agentName = agent, detail = detail)
-                row.outgoing != null -> Column {
-                    OutgoingCard(row.outgoing, detail)
-                    if (row.outgoing.state == OutgoingState.FAILED && dismissFailed != null)
-                        TextButton({ dismissFailed(row.outgoing) }) { Text("移除失败记录") }
+            items(rows, key = { it.key }) { row ->
+                when (chatRowRenderKind(row)) {
+                    "userBubble" -> when {
+                        row.outgoing != null -> UserBubble(row.outgoing.text,
+                            receipt = outgoingStatusLabel(row.outgoing),
+                            receiptFailed = row.outgoing.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN),
+                            actions = outgoingBubbleActions(row.outgoing, dismissFailed, acknowledge),
+                            truncated = row.outgoing.text.length > 24_000, detail = detail)
+                        row.queued != null -> UserBubble(row.queued.text,
+                            receipt = "已排队",
+                            receiptFailed = false,
+                            actions = queuedBubbleActions(row.queued, connected && !busy,
+                                if (editQueued != null) { { saveQueueEdit = editQueued; editingQueue = row.queued } } else null,
+                                promoteQueued, removeQueued),
+                            truncated = false, detail = detail)
+                        // Server history userMessage: same bubble, no per-message actions (R28).
+                        else -> UserBubble(row.item!!.text,
+                            receipt = "", receiptFailed = false, actions = emptyList(),
+                            truncated = row.item.text.length > 24_000, detail = detail)
+                    }
+                    "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
+                    "agentParagraph" -> AgentParagraph(row.item!!,
+                        agent = if (row.item.kind == "plan") "计划" else agent, detail = detail)
+                    "processRow" -> ProcessRow(row.item!!, detail)
+                    else -> {}
                 }
-                row.queued != null -> Column {
-                    OutgoingCard(OutgoingMessage(sessionId, row.queued.clientId, row.queued.text, OutgoingState.QUEUED, "已排队", createdAt = 0), detail)
-                    QueuedItemActions(row.queued, connected && !busy, removeQueued, promoteQueued,
-                        onEdit = if (editQueued != null) { { saveQueueEdit = editQueued; editingQueue = it } } else null)
-                }
-            } }
+            }
             if (turnSummary != null) item(key = "turn-diff") {
                 TurnDiffBadge(turnSummary, enabled = connected && !busy, onClick = onTurnDiff)
             } else if (diff.isNotBlank()) item { OutlinedButton({ detail("当前执行差异", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
@@ -560,41 +710,167 @@ internal fun ChatTimeline(sessionId: String, agent: String, items: List<Timeline
     }
 }
 
-/** Compact inline actions under a queued row; absent actions (older bridges) hide entirely. */
+/** Menu entry of a user bubble; destructive entries render in the error color. */
+internal data class UserBubbleAction(val label: String, val destructive: Boolean = false,
+    val enabled: Boolean = true, val action: () -> Unit)
+
+/** Codex-style user message: a right-aligned white pill with an inline overflow menu. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun QueuedItemActions(queued: QueuedMessage, enabled: Boolean,
-    remove: ((QueuedMessage) -> Unit)?, promote: ((QueuedMessage) -> Unit)?,
-    onEdit: ((QueuedMessage) -> Unit)?) {
-    if (remove == null && promote == null && onEdit == null) return
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        if (remove != null) TextButton({ remove(queued) }, enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp)) { Text("移出队列", fontSize = 11.sp) }
-        if (promote != null) TextButton({ promote(queued) }, enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp)) { Text("立即发送", fontSize = 11.sp) }
-        if (onEdit != null) TextButton({ onEdit(queued) }, enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp)) { Text("编辑", fontSize = 11.sp) }
+internal fun UserBubble(text: String, receipt: String, receiptFailed: Boolean,
+    actions: List<UserBubbleAction>, truncated: Boolean, detail: (String, String) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Box(Modifier.widthIn(max = 306.dp).clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(22.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+            .combinedClickable(onClickLabel = if (truncated) "查看完整内容" else null,
+                onClick = { if (truncated) detail("你", text) },
+                onLongClickLabel = if (actions.isNotEmpty()) "消息操作" else null,
+                onLongClick = { if (actions.isNotEmpty()) menu = true })
+            .padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Checklist, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                SelectionContainer {
+                    Text(text.take(24_000), fontSize = 14.sp, lineHeight = 21.sp,
+                        color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (actions.isNotEmpty()) Box {
+                    Icon(Icons.Outlined.MoreHoriz, "消息操作",
+                        Modifier.size(18.dp).clickable(role = Role.Button, onClickLabel = "消息操作") { menu = true },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    DropdownMenu(menu, { menu = false }) {
+                        actions.forEach { entry ->
+                            DropdownMenuItem(text = { Text(entry.label, color = if (entry.destructive)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) },
+                                onClick = { menu = false; entry.action() }, enabled = entry.enabled)
+                        }
+                    }
+                }
+            }
+        }
+        if (receipt.isNotBlank()) Text(receipt, fontSize = 10.sp,
+            color = if (receiptFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, end = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Local records only: removing a failed record or acknowledging a send never touches the engine. */
+private fun outgoingBubbleActions(message: OutgoingMessage,
+    dismissFailed: ((OutgoingMessage) -> Unit)?, acknowledge: ((OutgoingMessage) -> Unit)?): List<UserBubbleAction> =
+    buildList {
+        if (message.state == OutgoingState.FAILED && dismissFailed != null)
+            add(UserBubbleAction("移除失败记录", destructive = true) { dismissFailed(message) })
+        if (message.state == OutgoingState.UNCERTAIN && acknowledge != null)
+            add(UserBubbleAction("解除待确认") { acknowledge(message) })
+    }
+
+/** Codex menu order: content actions first, the destructive removal last. */
+private fun queuedBubbleActions(queued: QueuedMessage, enabled: Boolean,
+    onEdit: (() -> Unit)?, promote: ((QueuedMessage) -> Unit)?,
+    remove: ((QueuedMessage) -> Unit)?): List<UserBubbleAction> = buildList {
+    if (onEdit != null) add(UserBubbleAction("编辑", enabled = enabled) { onEdit() })
+    if (promote != null) add(UserBubbleAction("立即发送", enabled = enabled) { promote(queued) })
+    if (remove != null) add(UserBubbleAction("移出队列", destructive = true, enabled = enabled) { remove(queued) })
+}
+
+/**
+ * Reasoning summaries render as Codex-style bold headers: black when settled, gray while
+ * streaming; tapping opens the full text in the detail sheet.
+ */
+@Composable
+internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Unit) {
+    Text(item.text.trim(), Modifier.fillMaxWidth()
+        .clickable(onClickLabel = "查看完整思考") { detail("思考摘要", item.text) }
+        .padding(vertical = 4.dp),
+        fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
+        color = if (reasoningInProgress(item)) MaterialTheme.colorScheme.onSurfaceVariant
+        else MaterialTheme.colorScheme.onSurface,
+        maxLines = 3, overflow = TextOverflow.Ellipsis)
+}
+
+/** Agent answers and plans read as plain paragraphs; long text still opens the detail sheet. */
+@Composable
+internal fun AgentParagraph(item: TimelineItem, agent: String, detail: (String, String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        SelectionContainer {
+            Text(item.text.ifBlank { "执行中…" }.take(24_000), fontSize = 14.sp, lineHeight = 23.sp,
+                color = MaterialTheme.colorScheme.onSurface)
+        }
+        if (item.text.length > 24_000) TextButton({ detail(agent, item.text) },
+            contentPadding = PaddingValues(top = 4.dp, start = 0.dp)) {
+            Text("展开完整内容", fontSize = 11.sp)
+        }
+    }
+}
+
+/** Codex-style single-line process row: leading verb, gray text, chevron into the detail sheet. */
+@Composable
+internal fun ProcessRow(item: TimelineItem, detail: (String, String) -> Unit) {
+    val failed = processStatusFailed(item.status)
+    val icon = when (item.kind) {
+        "commandExecution" -> Icons.Outlined.Terminal
+        "fileChange" -> Icons.Outlined.Code
+        "webSearch" -> Icons.Outlined.Search
+        "mcpToolCall", "dynamicToolCall" -> Icons.Outlined.GridView
+        else -> Icons.Outlined.Extension
+    }
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看完整内容") { detail(processRowTitle(item.kind, item.text), item.text) }
+        .padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(15.dp),
+            tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(9.dp))
+        Text(processRowLabel(item), Modifier.weight(1f), fontSize = 13.sp,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Outlined.ChevronRight, "查看完整内容", Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Detail-sheet title for a process row, mirroring the former card headings. */
+internal fun processRowTitle(kind: String, text: String): String {
+    if (kind == "mcpToolCall" || kind == "dynamicToolCall") {
+        val head = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        if (head.isNotBlank()) return head
+    }
+    return when (kind) {
+        "commandExecution" -> "执行命令"; "fileChange" -> "文件修改"
+        "mcpToolCall", "dynamicToolCall" -> "工具调用"; "webSearch" -> "搜索"
+        "collabAgentToolCall" -> "子任务"; "contextCompaction" -> "整理上下文"
+        else -> kind
     }
 }
 
 /**
- * Authoritative turn-change badge: CLI-aggregated counters with the official client's
- * shape (+N −M · files · reverted), plus the turn's active work time while running.
- * Tap loads the per-file detail; disabled only means "not clickable right now".
+ * Authoritative turn-change badge in the Codex-app shape: a centered white pill with the
+ * file count in ink and additions/deletions in green/red. Tap loads the per-file detail;
+ * disabled only means "not clickable right now". [turnDiffBadgeLabel] stays the flat
+ * accessibility description.
  */
 @Composable
 private fun TurnDiffBadge(summary: TurnDiffSummary, enabled: Boolean, onClick: (() -> Unit)?) {
     val duration = turnDurationLabel(summary.activeMs)
-    Surface(onClick = { onClick?.invoke() }, enabled = enabled && onClick != null,
-        shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.padding(top = 2.dp)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(turnDiffBadgeLabel(summary), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface,
-                style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-            if (summary.running && duration.isNotBlank())
-                Text(duration, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-            if (onClick != null) Icon(Icons.Outlined.ChevronRight, "查看更改明细", Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) {
+        Surface(onClick = { onClick?.invoke() }, enabled = enabled && onClick != null,
+            shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.semantics { contentDescription = turnDiffBadgeLabel(summary) }) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(if (summary.files > 0) "已更改 ${summary.files} 个文件" else "本轮修改",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface,
+                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+                if (summary.additions > 0) Text("+${summary.additions}", fontSize = 12.sp, color = DiffGreen,
+                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                if (summary.deletions > 0) Text("−${summary.deletions}", fontSize = 12.sp, color = DiffRed,
+                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                if (summary.reverted) Text("已撤销", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (summary.running && duration.isNotBlank())
+                    Text(duration, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (onClick != null) Icon(Icons.Outlined.ChevronRight, "查看更改明细", Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
