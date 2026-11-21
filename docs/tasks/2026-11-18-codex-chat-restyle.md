@@ -113,9 +113,10 @@ review 方式：用户指定委派 dsh（复用既有 dsh review 会话 session-
 
 ## 发布或完成
 
-- 发布指令：用户 2026-11-18 明确"不提交分支，更新到商店（129）"；因此代码与文档保持未提交工作树，无 commit/push。
+- 发布指令：用户 2026-11-18 明确"不提交分支，更新到商店（129）"，发布时无 commit/push；2026-11-21 补充授权提交（见文末入库记录）。
 - 版本递增：versionCode 40→41、versionName 0.4.30→0.4.31（`android/app/build.gradle.kts`，未提交改动）；签名沿用 distribution 配置（与 0.4.30 同一签名 `54c2508d…`）。
 - 最终包验证（版本变更后重验）：`testReleaseUnitTest + assembleRelease + assembleReleaseAndroidTest + lintRelease` 全绿；JVM 197 项 196 通过/1 跳过/0 失败；129 安装 0.4.31 后 `ReadingUiDeviceTest,MessageTimeDeviceTest` **OK (10 tests)**（`~/.local/state/pockethelm/restyle-20261118/instrument-4.txt`）；`dumpsys package` 确认 versionName=0.4.31。
 - 上传：`python3 /home/ming/projects/store/scripts/upload.py …app-release.apk --url http://192.168.31.129:8767 --key-file … --notes-file …/release-0.4.31/notes.txt` → published 2026-11-18T04:40:53Z。
 - 商店校验：index-v1.json 仅保留 versionCode 41（旧 40 已按"每包名只保留最新版"替换）；下载 `com.gmch.codexremote_41.apk` SHA-256 `36c2c5b8fce5c3605338a026a3811c1a0a2bd27b7fe49d10fc8fe58562a56388` 与本地构建、索引条目三方一致。记录：`~/.local/state/pockethelm/release-0.4.31/`（notes/badging-manifest/index-v1.json/download.apk/store-verified.json）。
-- 完成时间：2026-11-18。未执行项：git 提交与远程推送（按用户指令跳过）；发布后如需入库，工作树改动完整保留在本分支。
+- 完成时间：2026-11-18。发布当时按用户指令未提交。
+- 入库（2026-11-21）：用户授权提交但不推 GitHub。已在本分支提交两个 commit：7b340777（feat: 全部界面与测试改动）+ 63d3d6a9（release: 版本号与本任务文档）；远程推送仍未执行。
