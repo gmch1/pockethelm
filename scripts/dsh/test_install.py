@@ -4,8 +4,9 @@ import subprocess
 import tempfile
 import unittest
 
-from install import (DSH_ROUTE, MANAGED_MARKER, launcher_script, load_zcode_installer,
+from install import (DSH_ROUTE, MANAGED_MARKER, launcher_script,
     profile_patch, validate_endpoints, write_patch)
+from pairing.dispatcher import dispatcher
 
 
 class LauncherTests(unittest.TestCase):
@@ -81,16 +82,13 @@ class ValidateEndpointsTests(unittest.TestCase):
 
 class DispatcherIntegrationTests(unittest.TestCase):
     def test_dsh_route_executes_registered_launcher_and_unknown_still_64(self):
-        zcode = load_zcode_installer()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            bridge = root / 'bridge.py'
-            bridge.write_text('print("zcode")\n')
             entry = root / 'acp-entry'
             entry.write_text('#!/bin/sh\necho dsh-launcher\n')
             entry.chmod(0o700)
             script = root / 'dispatch'
-            script.write_text(zcode.dispatcher('/bin/true', bridge, {DSH_ROUTE: [str(entry)]}))
+            script.write_text(dispatcher('/bin/true', {DSH_ROUTE: [str(entry)]}))
             script.chmod(0o700)
             ok = subprocess.run([str(script)], env={**os.environ, 'SSH_ORIGINAL_COMMAND': DSH_ROUTE},
                 text=True, capture_output=True)

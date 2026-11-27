@@ -1,6 +1,6 @@
 # 参照 ZCode 官方手机网页（Web Remote Control）改进 PocketHelm 的分析
 
-状态：分析完成，未排期。后续实施按本文分期拆任务，每期一份 `docs/tasks/` 文档。
+状态：历史记录。PocketHelm 已移除 ZCode 集成，本文记录当时的参考分析。
 
 - 日期：2026-11-02
 - 参照版本：ZCode Server 3.17.1（与本机安装一致；交互闭环任务 0.4.13 同版本核实）

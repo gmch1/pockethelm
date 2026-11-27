@@ -1,10 +1,10 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。当前版本 0.4.30，协议按 Codex CLI 0.165.0 验证。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。当前发布版本 0.4.31，协议按 Codex CLI 0.165.0 验证。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
-任务默认 YOLO，支持应答其他客户端触发的审批和 ZCode 提问；不提供推送或手机后台服务。进入前台连接并刷新，退出前台断开手机连接；任务继续在开发机的共享 App Server 上执行。
+任务默认 YOLO，支持应答其他客户端触发的审批；不提供推送或手机后台服务。进入前台连接并刷新，退出前台断开手机连接；任务继续在开发机的共享 App Server 上执行。
 
 ## 功能
 
@@ -56,7 +56,7 @@ python3 -m venv .pairing-venv
 .pairing-venv/bin/python scripts/pair.py --deploy
 ```
 
-部署创建专用跳板账号、root 持有的公钥授权文件、仅针对该账号的 SSH 配置和配对脚本。SSH 配置通过语法和有效策略检查后 reload，不 restart。开发机 proxy 复用已有 Codex daemon，不执行 stop/restart。已有管理员账号和反向隧道账号不受设备策略影响。
+部署创建专用跳板账号、root 持有的公钥授权文件、仅针对该账号的 SSH 配置和配对脚本。SSH 配置通过语法和有效策略检查后 reload，不 restart。开发机 proxy 使用共享路由配置，复用已有 Codex daemon，不执行 stop/restart。已有管理员账号和反向隧道账号不受设备策略影响。
 
 3. 生成 5 分钟有效、仅绑定一台设备的连接码：
 
@@ -137,58 +137,15 @@ YOLO 意味着有效设备凭据拥有执行账号的广泛能力。项目根目
 
 安全实现及验证边界见 [SECURITY.md](SECURITY.md)。
 
-## ZCode 集成
+## Codex 图片与审批
 
-`main` 已包含独立的 ZCode 入口，界面保留实验标记。当前按开发机 ZCode Server **3.16.3** 验证（移动连接协议 / wire version 3；接口名仍含 V4）。复用现有扫码设备身份和 SSH 主机固定，不把 ZCode 登录凭据、API key 或 ingress token 下发给手机。
-
-```text
-手机 → 原有 SSH 链路 → 受限 bridge.py → 本机 proxy-stdio → ZCode Server Core → 会话运行时
-```
-
-开发机需已安装、登录并运行官方 ZCode Server。安装桥接器不会启动、重启或停止它：
-
-```sh
-python3 scripts/zcode/install.py
-# 同样支持 --config /absolute/path/deployment.json
-```
-
-安装覆盖私有部署配置指定的 forced-command 入口，只有精确命令 `pockethelm-zcode-v1` 路由到 ZCode；其余请求保留原来的 Codex proxy。原始 SSH 命令从不求值。既有扫码设备无需重新配对。以后再次执行 `pair.py --deploy` 会恢复 Codex 入口，需要重新执行上述安装命令。
-
-ZCode 通过原 App 更新提供，保留包名 `com.gmch.codexremote`、签名、配对和本地数据。使用上述 release 构建和发布流程；界面中保留「ZCode · 实验」标记（ZCode 集成自 0.4.1 起）。
-
-目前支持：
-
-- 开发机项目和会话目录、新建会话、读取历史和当前输出；添加开发机上已存在的单目录项目。
-- 添加项目目录使用开发机目录浏览器：逐级浏览、隐藏文件开关、手动输入路径；目录读取或添加失败时保留原请求并可直接重试。
-- 会话内容加载失败时显示内联错误和重试按钮，不静默回退到空会话；重新连接后自动恢复加载。
-- 发送即时回显（Codex 与 ZCode 聊天一致）：点击发送立即显示本地气泡（发送中 / 已接收 / 已排队 / 已插入 / 发送失败 / 结果待确认），按 client/command ID 与历史和队列对账去重，相同文字多次发送互不干扰；断线或响应丢失保留「结果待确认」气泡与持久化保护，绝不自动重发，明确的服务端拒绝显示「发送失败」并保留草稿。
-- 模型、额度来源和推理强度由服务端提供；下次发送使用所选配置。默认权限显示 **完全访问 / Full access**，对应 ZCode 底层 `yolo` 模式。
-- 查看当前已连接 Coding Plan 的额度；账号、计划或团队项目配置变化时拒绝使用旧选择发送，刷新后需重新选择。服务端若要把所选 provider 自动映射到其他 provider，也会拒绝发送。
-- 排队、请求插入、停止；显示服务端实际返回的 delivery。插入请求可能由 ZCode 暂时排队。停止携带所观察的 foreground execution ID，避免迟到请求停止后一轮。
-- 命令 ID 在发送前加密落盘；断连后查询原命令，结果未知时阻止自动重发。聊天草稿与 Codex 隔离保存。
-- **图片附件**：聊天输入区可选相册图片（PNG/JPEG/WebP/GIF，统一转静态 JPEG：EXIF 纠向、透明白底、最大边 2048、有界压缩 ≤8MiB，重编码剥离 EXIF/GPS；动画取首帧）。Codex 经 `fs/writeFile` 暂存 `/tmp/pockethelm-img-<id>.jpg` 后以 `localImage` 随消息发送（未发送即移除的文件经 `fs/remove` 精确清理，已发送文件保留供历史还原）；ZCode 经桥接器两段上传事务（96KiB 手机块聚合为官方 384KiB 块，SHA-256 全量校验、幂等重试、失败整批保留）拿 `zcode-artifact://` 引用随 `sendText.attachments` 发送。每条 ≤4 张；图片字节与待发列表仅存内存，不落 vault。时间线显示 `[图片] 文件名` 占位（缩略图二期）；旧桥接器（无 `capabilities.attachments`）自动隐藏入口。
-- **交互应答（AskUserQuestion / 提问类 userInput）**：紧凑待交互入口展开为答题表单（多题、多选、自定义回答，跳过/取消）；答案结构与官方客户端一致（`action + content`）。应答走独立于消息发送的确认通道：发送前先落盘 commandId 元数据（答案文本与敏感内容不落盘），`accepted/noop` 后仍等待权威快照确认才恢复按钮；断线结果未知只提示核对、绝不自动重发；`answerDrafts` 播种表单，自动结束倒计时在首次操作时请求 snooze（仅以服务端确认的 snoozed 为准）。旧桥接器（无 `capabilities.interactions`）自动回退为仅提示。
-- Codex 侧同样支持**命令执行/文件改动审批的查看与应答**：审批按线程展示（writeStdin 与命令执行区分、文件审批显示授权目录），决策按钮与服务端 `availableDecisions` 取交集；服务端声明 `cancel` 时提供独立的「取消本次执行」，不转换成拒绝；不支持的决策类型明确提示且不消费；应答原样回显请求 ID（区分数字与字符串），发送后进入「已发送，等待确认」，由 `serverRequest/resolved` 或回合结束撤卡；断线只清本地卡片，不向新连接重发。真实验证确认晚接入的客户端可以接手其他客户端留下的待审批请求。
-- 文字全文、工具一行折叠、顶部最近问题跳转、进入会话自动到底部。
-
-边界：
-
-- **额度来源只列出开发机已经可执行的 provider**。还未实现从手机登录、购买套餐、切换全局账号/团队项目，也没有把模型 dropdown 当作全局账号切换。当前环境已实测 Start Plan；个人 Coding Plan 曾实测，团队套餐尚未实测。
-- ZCode 全局账号选择会影响后续 API 请求。桥接器在提交前校验配置，但上游没有原子地锁定整个会话计费来源的能力；不要在任务运行中从另一客户端更改账号/团队计划。这不是跨客户端的计费隔离保证。
-- 当前页面在前台每约 2.5 秒读取权威快照，退出前台断开，不做通知。初版使用短订阅读取完整快照，尚未实现移动端增量 reducer。历史分页按 log epoch 和 revision 校验。
-- 交互应答范围：permission 类交互仅在服务端给出明确 options 时支持简单应答（App 创建的会话固定 `yolo`，正常不会产生权限审批）；工作区 hook 信任确认（workspaceHookReview）、Codex 的 tool/requestUserInput / permissions / MCP elicitation 暂只提示不消费。会话内同时待处理交互超过 4 条时折叠显示余量；身份或内容超出协议限额的交互整条降级为「请在桌面端处理」，不变形应答。
-- 附件范围：一期为相册静态图片（见上）；时间线缩略图、任意文件/视频附件、相机拍摄未接入。Codex 已发送图片文件保留在开发机 /tmp 供历史还原，不承诺自动清理。工作流专用界面、闲时计划、加速卡、多目录项目和完整任务中心仍未接入。
-- `Full access` 仍意味着任务拥有开发账号的文件和命令权限。RPC 白名单保护的是手机连接接口，不是对 agent 任务的文件沙箱。
-
-桥接器测试：`python3 -m unittest discover -s scripts/zcode -p 'test_*.py' -v`。新增测试覆盖二进制帧、分片校验、计划指纹变化、拒绝隐式 provider 映射、接口白名单和内容投影，以及交互投影（身份保真、超限整条降级、存在性核对、autoResolution）、`session/interact` 应答白名单（含官方 content 结构校验）、snooze 封装和 `capabilities` 兼容协商（`bridgeVersion` 保持 1）。实际验证包含默认 Full access、运行中断开/重连、按 command ID 查询、GLM 模型切换、原生队列、带执行身份的停止和交互应答。Android 实机通过原有跳板完成独立扫码配对、读取会话/额度、交互应答和重连；其他账号和版本需要另测。Codex 审批链路另有 `python3 scripts/probe.py --run-approval` 真实 app-server 冒烟：验证审批请求形态、晚接入客户端接手与应答生效。
-
-可选实机测试通过 `-PpockethelmTestBuildType=release :app:assembleReleaseAndroidTest` 构建，仅在专用测试安装的私有目录放入短期 `pairing-qr.png` 和自己的 `zcode-test-target.json` 后运行 `ZcodeDeviceIntegrationTest`。测试包不发布。二维码图片导入增加纯二维码解码回退，覆盖某些高密度图像定位失败的情况。
-
-图片真实模型 smoke 使用 `scripts/image_e2e.py`，必须显式传入引擎、`--model`、ZCode 的 `--provider` 和 `--cost-evidence` 私有 JSON（字段见脚本 `--help`）；先核实视觉能力及最低适用费用。ZCode 合成 JPEG 生成需要 Pillow，建议装在仓库外 venv。脚本会确认回合停止后归档 Codex / 原生删除 ZCode 测试会话；ZCode 首条带 `[测试]` 的图片消息持久化后立即原生改名并读回确认；命名失败不会重发消息，仍进入停止与清理。确认停止后，Codex 即使归档失败也会继续精确删图并汇总错误；无法确认停止时保留文件。
+- 聊天输入区支持相册图片（PNG/JPEG/WebP/GIF，动画取首帧）。客户端纠正 EXIF 方向，剥离元数据，并转为最大边 2048、大小不超过 8 MiB 的 JPEG。每条消息最多 4 张。图片随消息以 `localImage` 发送，已发送的文件在开发机上保留供历史还原。
+- 移动端可以查看并应答其他客户端触发的命令执行和文件改动审批。按钮取决于服务端声明的决策，服务端确认后收起审批卡片。可用 `python3 scripts/probe.py --run-approval` 验证。
+- 真实图片测试用 `python3 scripts/image_e2e.py codex --model MODEL --cost-evidence /absolute/path/cost.json`。先核实视觉能力及最低适用费用。脚本确认回合停止后归档专用测试会话并删除本次图片。
 
 ## DeepSeek dsh 集成
 
-`main` 之后的版本包含独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。按开发机 dsh **0.2.2-rc.1**（ACP v1）验证；dsh 为 pre-1.0，升级后必须重跑协议探针与真机冒烟（`python3 scripts/dsh/probe.py` 与 `--via-jump`）。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
+PocketHelm 提供独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。按开发机 dsh **0.2.2-rc.1**（ACP v1）验证；dsh 为 pre-1.0，升级后必须重跑协议探针与真机冒烟（`python3 scripts/dsh/probe.py` 与 `--via-jump`）。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
 
 ```text
 手机 → 原有 SSH 链路 → forced-command dispatcher → pockethelm-dsh-v1 → acp-entry → dsh --profile acp
@@ -199,7 +156,7 @@ dsh 是公开 ACP 协议，**不需要桥接器**：手机直接与 dsh 的 JSON
 ```sh
 python3 scripts/dsh/install.py
 # 生成 launcher ~/.local/share/pockethelm/dsh/acp-entry（node PATH 注入、managed patch 保护）
-# 注册 engineEndpoints 路由 pockethelm-dsh-v1；zcode / codex 路由不受影响
+# 将私有配置 engineEndpoints 中的 pockethelm-dsh-v1 写入共享路由，同时保留 Codex 入口
 ```
 
 - 部署前需有一次可写 `DSH_HOME` 的 `dsh --profile acp` 首跑完成 profile 初始化；用户层 `cordis.patch.yml` 必须写完整 acp 配置（同 id 条目整体替换，不是合并），provider/model 用本机实际可用路由。
@@ -213,6 +170,6 @@ python3 scripts/dsh/install.py
 - **无会话删除/重命名**：dsh 未实现 ACP delete；close 仅从进程卸载会话（磁盘保留，重连后列表可见）。真机测试的 `[测试]` 会话因此残留，属已知引擎限制。
 - 发送回执语义：断连或结果未知时进入「结果待确认」，绝不自动重发；dsh 无命令查询面，只能手动核对后解除。`end_turn` 零输出按「已结束，无输出」防御显示（服务端会把 blocked/error 压平为 end_turn）。
 - 图片发送二期（能力协商值仅记录不显示入口）；额度展示、目录浏览器、usage 明细未接入。
-- ACP 面等同开发账号全权（与 Codex/ZCode YOLO 同级），forced-command 路由是唯一入口约束。
+- ACP 面等同开发账号全权（与 Codex YOLO 同级），forced-command 路由是唯一入口约束。
 
 测试：`python3 -m unittest discover -s scripts/dsh`；协议/链路探针 `python3 scripts/dsh/probe.py`（支持 `--run-turn`、`--page-size`、`--forced-command`、`--via-jump`）。真机 `DshDeviceIntegrationTest` 覆盖配对连接、`[测试]` 会话全流程（真实回合、排队、打断、续发、切换、close 重现、投影保留）。任务记录见 `docs/tasks/2026-11-11-dsh-acp-engine.md`。

@@ -56,8 +56,7 @@ data class DshState(
 )
 
 /**
- * dsh (DeepSeek Harness, ACP profile) engine ViewModel — ZcodeViewModel's skeleton
- * cut down to what ACP offers: no polling (updates are pushed), no quota, no rename,
+ * dsh (DeepSeek Harness, ACP profile) engine ViewModel: no polling (updates are pushed), no quota, no rename,
  * no browser, no attachments. Send goes through [DshOutbox] (same-session serial,
  * cross-session concurrent) and the two-phase adapter; nothing is ever auto-replayed.
  */

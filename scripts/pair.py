@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import tempfile
 from pairing.config import DEFAULT_CONFIG, load
+from pairing.dispatcher import install as install_dispatcher
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,8 +34,7 @@ def deploy(config):
     atomic(Path(config['targetHelper']), helper.decode(), 0o700)
     binary = Path(config['codexBinary'])
     if not binary.is_file(): raise ValueError('Configured Codex executable is missing')
-    proxy = '#!/bin/bash\nset -euo pipefail\n' + shlex.quote(str(binary)) + ' app-server daemon start >/dev/null\nexec ' + shlex.quote(str(binary)) + ' app-server proxy\n'
-    atomic(Path(config['proxyPath']), proxy, 0o700)
+    install_dispatcher(config)
     atomic(Path.home()/'.local/share/codex-remote/target-config.json', json.dumps({'proxyPath': config['proxyPath']}))
     data = dict(config, serverCode=helper.decode(), targetHostKey=Path('/etc/ssh/ssh_host_ed25519_key.pub').read_text().split()[1])
     # Administrator-owned input/code; no deployment command is reachable with a phone credential.

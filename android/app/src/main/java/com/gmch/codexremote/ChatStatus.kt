@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Shared, pure chat status helpers for both engines (Codex and ZCode).
+ * Shared chat status and presentation helpers.
  * ViewModels own the state transitions; these functions decide what the UI
  * presents for a given state so the transitions stay unit-testable on the JVM.
  */
@@ -31,7 +31,7 @@ fun timelineView(itemCount: Int, loading: Boolean, error: String?): TimelineView
     else -> TimelineView.Empty
 }
 
-enum class AgentRun { Idle, Running, Waiting, WaitingInteraction, Offline }
+enum class AgentRun { Idle, Running, WaitingInteraction, Offline }
 
 fun codexAgentRun(connected: Boolean, runtime: String, pendingApprovals: Int = 0): AgentRun = when {
     !connected -> AgentRun.Offline
@@ -40,19 +40,9 @@ fun codexAgentRun(connected: Boolean, runtime: String, pendingApprovals: Int = 0
     else -> AgentRun.Idle
 }
 
-/** A confirmed running engine is the only state that earns an activity spinner. */
-fun zcodeAgentRun(connected: Boolean, phase: String, interactionCount: Int = 0): AgentRun = when {
-    !connected -> AgentRun.Offline
-    interactionCount > 0 -> AgentRun.WaitingInteraction
-    phase in setOf("running", "prewarming") -> AgentRun.Running
-    phase == "waiting" -> AgentRun.Waiting
-    else -> AgentRun.Idle
-}
-
 fun agentRunLabel(run: AgentRun, idleLabel: String) = when (run) {
     AgentRun.Offline -> "离线 · 状态不更新"
     AgentRun.Running -> "执行中"
-    AgentRun.Waiting -> "等待回复"
     AgentRun.WaitingInteraction -> "等待交互"
     AgentRun.Idle -> idleLabel
 }
@@ -152,62 +142,6 @@ fun processRowSummary(text: String, stripPrompt: Boolean = false): String {
 fun reasoningInProgress(item: TimelineItem) = processStatusRunning(item.status)
 
 /**
- * Authoritative per-turn change summary for the shared timeline badge (ZCode P1). Numbers
- * come from the CLI's turnHeader aggregation — the client never sums tool diffs itself.
- */
-data class TurnDiffSummary(
-    val additions: Int, val deletions: Int, val files: Int,
-    val reverted: Boolean, val running: Boolean, val activeMs: Long,
-    val detailAvailable: Boolean
-)
-
-/** "更改 +318 −0 · 2 文件 · 已撤销" — counters pair up whenever the turn reported any change. */
-fun turnDiffBadgeLabel(summary: TurnDiffSummary): String {
-    val parts = mutableListOf<String>()
-    if (summary.additions > 0 || summary.deletions > 0 || summary.files > 0) {
-        parts += "+${summary.additions} −${summary.deletions}"
-        if (summary.files > 0) parts += "${summary.files} 文件"
-    }
-    if (summary.reverted) parts += "已撤销"
-    return if (parts.isEmpty()) "本轮修改" else "更改 " + parts.joinToString(" · ")
-}
-
-/** Authoritative active work time; formatted as 秒/分秒/分 only when the turn reports it. */
-fun turnDurationLabel(activeMs: Long): String = when {
-    activeMs <= 0 -> ""
-    activeMs < 60_000 -> "${activeMs / 1000} 秒"
-    else -> "${activeMs / 60_000} 分 ${activeMs % 60_000 / 1000} 秒"
-}
-
-private val transientReceiptNotices = setOf(
-    "已开始执行", "ZCode 已排队，等待当前任务完成", "已插入当前任务", "命令已接收")
-
-/**
- * Status of a ZCode session card, from the bridge's bulk readTree listing. The upstream
- * enum is not part of this repo, so known variants map to short Chinese and anything
- * unknown (including blank) returns empty for the UI to fall back to its placeholder.
- */
-fun zcodeSessionStatusLabel(status: String): String = when (status.trim().lowercase()) {
-    "running", "prewarming", "active", "inprogress", "executing" -> "执行中"
-    "waiting", "pending" -> "等待中"
-    "completed", "completedsuccess", "done", "success", "finished" -> "已完成"
-    "completedinterrupted", "interrupted", "cancelled", "canceled", "stopped" -> "已中断"
-    "error", "failed" -> "失败"
-    "draft", "idle" -> "空闲"
-    else -> ""
-}
-
-/**
- * Once the engine reaches a terminal phase, an earlier send receipt ("已开始执行") is stale
- * and must not contradict 已完成/失败/已中断. Model-selection hints, real errors, and the
- * pending protection live elsewhere and pass through untouched.
- */
-fun noticeForPhase(phase: String, notice: String): String = when {
-    phase in setOf("completedSuccess", "completedInterrupted", "error", "failed") && notice in transientReceiptNotices -> ""
-    else -> notice
-}
-
-/**
  * Captured at dispatch: the connection generation, selection epoch, and session a
  * request was started for. A late result may only touch that exact scope — never a
  * session the user has since opened, nor state surviving a reconnect.
@@ -215,9 +149,6 @@ fun noticeForPhase(phase: String, notice: String): String = when {
 data class RequestScope(val epoch: Int, val selection: Int = 0, val sessionId: String) {
     fun appliesTo(epoch: Int, selection: Int, sessionId: String?) =
         this.epoch == epoch && this.selection == selection && this.sessionId == sessionId
-    /** For engines without a selection epoch (ZCode). */
-    fun appliesToSession(epoch: Int, sessionId: String?) =
-        this.epoch == epoch && this.sessionId == sessionId
 }
 
 /**

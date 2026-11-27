@@ -44,59 +44,5 @@ class CleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'archive.*fs/remove'):
             smoke.cleanup_codex(Mock(call=call), 's', '/tmp/test-only')
 
-    def test_zcode_first_send_precedes_rename_and_title_readback(self):
-        bridge = Mock(client_id='test-client')
-        order = []
-        title = '[测试] image'
-        def dispatch(method, params):
-            order.append(method)
-            if method == 'session/send': return {'status': 'accepted'}
-            return {'title': title}
-        def agent(method, params):
-            self.assertEqual(order, ['session/send'])
-            self.assertEqual(params['envelope']['type'], 'renameSession')
-            order.append('renameSession')
-            return {'status': 'accepted'}
-        bridge.dispatch.side_effect = dispatch; bridge.agent.side_effect = agent
-        smoke.send_and_name_zcode(bridge, dict(workspacePath='/tmp/test', sessionId='s',
-            text='[测试] image', attachments=[{'ref': 'test-ref'}]), title)
-        self.assertEqual(order, ['session/send', 'renameSession', 'session/read'])
-
-    def test_zcode_rejected_send_does_not_rename_or_resend(self):
-        bridge = Mock(client_id='test-client')
-        bridge.dispatch.return_value = {'status': 'rejected'}
-        with self.assertRaisesRegex(RuntimeError, 'session/send'):
-            smoke.send_and_name_zcode(bridge, dict(workspacePath='/tmp/test', sessionId='s', text='[测试] image'), '[测试] image')
-        bridge.dispatch.assert_called_once(); bridge.agent.assert_not_called()
-
-    def test_zcode_rename_failure_propagates_without_resending(self):
-        bridge = Mock(client_id='test-client')
-        bridge.dispatch.return_value = {'status': 'accepted'}
-        bridge.agent.return_value = {'status': 'rejected', 'reasonCode': 'rename-failed'}
-        with self.assertRaisesRegex(RuntimeError, 'renameSession'):
-            smoke.send_and_name_zcode(bridge, dict(workspacePath='/tmp/test', sessionId='s', text='[测试] image'), '[测试] image')
-        bridge.dispatch.assert_called_once(); bridge.agent.assert_called_once()
-
-    def test_zcode_stop_confirm_delete_and_verify(self):
-        bridge = Mock(client_id='test-client')
-        bridge.dispatch.side_effect = [dict(executionId='e', canStop=True),
-                                       dict(executionId='', canStop=False)]
-        bridge.agent.return_value = {'status': 'accepted'}
-        bridge.projects.return_value = {'sessions': []}
-        smoke.cleanup_zcode(bridge, {'workspacePath': '/tmp/test', 'sessionId': 'test-s'})
-        commands = [c.args[1]['envelope'] for c in bridge.agent.call_args_list]
-        self.assertEqual([c['type'] for c in commands], ['stop', 'deleteSession'])
-        self.assertTrue(all(c['sessionId'] == 'test-s' for c in commands))
-        bridge.projects.assert_called_once()
-
-    def test_zcode_does_not_delete_if_stop_rejected(self):
-        bridge = Mock(client_id='test-client')
-        bridge.dispatch.return_value = dict(executionId='e', canStop=True)
-        bridge.agent.return_value = {'status': 'rejected'}
-        with self.assertRaises(RuntimeError):
-            smoke.cleanup_zcode(bridge, {'workspacePath': '/tmp/test', 'sessionId': 'test-s'})
-        self.assertEqual(bridge.agent.call_count, 1)
-        bridge.projects.assert_not_called()
-
 
 if __name__ == '__main__': unittest.main()

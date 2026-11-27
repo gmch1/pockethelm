@@ -83,7 +83,7 @@ class EngineBoundaryTest {
             }
         } finally {
             inst.runOnMainSync { app.stop(); app.viewModelScope.cancel() }
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
             fixture.prefsContext.noBackupFilesDir.deleteRecursively()
         }
     }
@@ -101,7 +101,7 @@ class EngineBoundaryTest {
         val rawPrefs = fixture.getSharedPreferences("vault", 0).all
         assertEquals(setOf("profile", "draft:fixture", "pending:fixture"), rawPrefs.keys)
         assertFalse(rawPrefs.keys.any { vault.get(it)?.contains("ephemeral-") == true })
-        inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+        inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
     }
     @Test fun staleOrChangedHostChallengesCannotBeTrusted(): Unit = runBlocking {
         val fixture = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
@@ -127,7 +127,7 @@ class EngineBoundaryTest {
             assertEquals("public-key", app.store.vault.get("host:fixture"))
             app.viewModelScope.cancel()
         }
-        inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+        inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
     }
     @Test fun pairingCommitsOnlyAfterVerificationAndLeavesDraftsIntact(): Unit = runBlocking {
         val fixture = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
@@ -158,7 +158,7 @@ class EngineBoundaryTest {
             assertEquals(pin, store.vault.get("host:fixture")); assertEquals("keep", store.vault.get("draft:fixture"))
             assertEquals(1, changes); assertEquals(1, controller.state.value.pairingCompleted)
             assertFalse(controller.state.value.busy); assertNull(controller.state.value.error)
-        } finally { scope.cancel(); inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault") }
+        } finally { scope.cancel(); inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault") }
     }
 
     @Test fun clearingApplicationOwnerClearsSharedEphemeralPassphrases(): Unit = runBlocking {
@@ -173,42 +173,7 @@ class EngineBoundaryTest {
             // Keep the old store strongly reachable: this must not rely on GC/WeakReference expiry.
             assertEquals("", app.store.targetPassphrase); assertEquals("", app.store.jumpPassphrase)
         }
-        inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
-    }
-
-    @Test fun changingEnvironmentCancelsOldZcodeWriteWithoutClearingAnotherEnvironmentReceipt(): Unit = runBlocking {
-        val fixture = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
-        lateinit var vm: ZcodeViewModel
-        inst.runOnMainSync { vm = ZcodeViewModel(fixture) }
-        @Suppress("UNCHECKED_CAST")
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").apply { isAccessible = true }.get(vm) as MutableStateFlow<ZcodeState>
-        state.value = ZcodeState(connected = true, selected = ZSession("A", "A", "/tmp/test"), draft = "pending text",
-            selection = ZSelection("p", "m"), selectionGuard = "g", providers = listOf(ZProvider("p", "fixture", "subscription", "g", listOf(ZModel("m", emptyList())))))
-        val entered = java.util.concurrent.CountDownLatch(1); val release = java.util.concurrent.CountDownLatch(1)
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/send"] = { entered.countDown(); check(release.await(5, java.util.concurrent.TimeUnit.SECONDS)); obj("status" to "accepted") }
-        bridge.install()
-        val store = EnvironmentStore.forApp(fixture)
-        val next = ConnectionProfile(name = "other", useJump = false, host = "127.0.0.1", user = "other", root = "/tmp", useDeviceKey = false)
-        val otherReceipt = obj("method" to "session/send", "params" to obj("commandId" to "other", "sessionId" to "B")).toString()
-        store.vault.put("zcode:pending:${next.identity}:", otherReceipt)
-        lateinit var send: Job
-        try {
-            inst.runOnMainSync { send = vm.send() }
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            inst.runOnMainSync { vm.environmentChanging(); store.save(next, "", ""); vm.reloadEnvironment() }
-            withTimeout(3_000) { send.join() }
-            release.countDown()
-            assertTrue(send.isCancelled)
-            assertNotNull(store.vault.get("zcode:pending:null:"))
-            assertEquals(otherReceipt, store.vault.get("zcode:pending:${next.identity}:"))
-            assertNull(state.value.selected); assertFalse(state.value.commandInFlight)
-        } finally {
-            release.countDown(); inst.runOnMainSync { vm.disconnectManually(); vm.viewModelScope.cancel() }
-            bridge.close(); bridge.assertClean()
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
-            fixture.prefsContext.noBackupFilesDir.deleteRecursively()
-        }
+        inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
     }
 
     @Test fun changingEnvironmentCancelsOldCodexAction(): Unit = runBlocking {
@@ -236,7 +201,7 @@ class EngineBoundaryTest {
         } finally {
             release.countDown(); inst.runOnMainSync { vm.disconnect(); vm.viewModelScope.cancel() }
             bridge.close(); bridge.assertClean()
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
             fixture.prefsContext.noBackupFilesDir.deleteRecursively()
         }
     }
@@ -256,7 +221,7 @@ class EngineBoundaryTest {
             assertTrue(vm.state.value.foreground); assertTrue(vm.state.value.saved)
             vm.disconnect(); vm.viewModelScope.cancel()
         }
-        inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+        inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
         fixture.prefsContext.noBackupFilesDir.deleteRecursively()
     }
 

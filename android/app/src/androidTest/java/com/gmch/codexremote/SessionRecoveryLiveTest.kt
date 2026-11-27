@@ -3,7 +3,6 @@ package com.gmch.codexremote
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.codex.CodexEngineClient
-import com.gmch.codexremote.engines.zcode.ZcodeEngineClient
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -17,33 +16,24 @@ import org.junit.runner.RunWith
  * No session creation, model turns, pairing replacement or vault mutations. */
 @RunWith(AndroidJUnit4::class)
 class SessionRecoveryLiveTest {
-    @Test fun bothNativeTransportsReconnectAndReleaseTheirWorkers(): Unit = runBlocking {
+    @Test fun codexTransportReconnectsAndReleasesItsWorkers(): Unit = runBlocking {
         val vault = Vault(InstrumentationRegistry.getInstrumentation().targetContext)
         val raw = vault.get("profile")
         assumeTrue("Administrator paired test profile is required", raw != null)
         val profile = ConnectionProfile.from(JSONObject(raw!!))
-        for (zcode in listOf(false, true)) repeat(2) {
+        repeat(2) {
             val ssh = SshTransport()
             var client: RpcClient? = null
             try {
-                ssh.connect(profile, vault, "", "", endpoint = if (zcode) com.gmch.codexremote.engines.BuiltinEndpoints.Zcode else com.gmch.codexremote.engines.BuiltinEndpoints.Codex)
+                ssh.connect(profile, vault, "", "", endpoint = com.gmch.codexremote.engines.BuiltinEndpoints.Codex)
                 val rpc = RpcClient(ssh.input, ssh.output, {}, {})
                 client = rpc
-                if (zcode) {
-                    assertEquals("zcode", rpc.call("initialize", obj("clientId" to "pockethelm-recovery-${java.util.UUID.randomUUID()}")).string("engine"))
-                    val reader: EngineClient = ZcodeEngineClient(EngineOrigin(profile.resumeIdentity, "zcode", "bridge-v1"), rpc)
-                    val catalog = reader.projects()
-                    assertNotNull(catalog.sessions)
-                    assertEquals(SessionCatalogMode.Snapshot, catalog.sessions!!.mode)
-                    assertTrue(catalog.sessions.items.all { it.ref.origin == reader.origin })
-                } else {
-                    assertTrue(rpc.initialize().has("userAgent"))
-                    val reader: EngineClient = CodexEngineClient(EngineOrigin(profile.resumeIdentity, "codex", profile.binary), rpc, profile.root)
-                    val page = reader.sessions(SessionQuery(limit = 1))
-                    assertEquals(SessionCatalogMode.Paged, page.mode)
-                    assertTrue(page.items.all { it.ref.origin == reader.origin })
-                    assertTrue(reader.projects().projects.all { it.origin == reader.origin })
-                }
+                assertTrue(rpc.initialize().has("userAgent"))
+                val reader: EngineClient = CodexEngineClient(EngineOrigin(profile.resumeIdentity, "codex", profile.binary), rpc, profile.root)
+                val page = reader.sessions(SessionQuery(limit = 1))
+                assertEquals(SessionCatalogMode.Paged, page.mode)
+                assertTrue(page.items.all { it.ref.origin == reader.origin })
+                assertTrue(reader.projects().projects.all { it.origin == reader.origin })
             } finally {
                 client?.close(); ssh.close()
                 assertTrue("SSH cleanup must release both the socket and connector worker", ssh.awaitClosed())

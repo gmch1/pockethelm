@@ -100,7 +100,7 @@ class RemoteNewThreadTest {
         if (::vm.isInitialized) instrumentation.runOnMainSync { vm.disconnect(); vm.viewModelScope.cancel() }
         if (::bridge.isInitialized) { bridge.close(); bridge.assertClean() }
         if (::app.isInitialized) {
-            instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
             app.prefsContext.noBackupFilesDir.deleteRecursively()
         }
     }

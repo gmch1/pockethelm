@@ -23,11 +23,6 @@ class PendingMessageTest {
 
     @Test fun `ack receipts never claim the model has read the message`() {
         assertEquals("已接收", outgoingStatusLabel(outgoing("c1", "t", OutgoingState.ACCEPTED)))
-        assertEquals("已接收", deliveryReceipt("startNow"))
-        assertEquals("已插入当前任务", deliveryReceipt("guide"))
-        assertEquals("已排队，等待当前任务完成", deliveryReceipt("queue"))
-        // A requested guide may genuinely come back as queue.
-        assertEquals("已接收", deliveryReceipt(""))
     }
 
     @Test fun `event arriving first shows the message exactly once`() {
@@ -77,24 +72,6 @@ class PendingMessageTest {
         val pending = listOf(outgoing("c1", "t", OutgoingState.ACCEPTED), outgoing("c2", "t", OutgoingState.SENDING))
         assertEquals(listOf("c1"), reconcileOutgoingList(pending, setOf("c2"), emptySet()).map { it.clientId })
         assertEquals(emptyList<String>(), reconcileOutgoingList(pending, emptySet(), setOf("c1", "c2")).map { it.clientId })
-    }
-
-    @Test fun `zcode queue rows use queueItemId and keep sourceCommandId`() {
-        val data = obj("queue" to org.json.JSONArray()
-            .put(obj("queueItemId" to "q1", "sourceCommandId" to "cmd-1", "text" to "任务A"))
-            .put(obj("sourceCommandId" to "cmd-2")))
-        val queue = queueEntries(data)
-        assertEquals("q1", queue[0].id); assertEquals("cmd-1", queue[0].clientId); assertEquals("任务A", queue[0].text)
-        // Missing queueItemId falls back to the source command id for a stable row key.
-        assertEquals("cmd-2", queue[1].id); assertEquals("cmd-2", queue[1].clientId)
-        assertEquals("已排队的消息", queue[1].text)
-    }
-
-    @Test fun `zcode read reconciliation ids come from userMessage items and queue only`() {
-        val items = listOf(userItem("r1", "cmd-1", "任务"), TimelineItem("r2", "agentMessage", "回复", "", "cmd-9"))
-        val (itemIds, queueIds) = reconcileIdsForRead(items, listOf(QueuedMessage("q1", "cmd-2", "任务")))
-        assertEquals(setOf("cmd-1"), itemIds)
-        assertEquals(setOf("cmd-2"), queueIds)
     }
 
     @Test fun `failed bubble keeps text and is not dropped by unknown ids`() {

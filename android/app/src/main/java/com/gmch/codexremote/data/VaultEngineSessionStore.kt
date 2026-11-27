@@ -7,7 +7,7 @@ import com.gmch.codexremote.engines.contract.*
 import org.json.JSONObject
 import java.security.MessageDigest
 
-/** New engines use a versioned, encrypted, per-origin blob. Existing Codex/ZCode
+/** New engines use a versioned, encrypted, per-origin blob. The existing Codex
  * UI receipts retain their legacy codecs and are not silently migrated or deleted. */
 internal class VaultEngineSessionStore(context: Context) : EngineSessionStore {
     private val vault = Vault(context)

@@ -28,7 +28,7 @@ class ResumeLifecycleTest {
     private fun field(vm: Any, name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
     @Suppress("UNCHECKED_CAST") private fun <T> state(vm: Any) = field(vm, "mutable").get(vm) as MutableStateFlow<T>
     private fun codex(): RemoteViewModel { lateinit var vm: RemoteViewModel; main { vm = RemoteViewModel(app); models += vm }; return vm }
-    private fun zcode(): ZcodeViewModel { lateinit var vm: ZcodeViewModel; main { vm = ZcodeViewModel(app); models += vm }; return vm }
+    private fun dsh(): DshViewModel { lateinit var vm: DshViewModel; main { vm = DshViewModel(app); models += vm }; return vm }
     private suspend fun await(test: () -> Boolean) = withTimeout(8_000) { while (!test()) delay(20) }
     private fun seedProfile() { Vault(app).put("profile", profile.json().toString()) }
     private suspend fun restored(vm: Any) { (field(vm, "restoreJob").get(vm) as Job).join() }
@@ -40,14 +40,13 @@ class ResumeLifecycleTest {
         assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains("PRIVATE-CACHED-ANSWER"))
         assertEquals("PRIVATE-CACHED-ANSWER", cache.read(profile.resumeIdentity)!!.items.single().text)
         assertNull(cache.read("other-environment"))
-        assertNull(ResumeCache(app, "zcode").read(profile.resumeIdentity))
+        assertNull(ResumeCache(app, "dsh").read(profile.resumeIdentity))
         file.writeBytes(byteArrayOf(1, 2, 3))
         assertNull(cache.read(profile.resumeIdentity))
     }
 
-    @Test fun coldCodexRestoresEnginePageHistoryDraftAndPendingWithoutSending() = runBlocking {
+    @Test fun coldCodexRestoresPageHistoryDraftAndPendingWithoutSending() = runBlocking {
         seedProfile(); val vault = Vault(app)
-        vault.put("ui:engine", "zcode")
         vault.put("draft:${profile.identity}:s", "尚未发送的草稿")
         vault.put("pending:${profile.identity}:s", obj("clientId" to "pending-id", "text" to "待核对").toString())
         val session = SessionInfo("s", "缓存会话", "/work", "", "active", 1)
@@ -55,27 +54,12 @@ class ResumeLifecycleTest {
             listOf(TimelineItem("i", "agentMessage", "缓存回答"))))
         val vm = codex(); restored(vm)
         val s = vm.state.value
-        assertEquals("zcode", s.engine); assertEquals(1, s.tab)
+        assertEquals(1, s.tab)
         assertEquals("s", s.selected!!.id); assertEquals("缓存回答", s.items.single().text)
         assertEquals("尚未发送的草稿", s.draft); assertNotNull(s.uncertain)
         assertEquals(OutgoingState.UNCERTAIN, s.outgoing.single().state)
         assertTrue(s.historyCached); assertTrue(s.sessionsCached); assertFalse(s.connected)
         assertNull(field(vm, "rpc").get(vm)); assertFalse(s.historyLoading)
-    }
-
-    @Test fun coldZcodeRestoresConversationAndChoiceWithoutTrustingCachedStatus() = runBlocking {
-        seedProfile()
-        val session = ZSession("z", "缓存Z", "/work", status = "running")
-        val choice = ZSelection("provider", "model", "max")
-        Vault(app).put("zcode:draft:${profile.identity}:z", "草稿Z")
-        ResumeCache(app, "zcode").write(ResumeSnapshot(profile.resumeIdentity, zSessions = listOf(session), zSelected = session,
-            items = listOf(TimelineItem("i", "agentMessage", "回答Z")), choice = choice, guard = "guard"))
-        val vm = zcode(); restored(vm)
-        val s = vm.state.value
-        assertEquals("z", s.selected!!.id); assertEquals("回答Z", s.items.single().text)
-        assertEquals("草稿Z", s.draft); assertEquals(choice, s.selection); assertEquals("guard", s.selectionGuard)
-        assertTrue(s.historyCached); assertFalse(s.sessionsFresh); assertFalse(s.connected)
-        assertEquals("", s.executionId); assertNull(field(vm, "rpc").get(vm))
     }
 
     @Test fun quickCodexReturnReusesConnectionWithoutReloading() = runBlocking {
@@ -92,36 +76,20 @@ class ResumeLifecycleTest {
         assertTrue(bridge.unexpected.isEmpty())
     }
 
-    @Test fun quickZcodeReturnReusesConnectionAndDoesNotReloadCatalog() = runBlocking {
-        seedProfile(); val vm = zcode(); restored(vm)
-        val flow = state<ZcodeState>(vm)
-        main {
-            flow.value = ZcodeState(connected = true, sessionsFresh = true, recoveryPhase = RecoveryPhase.Ready)
-            field(vm, "active").set(vm, true); field(vm, "visible").set(vm, true)
-            field(vm, "listSyncedAt").set(vm, System.currentTimeMillis())
-        }
-        val bridge = FakeRpcBridge(vm).also { it.install(); bridges += it }
-        val rpc = field(vm, "rpc").get(vm)
-        main { vm.background(); vm.foreground() }
-        delay(100)
-        assertSame(rpc, field(vm, "rpc").get(vm)); assertTrue(vm.state.value.connected)
-        assertTrue(bridge.unexpected.isEmpty())
-    }
-
     @Test fun longBackgroundReleasesBothChannels() = runBlocking {
-        val c = codex(); val z = zcode(); restored(c); restored(z)
+        val c = codex(); val d = dsh(); restored(c)
         main {
             state<UiState>(c).value = UiState(connected = true, foreground = true)
-            state<ZcodeState>(z).value = ZcodeState(connected = true)
-            field(z, "visible").set(z, true)
+            state<DshState>(d).value = DshState(connected = true)
+            field(d, "visible").set(d, true)
         }
-        bridges += FakeRpcBridge(c).also { it.install() }; bridges += FakeRpcBridge(z).also { it.install() }
-        main { c.background(); z.background() }
-        assertTrue(c.state.value.connected); assertTrue(z.state.value.connected)
+        bridges += FakeRpcBridge(c).also { it.install() }; bridges += FakeRpcBridge(d).also { it.install() }
+        main { c.background(); d.background() }
+        assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
         withTimeout(BACKGROUND_GRACE_MS + 5_000) {
-            while (c.state.value.connected || z.state.value.connected) delay(100)
+            while (c.state.value.connected || d.state.value.connected) delay(100)
         }
-        assertNull(field(c, "rpc").get(c)); assertNull(field(z, "rpc").get(z))
+        assertNull(field(c, "rpc").get(c)); assertNull(field(d, "rpc").get(d))
     }
 
     @Test fun codexListAppearsBeforeSlowStatusEnrichment() = runBlocking {
@@ -141,77 +109,29 @@ class ResumeLifecycleTest {
         await { vm.state.value.sessions.single().lastTurnStatus == "completed" }
     }
 
-    @Test fun missingZcodeSessionIsEvictedAfterRefreshingCachedList() = runBlocking {
-        seedProfile()
-        val session = ZSession("deleted", "已删会话", "/work")
-        ResumeCache(app, "zcode").write(ResumeSnapshot(profile.resumeIdentity, zSessions = listOf(session), zSelected = session,
-            items = listOf(TimelineItem("i", "agentMessage", "过期内容"))))
-        val vm = zcode(); restored(vm)
-        main { state<ZcodeState>(vm).value = vm.state.value.copy(connected = true) }
-        val bridge = FakeRpcBridge(vm).also { it.install(); bridges += it }
-        bridge.scripted["session/read"] = { throw FakeRpcBridge.FakeRpcError(-32000, "会话已删除") }
-        bridge.scripted["catalog"] = { obj("providers" to JSONArray()) }
-        bridge.scripted["projects"] = { obj("projects" to JSONArray(), "sessions" to JSONArray()) }
-        main { vm.refresh() }
-        await { vm.state.value.sessionsFresh && !vm.state.value.busy }
-        assertNull(vm.state.value.selected); assertTrue(vm.state.value.items.isEmpty()); assertFalse(vm.state.value.historyCached)
-    }
-
     @Test fun changingTabsKeepsBothChannelsPastBackgroundTimeout() = runBlocking {
-        seedProfile(); val c = codex(); val z = zcode(); restored(c); restored(z)
+        seedProfile(); val c = codex(); val d = dsh(); restored(c)
         main {
             state<UiState>(c).value = UiState(profile = profile, saved = true, connected = true, foreground = true)
-            state<ZcodeState>(z).value = ZcodeState(connected = true, sessionsFresh = true, recoveryPhase = RecoveryPhase.Ready,
-                sessions = listOf(ZSession("z", "保留列表", "/work")))
-            field(z, "active").set(z, true); field(z, "visible").set(z, true)
-            field(z, "listSyncedAt").set(z, System.currentTimeMillis())
+            state<DshState>(d).value = DshState(connected = true, sessionsFresh = true, recoveryPhase = RecoveryPhase.Ready,
+                sessions = listOf(DshSessionRow("d", "/work")))
+            field(d, "active").set(d, true); field(d, "visible").set(d, true)
         }
         val cb = FakeRpcBridge(c).also { it.install(); bridges += it }
-        val zb = FakeRpcBridge(z).also { it.install(); bridges += it }
-        val crpc = field(c, "rpc").get(c); val zrpc = field(z, "rpc").get(z)
-        main { c.leave(); z.leave() }
+        val db = FakeRpcBridge(d).also { it.install(); bridges += it }
+        val crpc = field(c, "rpc").get(c); val drpc = field(d, "rpc").get(d)
+        main { c.leave(); d.leave() }
         delay(BACKGROUND_GRACE_MS + 500)
-        assertTrue(c.state.value.connected); assertTrue(z.state.value.connected)
-        assertSame(crpc, field(c, "rpc").get(c)); assertSame(zrpc, field(z, "rpc").get(z))
-        main { z.enter(); z.leave(); z.enter() }
-        delay(100)
-        assertFalse(z.state.value.busy); assertEquals("保留列表", z.state.value.sessions.single().title)
-        assertTrue(cb.unexpected.isEmpty()); assertTrue(zb.unexpected.isEmpty())
-    }
-
-    @Test fun returningToZcodeChatRefreshesOnlyHistoryWithoutBlockingOrClearingContent() = runBlocking {
-        seedProfile(); val z = zcode(); restored(z)
-        main {
-            state<ZcodeState>(z).value = ZcodeState(connected = true, sessionsFresh = true,
-                selected = ZSession("z", "现有会话", "/work"), draft = "保留草稿",
-                items = listOf(TimelineItem("a", "agentMessage", "现有回答")))
-            field(z, "active").set(z, true); field(z, "visible").set(z, true)
-        }
-        val gate = CountDownLatch(1); val entered = CountDownLatch(1)
-        val bridge = FakeRpcBridge(z).also { it.install(); bridges += it }
-        var reads = 0
-        bridge.scripted["session/read"] = {
-            reads++; entered.countDown(); gate.await(5, TimeUnit.SECONDS)
-            obj("title" to "现有会话", "phase" to "idle", "items" to JSONArray(), "revision" to 1)
-        }
-        try {
-            main { z.leave(); z.enter() }
-            assertTrue(entered.await(5, TimeUnit.SECONDS))
-            assertFalse(z.state.value.busy); assertEquals("现有回答", z.state.value.items.single().text)
-            assertEquals("保留草稿", z.state.value.draft)
-            main { z.leave(); z.enter() }
-        } finally { gate.countDown() }
-        await { z.state.value.revision == 1L && z.state.value.recoveryPhase == RecoveryPhase.Ready }
-        main { z.leave(); z.enter() }
-        delay(100)
-        // Leaving cancels the suspended first read; returning must perform one replacement.
-        assertEquals(2, reads); assertTrue(bridge.unexpected.isEmpty())
+        assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
+        assertSame(crpc, field(c, "rpc").get(c)); assertSame(drpc, field(d, "rpc").get(d))
+        assertEquals("d", d.state.value.sessions.single().id)
+        assertTrue(cb.unexpected.isEmpty()); assertTrue(db.unexpected.isEmpty())
     }
 
     @After fun cleanup() {
         main { models.forEach { it.viewModelScope.cancel() } }
         bridges.forEach { it.close(); it.assertClean() }
         app.noBackupFilesDir.deleteRecursively()
-        instrument.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
+        instrument.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
     }
 }

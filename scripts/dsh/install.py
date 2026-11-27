@@ -6,8 +6,7 @@ Reads the same private deployment config as pair.py. Requires a "dsh" section
 pockethelm-dsh-v1 in that config. Generates a fixed-argv launcher under
 ~/.local/share/pockethelm/dsh/, initializes and configures the dsh `acp`
 profile (user-layer patch carrying a COMPLETE config), then rewrites the
-forced-command dispatcher through the existing zcode installer so the Codex
-and ZCode routes are preserved alongside the new one.
+shared forced-command dispatcher for Codex and registered engines.
 
 No daemon restart, no network listener, no credential handling: the acp
 profile uses the developer account's existing dsh login under the default
@@ -15,7 +14,6 @@ DSH_HOME (~/.dsh). This script never edits the private deployment config; it
 validates it and prints the exact snippet the operator must add.
 """
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -26,20 +24,13 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pairing.config import DEFAULT_CONFIG, load
+from pairing.dispatcher import install as install_dispatcher
 from pairing.server import atomic
 
 DSH_ROUTE = 'pockethelm-dsh-v1'
 MANAGED_MARKER = 'managed-by: pockethelm scripts/dsh/install.py'
 LAUNCHER_RELATIVE = '.local/share/pockethelm/dsh/acp-entry'
 TEMPLATE_PATCH_BODY = '[]'  # what dsh writes into a fresh profile's user layer
-
-
-def load_zcode_installer():
-    path = Path(__file__).resolve().parents[1] / 'zcode' / 'install.py'
-    spec = importlib.util.spec_from_file_location('pockethelm_zcode_install', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def launcher_script(dsh_binary):
@@ -136,7 +127,7 @@ def install(config, force=False):
         profile_patch(provider, model, page_size), force=force)
     atomic(launcher, launcher_script(binary), 0o700)
 
-    load_zcode_installer().install(config)  # rewrites dispatcher: codex + zcode + engineEndpoints
+    install_dispatcher(config)
     print(f'dsh endpoint deployed: route {DSH_ROUTE} -> {launcher}')
     print(f'acp profile: {dsh_home}/profiles/acp (initialized now: {created}), provider={provider} model={model}')
 

@@ -90,7 +90,7 @@ class DshDeviceIntegrationTest {
     }
 }
 
-/** Minimal G3 regression: the shared transport changes must leave Codex and ZCode connecting. */
+/** Read-only connection and session-list check for Codex. */
 @RunWith(AndroidJUnit4::class)
 class EngineSmokeDeviceTest {
     @Test fun codexConnectsAndLists() = runBlocking {
@@ -109,23 +109,5 @@ class EngineSmokeDeviceTest {
             withTimeout(60_000) { while (vm.state.value.busy) delay(100) }
             assertTrue(vm.state.value.connected)
         } finally { instrumentation.runOnMainSync { vm.disconnectManually() } }
-    }
-
-    @Test fun zcodeConnectsAndLists() = runBlocking {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val app = instrumentation.targetContext.applicationContext as android.app.Application
-        assumeTrue("Paired device profile is not installed", Vault(app).get("profile") != null)
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app); vm.enter() }
-        try {
-            withTimeout(120_000) {
-                while (!(vm.state.value.connected && vm.state.value.providers.isNotEmpty())) {
-                    vm.state.value.error?.let { error(it) }; delay(100)
-                }
-            }
-            instrumentation.runOnMainSync { vm.refresh() }
-            withTimeout(60_000) { while (vm.state.value.busy) delay(100) }
-            assertTrue(vm.state.value.connected)
-        } finally { instrumentation.runOnMainSync { vm.leave() } }
     }
 }

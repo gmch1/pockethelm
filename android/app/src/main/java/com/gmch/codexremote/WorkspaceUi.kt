@@ -60,17 +60,9 @@ import kotlinx.coroutines.flow.first
 
 /** Both engines adapt data and actions into these components; layout never depends on engine. */
 internal data class WorkspaceSession(val id: String, val title: String, val path: String, val project: String,
-    val status: String, val updatedAt: Long, val group: String = path,
-    val preview: String = "", val pendingInteractions: Int = 0,
-    val unread: Boolean = false, val backgroundWork: Boolean = false)
+    val status: String, val updatedAt: Long, val group: String = path)
 internal fun SessionInfo.workspace(cached: Boolean = false) = WorkspaceSession(id, title, cwd, project,
     if (cached) "" else status, updatedAt * 1000)
-internal fun ZSession.workspace(projects: List<ZProject>, fresh: Boolean = true, live: List<ZLiveSessionStatus> = emptyList(),
-    meta: Map<String, ZListMeta> = emptyMap()) = WorkspaceSession(id, title, path,
-    projects.find { it.id == project }?.name ?: path.trimEnd('/').substringAfterLast('/'),
-    zcodeListStatus(this, fresh, live), updatedAt, "$project:$identity:$path",
-    meta[id]?.preview.orEmpty(), meta[id]?.pending ?: 0,
-    meta[id]?.unread ?: false, meta[id]?.backgroundWork ?: false)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -320,9 +312,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         }
                     }
                     items(filtered, key = { it.id }) { row ->
-                        SessionRow(row.title, row.project, row.status, row.updatedAt, enabled = canOpen,
-                            preview = row.preview, pending = row.pendingInteractions,
-                            unread = row.unread, background = row.backgroundWork) { open(row.id) }
+                        SessionRow(row.title, row.project, row.status, row.updatedAt, enabled = canOpen) { open(row.id) }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
                     if (more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy) { Text("加载更多会话") } }
@@ -463,8 +453,6 @@ private fun composerSettingsSummary(settings: List<ComposerSetting>) =
 
 /** In-black used by the composer's send/stop circle (Codex composer 原型色). */
 private val ComposerInk = Color(0xff141414)
-private val DiffGreen = Color(0xff1a7f37)
-private val DiffRed = Color(0xffd1242f)
 
 /**
  * Codex-app composer (原型 codex-composer): one white pill holding the attachment button,
@@ -616,19 +604,16 @@ internal fun ChatSettingsBar(summary: String, quota: String, settings: () -> Uni
 }
 
 @Composable
-internal fun ChatTimeline(sessionKey: String, agent: String, items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>,
+internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>,
     hasMore: Boolean, loading: Boolean, error: String?, connected: Boolean, busy: Boolean,
     modifier: Modifier, history: () -> Unit, retry: () -> Unit, detail: (String, String) -> Unit,
     diff: String = "", removeQueued: ((QueuedMessage) -> Unit)? = null,
-    turnSummary: TurnDiffSummary? = null, onTurnDiff: (() -> Unit)? = null,
-    editQueued: ((QueuedMessage, String) -> Unit)? = null, promoteQueued: ((QueuedMessage) -> Unit)? = null,
+    promoteQueued: ((QueuedMessage) -> Unit)? = null,
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
     acknowledge: ((OutgoingMessage) -> Unit)? = null) {
     val list = rememberLazyListState()
     var follow by rememberSaveable { mutableStateOf(true) }
     var jump by remember { mutableStateOf<String?>(null) }
-    var editingQueue by remember(sessionKey) { mutableStateOf<QueuedMessage?>(null) }
-    var saveQueueEdit by remember(sessionKey) { mutableStateOf<((QueuedMessage, String) -> Unit)?>(null) }
     val rows = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
     val questions = remember(rows) { rows.filter { it.isUserRow } }
     val ime = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -642,7 +627,7 @@ internal fun ChatTimeline(sessionKey: String, agent: String, items: List<Timelin
         }
     } }
     val tail = (if (hasMore) 1 else 0) + maxOf(1, rows.size) +
-        (if (diff.isNotBlank() || turnSummary != null) 1 else 0)
+        (if (diff.isNotBlank()) 1 else 0)
     LaunchedEffect(follow, tail, rows.lastOrNull(), ime) { if (follow && rows.isNotEmpty()) list.scrollToItem(tail) }
     LaunchedEffect(jump, rows, hasMore) {
         val index = rows.indexOfFirst { it.id == jump }
@@ -677,9 +662,7 @@ internal fun ChatTimeline(sessionKey: String, agent: String, items: List<Timelin
                         row.queued != null -> UserBubble(row.queued.text,
                             receipt = "已排队",
                             receiptFailed = false,
-                            actions = queuedBubbleActions(row.queued, connected && !busy,
-                                if (editQueued != null) { { saveQueueEdit = editQueued; editingQueue = row.queued } } else null,
-                                promoteQueued, removeQueued),
+                            actions = queuedBubbleActions(row.queued, connected && !busy, promoteQueued, removeQueued),
                             truncated = false, detail = detail)
                         // Server history userMessage: same bubble, no per-message actions (R28).
                         else -> UserBubble(row.item!!.text,
@@ -693,20 +676,10 @@ internal fun ChatTimeline(sessionKey: String, agent: String, items: List<Timelin
                     else -> {}
                 }
             }
-            if (turnSummary != null) item(key = "turn-diff") {
-                TurnDiffBadge(turnSummary, enabled = connected && !busy, onClick = onTurnDiff)
-            } else if (diff.isNotBlank()) item { OutlinedButton({ detail("当前执行差异", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
+            if (diff.isNotBlank()) item { OutlinedButton({ detail("当前执行差异", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
             item(key = "tail") { Spacer(Modifier.height(1.dp)) }
         }
         if (!follow) TextButton({ jump = null; follow = true }, Modifier.align(Alignment.CenterHorizontally)) { Text("回到最新") }
-    }
-    editingQueue?.let { queued ->
-        var value by remember(queued.id) { mutableStateOf(queued.text) }
-        AlertDialog(onDismissRequest = { editingQueue = null }, title = { Text("编辑排队消息") },
-            text = { OutlinedTextField(value, { value = it }, Modifier.fillMaxWidth(), maxLines = 5, label = { Text("排队内容") }) },
-            confirmButton = { TextButton({ saveQueueEdit?.invoke(queued, value); editingQueue = null },
-                enabled = value.isNotBlank() && editQueued != null) { Text("保存") } },
-            dismissButton = { TextButton({ editingQueue = null }) { Text("取消") } })
     }
 }
 
@@ -765,11 +738,10 @@ private fun outgoingBubbleActions(message: OutgoingMessage,
             add(UserBubbleAction("解除待确认") { acknowledge(message) })
     }
 
-/** Codex menu order: content actions first, the destructive removal last. */
+/** Show promotion before destructive removal. */
 private fun queuedBubbleActions(queued: QueuedMessage, enabled: Boolean,
-    onEdit: (() -> Unit)?, promote: ((QueuedMessage) -> Unit)?,
+    promote: ((QueuedMessage) -> Unit)?,
     remove: ((QueuedMessage) -> Unit)?): List<UserBubbleAction> = buildList {
-    if (onEdit != null) add(UserBubbleAction("编辑", enabled = enabled) { onEdit() })
     if (promote != null) add(UserBubbleAction("立即发送", enabled = enabled) { promote(queued) })
     if (remove != null) add(UserBubbleAction("移出队列", destructive = true, enabled = enabled) { remove(queued) })
 }
@@ -839,38 +811,5 @@ internal fun processRowTitle(kind: String, text: String): String {
         "mcpToolCall", "dynamicToolCall" -> "工具调用"; "webSearch" -> "搜索"
         "collabAgentToolCall" -> "子任务"; "contextCompaction" -> "整理上下文"
         else -> kind
-    }
-}
-
-/**
- * Authoritative turn-change badge in the Codex-app shape: a centered white pill with the
- * file count in ink and additions/deletions in green/red. Tap loads the per-file detail;
- * disabled only means "not clickable right now". [turnDiffBadgeLabel] stays the flat
- * accessibility description.
- */
-@Composable
-private fun TurnDiffBadge(summary: TurnDiffSummary, enabled: Boolean, onClick: (() -> Unit)?) {
-    val duration = turnDurationLabel(summary.activeMs)
-    Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) {
-        Surface(onClick = { onClick?.invoke() }, enabled = enabled && onClick != null,
-            shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.semantics { contentDescription = turnDiffBadgeLabel(summary) }) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(if (summary.files > 0) "已更改 ${summary.files} 个文件" else "本轮修改",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface,
-                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                if (summary.additions > 0) Text("+${summary.additions}", fontSize = 12.sp, color = DiffGreen,
-                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                if (summary.deletions > 0) Text("−${summary.deletions}", fontSize = 12.sp, color = DiffRed,
-                    style = androidx.compose.ui.text.TextStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                if (summary.reverted) Text("已撤销", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (summary.running && duration.isNotBlank())
-                    Text(duration, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (onClick != null) Icon(Icons.Outlined.ChevronRight, "查看更改明细", Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }

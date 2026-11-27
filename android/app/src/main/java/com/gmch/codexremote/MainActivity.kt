@@ -157,7 +157,7 @@ private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, Str
             text = { Text("确认已检查会话历史和队列。解除后仍保留草稿，由你决定是否再次发送；不会自动重发。") },
             confirmButton = { TextButton({ vm.clearUncertain(); confirmUncertain = false }) { Text("已核对，解除") } },
             dismissButton = { TextButton({ confirmUncertain = false }) { Text("返回") } })
-        ChatTimeline(session.id, "Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
+        ChatTimeline("Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
             state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
             history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
             removeQueued = vm::deleteQueued, dismissFailed = vm::dismissFailed)

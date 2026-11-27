@@ -57,7 +57,7 @@ class ReadingUiDeviceTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
-                    ChatTimeline("s", "ZCode", listOf(
+                    ChatTimeline("Codex", listOf(
                         TimelineItem("user", "userMessage", "后续成功消息"),
                         TimelineItem("answer", "agentMessage", "后续回复")), outgoing.value, emptyList(),
                         false, false, null, true, false, Modifier.fillMaxSize(), {}, {}, { _, _ -> },
@@ -92,25 +92,13 @@ class ReadingUiDeviceTest {
     }
 
     private fun tabSelected(label: String): Boolean {
-        var node: AccessibilityNodeInfo? = matching(label).first { it.text?.toString() == label }
+        var node: AccessibilityNodeInfo? = matching(label).firstOrNull { it.text?.toString() == label }
         // Android exposes an already-selected Tab as selected but not clickable.
         while (node != null) {
             if (node.isSelected) return true
             node = node.parent
         }
         return false
-    }
-
-    private fun touch(node: AccessibilityNodeInfo) {
-        val rect = android.graphics.Rect().also { node.getBoundsInScreen(it) }
-        assertFalse("Touch target must be visible", rect.isEmpty)
-        val now = android.os.SystemClock.uptimeMillis()
-        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-            val event = android.view.MotionEvent.obtain(now, android.os.SystemClock.uptimeMillis(), action,
-                rect.exactCenterX(), rect.exactCenterY(), 0)
-            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
-        }
     }
 
     @Test fun processRowsStayInlineOpenDetailsAndFlagFailures() {
@@ -123,7 +111,7 @@ class ReadingUiDeviceTest {
                 PocketHelmTheme {
                     var details by remember { mutableStateOf("") }
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        ChatTimeline("s", "ZCode", process, emptyList(), emptyList(),
+                        ChatTimeline("Codex", process, emptyList(), emptyList(),
                             false, false, null, true, false, Modifier.weight(1f).fillMaxWidth(), {}, {},
                             { _, text -> details = text })
                         if (details.isNotEmpty()) Text("详情：$details")
@@ -149,7 +137,11 @@ class ReadingUiDeviceTest {
                 (1..30).map { TimelineItem("t$it", "mcpToolCall", "hidden command $it", "completed") } +
                 TimelineItem("a", "agentMessage", (1..40).joinToString("\n") { "这是第 $it 行回答内容" })
             scenario.onActivity { activity -> activity.setContent {
-                PocketHelmTheme { ZcodeTimeline(ZcodeState(items = history), androidx.lifecycle.ViewModelProvider(activity)[ZcodeViewModel::class.java], Modifier.fillMaxSize().safeDrawingPadding(), {}, {}) { _, _ -> } }
+                PocketHelmTheme {
+                    ChatTimeline("Codex", history, emptyList(), emptyList(),
+                        false, false, null, true, false, Modifier.fillMaxSize().safeDrawingPadding(),
+                        {}, {}, { _, _ -> })
+                }
             } }
             // Opens at the tail: the latest answer is visible, no collapsed activity group exists.
             await { matching("这是第 40 行回答内容").isNotEmpty() && matching("工作过程").isEmpty() }
@@ -160,230 +152,33 @@ class ReadingUiDeviceTest {
             await { matching("定位用户问题").size == 1 && matching("这是第 40 行回答内容").isNotEmpty() }
         }
     }
-    @Test fun enginesShareChatGeometryAndPreserveIndependentDraftsAndDelivery() {
-        val app = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
-        val profile = ConnectionProfile(useJump = false, host = "example.invalid", user = "test", root = "/work",
-            useDeviceKey = true, configVersion = 2, environmentId = app.namespace)
-        Vault(app).put("profile", profile.json().toString())
-        lateinit var c: RemoteViewModel
-        lateinit var z: ZcodeViewModel
-        fun field(vm: Any, name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
-        instrumentation.runOnMainSync { c = RemoteViewModel(app); z = ZcodeViewModel(app) }
-        kotlinx.coroutines.runBlocking {
-            (field(c, "restoreJob").get(c) as kotlinx.coroutines.Job).join()
-            (field(z, "restoreJob").get(z) as kotlinx.coroutines.Job).join()
-        }
-        val history = listOf(TimelineItem("u", "userMessage", "统一布局验证"), TimelineItem("a", "agentMessage", "回答内容"))
-        val bridge = FakeRpcBridge(z).also { it.install() }
-        bridge.scripted["session/read"] = { obj("phase" to "idle", "items" to org.json.JSONArray().put(
-            obj("id" to "u", "kind" to "userInput", "text" to "统一布局验证")).put(
-            obj("id" to "a", "kind" to "assistantText", "text" to "回答内容"))) }
+    @Test fun retiredEngineSelectionOpensCodexAndCanSwitchToDeepSeek() {
+        val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
+        val vault = Vault(fixture)
+        vault.put("ui:engine", "zcode")
+        var cancelModels = {}
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity ->
-                    @Suppress("UNCHECKED_CAST")
-                    (field(c, "mutable").get(c) as kotlinx.coroutines.flow.MutableStateFlow<UiState>).value = UiState(
-                        profile = profile, saved = false, connected = true, foreground = true,
-                        selected = SessionInfo("c", "测试会话", "/work", "", "idle", 0), items = history, draft = "Codex草稿")
-                    @Suppress("UNCHECKED_CAST")
-                    (field(z, "mutable").get(z) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState>).value = ZcodeState(
-                        connected = true, selected = ZSession("z", "测试会话", "/work"), items = history, draft = "ZCode草稿",
-                        phase = "idle", selection = ZSelection("provider", "model", "max"))
-                    field(z, "historySyncedAt").set(z, System.currentTimeMillis())
-                    activity.setContent { PocketHelmTheme { EngineApp(c, z) } }
+                    val codex = RemoteViewModel(fixture)
+                    val dsh = DshViewModel(fixture)
+                    cancelModels = { codex.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
+                    codex.tab(0)
+                    activity.setContent { PocketHelmTheme { EngineApp(codex, dsh) } }
                 }
-                fun bounds(description: String): android.graphics.Rect {
-                    val node = nodes().first { it.isVisibleToUser && it.contentDescription?.toString() == description }
-                    return android.graphics.Rect().also { node.getBoundsInScreen(it) }
-                }
-                await { matching("Codex草稿").isNotEmpty() }
-                val send = bounds("发送消息"); val back = bounds("返回会话"); val question = bounds("选择要跳转的消息")
-                fun assertChatToolbar() {
-                    val bottom = bounds("返回会话").bottom
-                    assertFalse(nodes().any { node -> node.isVisibleToUser &&
-                        node.text?.toString() in listOf("Codex", "ZCode") &&
-                        android.graphics.Rect().also { node.getBoundsInScreen(it) }.top < bottom })
-                    assertTrue(matching("刷新").isNotEmpty())
-                }
-                assertChatToolbar()
-                // 重命名 lives in the top bar's overflow menu now.
-                click("更多")
-                await { matching("重命名会话").isNotEmpty() }
-                captureList("codex-chat-toolbar")
-                instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-                // Chat deliberately has no engine tabs. Switch the fixture's engine
-                // directly here to compare retained chat states; list tabs are tested separately.
-                scenario.onActivity { c.engine("zcode") }
-                await { matching("ZCode草稿").isNotEmpty() }
-                assertChatToolbar()
-                captureList("zcode-chat-toolbar")
-                assertEquals(send, bounds("发送消息")); assertEquals(back, bounds("返回会话"))
-                assertEquals(question, bounds("选择要跳转的消息"))
-                // 2026-11-15: the 发送方式 toggle is gone; engine switching still keeps
-                // each engine's own draft and the shared toolbar placement.
-                scenario.onActivity { c.engine("codex") }
-                await { matching("Codex草稿").isNotEmpty() }
-                scenario.onActivity { c.engine("zcode") }
-                await { matching("ZCode草稿").isNotEmpty() }
-                assertFalse(z.state.value.busy)
-                // Shared connection UI must act on the selected engine, not the other channel.
-                scenario.onActivity {
-                    @Suppress("UNCHECKED_CAST")
-                    (field(z, "mutable").get(z) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState>).value =
-                        z.state.value.copy(selected = null)
-                }
-                await { matching("新建会话").isNotEmpty() }
-                click("连接")
-                await { matching("ZCode · 已连接").isNotEmpty() }
-                click("断开连接")
-                await { matching("ZCode · 未连接").isNotEmpty() }
-                assertFalse(z.state.value.connected); assertTrue(c.state.value.connected)
+                await { tabSelected("Codex") }
+                assertTrue(matching("ZCode").isEmpty())
+                click("DeepSeek · 实验")
+                await { tabSelected("DeepSeek · 实验") }
+                assertEquals("dsh", vault.get("ui:engine"))
                 click("Codex")
-                await { matching("返回会话").isNotEmpty() }
-                click("返回会话")
-                await { matching("新建会话").isNotEmpty() }
-                assertTrue(matching("任务").isEmpty())
-                click("连接")
-                await {
-                    var node = nodes().firstOrNull { it.contentDescription?.toString() == "连接" }
-                    var selected = false
-                    while (node != null) { selected = selected || node.isSelected; node = node.parent }
-                    selected
-                }
+                await { tabSelected("Codex") }
+                assertEquals("codex", vault.get("ui:engine"))
             }
         } finally {
-            instrumentation.runOnMainSync { c.viewModelScope.cancel(); z.viewModelScope.cancel() }
-            bridge.close(); bridge.assertClean()
-            app.noBackupFilesDir.deleteRecursively()
-            instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
-        }
-    }
-
-    @Test fun startPlanQuotaLoadsAndClearsWhenSwitchingPlan() {
-        val app = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
-        lateinit var c: RemoteViewModel
-        lateinit var z: ZcodeViewModel
-        fun field(vm: Any, name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
-        instrumentation.runOnMainSync { c = RemoteViewModel(app); z = ZcodeViewModel(app) }
-        kotlinx.coroutines.runBlocking {
-            (field(c, "restoreJob").get(c) as kotlinx.coroutines.Job).join()
-            (field(z, "restoreJob").get(z) as kotlinx.coroutines.Job).join()
-        }
-        val bridge = FakeRpcBridge(z).also { it.install() }
-        bridge.scripted["session/read"] = { obj("title" to "额度显示验证", "phase" to "idle", "items" to org.json.JSONArray()) }
-        bridge.scripted["quota"] = { request ->
-            if (request.getJSONObject("params").getJSONObject("selection").getString("providerId") == "free")
-                org.json.JSONObject("""{"planKind":"start-plan","limits":[{"number":500000000,"unit":500000000,
-                    "remaining":225000000,"currentValue":275000000,"unitType":"token","period":"one_time",
-                    "nextResetTime":1793581200000,"usageDetails":[{"modelCode":"glm-flash","displayName":"GLM Flash"}]}]}""")
-            else org.json.JSONObject("""{"planKind":"individual-coding-plan","limits":[{"unit":3,"number":5,"percentage":30}]}""")
-        }
-        try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity ->
-                    @Suppress("UNCHECKED_CAST")
-                    (field(c, "mutable").get(c) as kotlinx.coroutines.flow.MutableStateFlow<UiState>).value = UiState(engine = "zcode", saved = false)
-                    @Suppress("UNCHECKED_CAST")
-                    (field(z, "mutable").get(z) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState>).value = ZcodeState(
-                        connected = true, selected = ZSession("z", "额度显示验证", "/work"), phase = "idle",
-                        providers = listOf(ZProvider("free", "免费计划", "start-plan", "free-guard", listOf(ZModel("glm-flash", emptyList()))),
-                            ZProvider("paid", "付费计划", "individual-coding-plan", "paid-guard", listOf(ZModel("glm", emptyList())))),
-                        selection = ZSelection("free", "glm-flash"), selectionGuard = "free-guard")
-                    field(z, "historySyncedAt").set(z, System.currentTimeMillis())
-                    activity.setContent { PocketHelmTheme { EngineApp(c, z) } }
-                }
-                click("额度 ▾")
-                await { matching("剩余 225,000,000 Tokens · 45%").isNotEmpty() }
-                assertTrue(matching("已用 275,000,000 Tokens / 总量 500,000,000 Tokens").isNotEmpty())
-                assertTrue(matching("一次性额度").isNotEmpty())
-                assertTrue(matching("到期").isNotEmpty())
-                assertEquals("剩余 45%", z.state.value.quotaSummary)
-                captureList("start-plan-quota")
-                click("Start Plan")
-                click("付费计划")
-                await { matching("点击读取额度").isNotEmpty() }
-                assertTrue(matching("225,000,000").isEmpty())
-                assertEquals("额度 ▾", z.state.value.quotaSummary)
-                click("点击读取额度")
-                await { matching("5 小时额度").isNotEmpty() && matching("剩余 70%").isNotEmpty() }
-                assertEquals("剩余 70%", z.state.value.quotaSummary)
-            }
-        } finally {
-            instrumentation.runOnMainSync { c.viewModelScope.cancel(); z.viewModelScope.cancel() }
-            bridge.close(); bridge.assertClean(); app.noBackupFilesDir.deleteRecursively()
-            instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
-        }
-    }
-
-    @Test fun mergedSessionPageCreatesAndPreservesProjectFilter() {
-        val app = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
-        lateinit var c: RemoteViewModel
-        lateinit var z: ZcodeViewModel
-        fun field(vm: Any, name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
-        instrumentation.runOnMainSync { c = RemoteViewModel(app); z = ZcodeViewModel(app) }
-        kotlinx.coroutines.runBlocking {
-            (field(c, "restoreJob").get(c) as kotlinx.coroutines.Job).join()
-            (field(z, "restoreJob").get(z) as kotlinx.coroutines.Job).join()
-        }
-        val creates = java.util.concurrent.atomic.AtomicInteger()
-        val bridge = FakeRpcBridge(z).also { it.install() }
-        bridge.scripted["session/create"] = { creates.incrementAndGet(); obj("status" to "accepted", "result" to obj("sessionId" to "new")) }
-        bridge.scripted["session/read"] = { obj("title" to "新建测试会话", "phase" to "draft", "items" to org.json.JSONArray()) }
-        bridge.scripted["projects"] = { obj("projects" to org.json.JSONArray()
-            .put(obj("id" to "p", "name" to "合成项目", "roots" to org.json.JSONArray().put("/work")))
-            .put(obj("id" to "q", "name" to "其他项目", "roots" to org.json.JSONArray().put("/other"))),
-            "sessions" to org.json.JSONArray()
-                .put(obj("taskId" to "new", "title" to "新建测试会话", "workspacePath" to "/work", "projectId" to "p"))
-                .put(obj("taskId" to "old", "title" to "已有会话", "workspacePath" to "/work", "projectId" to "p"))
-                .put(obj("taskId" to "other", "title" to "其他会话", "workspacePath" to "/other", "projectId" to "q"))) }
-        try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { activity ->
-                    @Suppress("UNCHECKED_CAST")
-                    (field(c, "mutable").get(c) as kotlinx.coroutines.flow.MutableStateFlow<UiState>).value = UiState(engine = "zcode", saved = false)
-                    @Suppress("UNCHECKED_CAST")
-                    (field(z, "mutable").get(z) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState>).value = ZcodeState(
-                        connected = true, recoveryPhase = RecoveryPhase.Ready, sessionsFresh = true,
-                        projects = listOf(ZProject("p", "合成项目", listOf("/work")), ZProject("q", "其他项目", listOf("/other"))),
-                        sessions = listOf(ZSession("old", "已有会话", "/work", project = "p"),
-                            ZSession("other", "其他会话", "/other", project = "q")),
-                        providers = listOf(ZProvider("p", "计划", "subscription", "guard", listOf(ZModel("m", emptyList())))),
-                        selection = ZSelection("p", "m"), selectionGuard = "guard")
-                    field(z, "listSyncedAt").set(z, System.currentTimeMillis())
-                    activity.setContent { PocketHelmTheme { EngineApp(c, z) } }
-                }
-                await { nodes().any { it.isVisibleToUser && it.contentDescription?.toString() == "新建会话" } }
-                // Icons remain accessible, without adding visible bottom-nav text.
-                assertFalse(nodes().any { it.isVisibleToUser && it.text?.toString() == "会话" })
-                assertTrue(matching("任务").isEmpty())
-                assertTrue(nodes().any { it.isVisibleToUser && it.contentDescription?.toString() == "会话" })
-                assertTrue(matching("连接").isNotEmpty())
-                await { matching("2 个会话").isNotEmpty() }
-                captureList("merged-sessions")
-                click("筛选项目")
-                await { matching("关闭项目列表").isNotEmpty() }
-                click("合成项目")
-                await { matching("1 个会话").isNotEmpty() }
-                click("新建会话")
-                await { matching("取消").isNotEmpty() && matching("新会话默认完全访问").isNotEmpty() }
-                click("合成项目")
-                await { z.state.value.selected?.id == "new" && matching("发送消息").isNotEmpty() }
-                assertEquals(1, creates.get())
-                // The chat page replaces the two-row list header entirely.
-                assertFalse(matching("个会话").isNotEmpty())
-                click("返回会话")
-                // One list owns the filter across creation, chat and connection navigation.
-                await { matching("2 个会话").isNotEmpty() }
-                assertTrue(matching("其他会话").isEmpty())
-                click("连接")
-                await { matching("ZCode · 已连接").isNotEmpty() }
-                click("会话")
-                await { matching("2 个会话").isNotEmpty() }
-            }
-        } finally {
-            instrumentation.runOnMainSync { c.viewModelScope.cancel(); z.viewModelScope.cancel() }
-            bridge.close(); bridge.assertClean(); app.noBackupFilesDir.deleteRecursively()
-            instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
+            instrumentation.runOnMainSync { cancelModels() }
+            fixture.noBackupFilesDir.deleteRecursively()
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
         }
     }
 
@@ -395,9 +190,9 @@ class ReadingUiDeviceTest {
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
                     var engine by remember { mutableStateOf("codex") }
-                    CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("codex", "Codex"), EngineDescriptor("zcode", "ZCode"))) {
+                    CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("codex", "Codex"), EngineDescriptor("dsh", "DeepSeek · 实验"))) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        WorkspaceListPage(engine, { require(it in setOf("codex", "zcode")); engine = it },
+                        WorkspaceListPage(engine, { require(it in setOf("codex", "dsh")); engine = it },
                             data, connected = true, busy = false, canCreate = true, canOpen = true,
                             open = {}, create = {}, reconnect = {}, refresh = {}, addProject = { added.set(true) },
                             error = null, dismissError = {}, detail = { _, _ -> }, selectTab = {})
@@ -407,9 +202,9 @@ class ReadingUiDeviceTest {
             } }
             await { matching("测试会话34").isNotEmpty() }
             captureList("list")
-            assertTrue(tabSelected("Codex")); assertFalse(tabSelected("ZCode"))
-            click("ZCode")
-            await { tabSelected("ZCode") }; assertFalse(tabSelected("Codex"))
+            assertTrue(tabSelected("Codex")); assertFalse(tabSelected("DeepSeek · 实验"))
+            click("DeepSeek · 实验")
+            await { tabSelected("DeepSeek · 实验") }; assertFalse(tabSelected("Codex"))
             fun scroll(): Boolean {
                 val scroller = nodes().lastOrNull { node -> node.isVisibleToUser && node.isScrollable &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }

@@ -17,11 +17,6 @@ object BuiltinEndpoints {
             return "bash -lc ${shellQuote(command)}"
         }
     }
-    val Zcode = object : EngineEndpoint {
-        override val id = "zcode"
-        override val framing = RpcFraming.JsonLines
-        override fun command(profile: ConnectionProfile) = "pockethelm-zcode-v1"
-    }
     val Dsh = object : EngineEndpoint {
         override val id = "dsh"
         override val framing = RpcFraming.JsonLines

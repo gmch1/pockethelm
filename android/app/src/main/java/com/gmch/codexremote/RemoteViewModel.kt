@@ -35,7 +35,7 @@ data class UiState(
     val profile: ConnectionProfile = ConnectionProfile(), val saved: Boolean = false,
     val recoveryPhase: RecoveryPhase = RecoveryPhase.Cached,
     val connected: Boolean = false, val busy: Boolean = false, val foreground: Boolean = false,
-    val engine: String = "codex", val sessionsCached: Boolean = false, val historyCached: Boolean = false,
+    val sessionsCached: Boolean = false, val historyCached: Boolean = false,
     val status: String = "尚未连接", val error: String? = null, val challenge: HostChallenge? = null,
     val tab: Int = 0, val sessions: List<SessionInfo> = emptyList(), val cursor: String? = null,
     val selected: SessionInfo? = null, val items: List<TimelineItem> = emptyList(), val historyCursor: String? = null,
@@ -108,7 +108,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val environment = environmentStore.refresh()
             appliedEnvironmentRevision = environment.revision
             mutable.update { it.copy(profile = environment.profile, saved = environment.saved,
-                tab = if (environment.saved) 0 else 2, engine = environmentStore.selectedEngine().ifBlank { "codex" },
+                tab = if (environment.saved) 0 else 2,
                 targetKeyName = environment.targetKeyName, jumpKeyName = environment.jumpKeyName) }
         }.onFailure { fail(it) }
         val identity = mutable.value.profile.resumeIdentity
@@ -131,13 +131,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 delay(500) // Bound disk writes while still checkpointing a continuous response stream.
             }
         }
-    }
-
-    @Deprecated("App UI owns engine selection through AppViewModel")
-    fun engine(value: String) {
-        require(value.matches(Regex("[a-z][a-z0-9_-]*")))
-        environmentStore.selectEngine(value)
-        mutable.update { it.copy(engine = value) }
     }
 
     private fun fail(t: Throwable) { mutable.update { it.copy(error = t.message ?: t.javaClass.simpleName) } }

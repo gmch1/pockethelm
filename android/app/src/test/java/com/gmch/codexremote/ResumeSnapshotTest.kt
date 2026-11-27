@@ -16,16 +16,6 @@ class ResumeSnapshotTest {
         assertEquals("回答", restored.items.single().text)
         assertEquals(1, restored.tab)
     }
-    @Test fun zcodeIdentityAndBillingChoiceArePreservedButStatusIsNot() {
-        val s = ZSession("s", "会话", "/work", "remote:server:example:/work", status = "running", updatedAt = 1_900_000_000_000)
-        val choice = ZSelection("provider", "model", "max")
-        val restored = ResumeSnapshot.parse(ResumeSnapshot("env", zSessions = listOf(s), zSelected = s,
-            choice = choice, guard = "original-billing-guard").json())
-        assertEquals(s.identity, restored.zSelected!!.identity)
-        assertEquals("", restored.zSelected.status)
-        assertEquals(choice, restored.choice)
-        assertEquals("original-billing-guard", restored.guard)
-    }
     @Test fun longHistoryHasABoundedExplicitPreview() {
         val items = (1..200).map { TimelineItem("$it", "agentMessage", "答".repeat(100_000)) }
         val restored = ResumeSnapshot.parse(ResumeSnapshot("env", items = items).json())

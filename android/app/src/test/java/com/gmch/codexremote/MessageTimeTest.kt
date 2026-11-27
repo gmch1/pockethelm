@@ -38,12 +38,6 @@ class MessageTimeTest {
         assertEquals(time, timeline.getValue("a").timestampMs)
         assertEquals("new", timeline.getValue("a").text)
     }
-    @Test fun zcodeUsesRowCreatedTime() {
-        val rows = obj("items" to JSONArray().put(obj("id" to "i", "kind" to "userInput", "text" to "hello", "createdAt" to time)))
-        assertEquals(time, zcodeItems(rows).single().timestampMs)
-        rows.getJSONArray("items").getJSONObject(0).remove("createdAt")
-        assertEquals(0L, zcodeItems(rows).single().timestampMs)
-    }
     @Test fun codexReadsEntryTimestampNotOnlyNestedItemAndPreservesCallbackOrder() = runBlocking {
         val rpc = object : RpcEndpoint {
             override suspend fun call(method: String, params: JSONObject, timeout: Long, onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject {

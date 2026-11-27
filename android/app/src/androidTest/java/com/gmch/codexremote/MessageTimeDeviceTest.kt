@@ -85,30 +85,7 @@ class MessageTimeDeviceTest {
         } finally {
             inst.runOnMainSync { vm.viewModelScope.cancel() }
             app.noBackupFilesDir.deleteRecursively()
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
-        }
-    }
-    @Test fun zcodeRestoresSubmissionTimeAndOldReceiptRemainsUnknown() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
-        lateinit var vm: ZcodeViewModel
-        inst.runOnMainSync { vm = ZcodeViewModel(app) }
-        fun field(name: String) = ZcodeViewModel::class.java.getDeclaredField(name).apply { isAccessible = true }
-        (field("restoreJob").get(vm) as Job).join()
-        try {
-            inst.runOnMainSync {
-                val select = ZcodeViewModel::class.java.getDeclaredMethod("select", ZSession::class.java).apply { isAccessible = true }
-                for ((id, stamp) in listOf("new" to time, "old" to 0L)) {
-                    val pending = obj("method" to "session/send", "params" to obj("sessionId" to id, "commandId" to id, "text" to "test"))
-                    if (stamp > 0) pending.put("submittedAtMs", stamp)
-                    field("pending").set(vm, pending)
-                    select.invoke(vm, ZSession(id, "test", "/test"))
-                    assertEquals(stamp, vm.state.value.outgoing.single().createdAt)
-                }
-            }
-        } finally {
-            inst.runOnMainSync { vm.viewModelScope.cancel() }
-            app.noBackupFilesDir.deleteRecursively()
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
         }
     }
 }

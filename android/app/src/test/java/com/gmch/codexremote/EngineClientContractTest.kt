@@ -2,7 +2,6 @@ package com.gmch.codexremote
 
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.codex.CodexEngineClient
-import com.gmch.codexremote.engines.zcode.ZcodeEngineClient
 import com.gmch.codexremote.transport.RpcEndpoint
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -34,14 +33,6 @@ class EngineClientContractTest {
             .put(obj("item" to obj("id" to "old", "type" to "userMessage", "clientId" to "c", "content" to JSONArray().put(obj("type" to "text", "text" to "old"))))), "nextCursor" to "older")
         else -> error("Unexpected RPC $method")
     } }
-    private fun zcodeWire(epoch: String = "e", revision: Long = 1) = Wire { method, _ -> when (method) {
-        "projects" -> obj("projects" to JSONArray().put(obj("id" to "p", "name" to "project", "roots" to JSONArray().put("/work"))),
-            "sessions" to JSONArray().put(obj("taskId" to "s", "title" to "session", "workspacePath" to "/work", "workspaceIdentity" to "w", "updatedAt" to 1700000000000L)))
-        "session/read", "session/history" -> obj("items" to JSONArray().put(obj("id" to "old", "kind" to "userInput", "text" to "old", "commandId" to "c"))
-            .put(obj("id" to "new", "kind" to "assistantText", "text" to "new")), "hasMore" to true,
-            "firstRowId" to 20.0, "beforeRowId" to 10.0, "logEpoch" to epoch, "revision" to revision)
-        else -> error("Unexpected RPC $method")
-    } }
     private data class ThirdSession(override val ref: EngineSessionRef) : EngineSession {
         override val title = "session"; override val path = "/work"; override val updatedAtMillis = 1700000000000L
     }
@@ -62,9 +53,9 @@ class EngineClientContractTest {
             onPage?.invoke(page); return page
         }
     }
-    @Test fun allThreeImplementTheSameReadContractWithoutNativeViewModels() = runBlocking {
+    @Test fun codexAndGenericClientImplementTheSameReadContract() = runBlocking {
         val clients: List<EngineClient> = listOf(CodexEngineClient(origin("codex"), codexWire(), "/work"),
-            ZcodeEngineClient(origin("zcode"), zcodeWire()), ThirdClient(origin("third")))
+            ThirdClient(origin("third")))
         for (client in clients) {
             val catalog = client.projects()
             assertEquals(listOf("/work/project").takeIf { client.origin.engine == "codex" } ?: listOf("/work"), catalog.projects.single().roots)
@@ -99,41 +90,6 @@ class EngineClientContractTest {
         assertTrue(runCatching { client.history(ref, HistoryCursor(ref.copy(nativeId = "different"), "token")) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { client.sessions(SessionQuery(SessionCursor(origin("third"), "token"))) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(wire.requests.isEmpty())
-    }
-    @Test fun zcodeUsesOneSnapshotAndDoesNotPretendToSupportSessionPagination() = runBlocking {
-        val wire = zcodeWire(); val client = ZcodeEngineClient(origin("zcode"), wire)
-        val catalog = client.projects()
-        assertNotNull(catalog.sessions); assertEquals(SessionCatalogMode.Snapshot, catalog.sessions!!.mode)
-        assertEquals(1, wire.requests.size)
-        assertTrue(runCatching { client.sessions(SessionQuery(limit = 30)) }.exceptionOrNull() is UnsupportedEngineQuery)
-        assertEquals(1, wire.requests.size)
-    }
-    @Test fun zcodeHistoryBindsWorkspaceAndRevisionBeforeApplyingPage() = runBlocking {
-        val wire = zcodeWire(); val client = ZcodeEngineClient(origin("zcode"), wire)
-        val ref = client.session(ZSession("s", "session", "/work", "identity"))
-        val cursor = client.cursor(ref, 20.0, "e", 1)
-        val page = client.history(ref, cursor)
-        assertEquals(20.0, wire.requests.single().params.getDouble("beforeRowId"), 0.0)
-        assertEquals("identity", wire.requests.single().params.getString("workspaceIdentity"))
-        assertEquals(10.0, client.before(page.next!!), 0.0)
-        assertTrue(runCatching { client.history(ref.copy(workspaceIdentity = "other"), cursor) }.exceptionOrNull() is IllegalArgumentException)
-        val stale = ZcodeEngineClient(origin("zcode"), zcodeWire(revision = 0))
-        var applied = false
-        assertTrue(runCatching { stale.history(ref, cursor) { applied = true } }.exceptionOrNull() is IllegalStateException)
-        assertFalse(applied)
-    }
-    @Test fun zcodeHistoryAcceptsAdvancingRevisionButRejectsAnotherLog() = runBlocking {
-        val client = ZcodeEngineClient(origin("zcode"), zcodeWire(revision = 20))
-        val ref = client.session(ZSession("s", "session", "/work", "identity"))
-        val cursor = client.cursor(ref, 20.0, "e", 1)
-        var applied = false
-        val page = client.history(ref, cursor) { applied = true }
-        assertTrue(applied)
-        assertEquals(20L, JSONObject(page.next!!.token).getLong("revision"))
-        val reset = ZcodeEngineClient(origin("zcode"), zcodeWire(epoch = "other", revision = 21))
-        applied = false
-        assertTrue(runCatching { reset.history(ref, cursor) { applied = true } }.exceptionOrNull() is IllegalStateException)
-        assertFalse(applied)
     }
     @Test fun errorsAndCancellationPropagateWithoutRetry() = runBlocking {
         val failure = RpcException(-32600, "native rejection")

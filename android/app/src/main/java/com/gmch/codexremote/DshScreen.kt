@@ -24,7 +24,6 @@ import com.gmch.codexremote.engines.dsh.DshConfigOption
 /**
  * dsh engine screen: flat session list (no time column — the engine has none), chat
  * with the live ACP timeline, per-session model settings and the permission card.
- * Cut down from ZcodeScreen per the P2 design: no quota, rename, browser, steer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,7 +75,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                     }
                     if (state.notice.isNotBlank()) Text(state.notice, fontSize = 11.sp, maxLines = 2,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
-                    ChatTimeline(state.selected!!.id, "DeepSeek", state.items, state.outgoing, state.queue,
+                    ChatTimeline("DeepSeek", state.items, state.outgoing, state.queue,
                         hasMore = false, loading = false, error = null, connected = state.connected, busy = state.busy,
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },

@@ -1,7 +1,5 @@
 package com.gmch.codexremote
 
-import org.json.JSONObject
-
 /**
  * A locally-sent message that has been shown in the chat immediately, before (or without)
  * the server confirming it into history. These are display/reconciliation records only —
@@ -37,16 +35,6 @@ fun outgoingStatusLabel(m: OutgoingMessage): String = when (m.state) {
     OutgoingState.FAILED -> "发送失败"
     OutgoingState.QUEUED -> m.receipt.ifBlank { "已排队" }
     OutgoingState.ACCEPTED -> m.receipt.ifBlank { "已接收" }
-}
-
-/**
- * ZCode ack receipt by actual server delivery; a requested guide may genuinely come back
- * as queue. startNow shows plain 已接收 — the server receiving the submission says nothing
- * about whether the model has seen it. (finishAck keeps its own richer notice.)
- */
-fun deliveryReceipt(delivery: String): String = when (delivery) {
-    "guide" -> "已插入当前任务"; "queue" -> "已排队，等待当前任务完成"
-    "startNow" -> "已接收"; else -> "已接收"
 }
 
 /**
@@ -125,17 +113,5 @@ fun buildChatRows(
         addAll(queueRows)
     }
 }
-
-/** ZCode queue rows carry queueItemId plus sourceCommandId linking back to the sent command. */
-fun queueEntries(data: JSONObject): List<QueuedMessage> =
-    data.optJSONArray("queue").objects().map { j ->
-        val source = j.string("sourceCommandId")
-        QueuedMessage(j.string("queueItemId", source), source, j.string("text", "已排队的消息"))
-    }
-
-/** ZCode read() dedupes local bubbles against these ids (user message + queue). */
-fun reconcileIdsForRead(items: List<TimelineItem>, queue: List<QueuedMessage>): Pair<Set<String>, Set<String>> =
-    items.filter { it.kind == "userMessage" }.map { it.clientId }.filter { it.isNotBlank() }.toSet() to
-        queue.map { it.clientId }.filter { it.isNotBlank() }.toSet()
 
 fun textArray(text: String): org.json.JSONArray = org.json.JSONArray().put(obj("type" to "text", "text" to text))

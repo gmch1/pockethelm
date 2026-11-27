@@ -30,6 +30,6 @@ class EngineSessionStoreDeviceTest {
             assertEquals(listOf(record), recreated.pending(origin))
             recreated.clearPending(origin, "command")
             assertTrue(store.pending(origin).isEmpty()); assertEquals("draft", store.draft(ref))
-        } finally { context.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault") }
+        } finally { context.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault") }
     }
 }

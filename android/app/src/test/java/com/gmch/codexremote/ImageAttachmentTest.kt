@@ -39,40 +39,6 @@ class ImageAttachmentTest {
         assertTrue(path.startsWith("/tmp/pockethelm-img-") && path.endsWith(".jpg"))
         assertFalse(path.substringAfter("pockethelm-img-").dropLast(4).any { it in "/\\\u0000 " })
     }
-    @Test fun phoneChunkPlanCoversBoundaries() {
-        assertEquals(1, AttachmentUploadPlan.totalChunks(100))
-        assertEquals(1, AttachmentUploadPlan.totalChunks(96 * 1024))
-        assertEquals(2, AttachmentUploadPlan.totalChunks(96 * 1024 + 1))
-        assertEquals(86, AttachmentUploadPlan.totalChunks(8 * 1024 * 1024))  // 8MiB cap
-        assertEquals(96 * 1024, AttachmentUploadPlan.chunkSize(8 * 1024 * 1024, 0))
-        assertEquals(96 * 1024, AttachmentUploadPlan.chunkSize(8 * 1024 * 1024, 84))
-        // 8MiB = 85*96KiB + 16KiB: last chunk is the remainder.
-        assertEquals(8 * 1024 * 1024 - 85 * 96 * 1024, AttachmentUploadPlan.chunkSize(8 * 1024 * 1024, 85))
-        assertNull(AttachmentUploadPlan.chunkSize(100, 1))
-        assertNull(AttachmentUploadPlan.chunkSize(100, -1))
-    }
-    @Test fun beginParamsCarryIdentityAndChecksumOnly() {
-        val attachment = ChatAttachment("id123", ByteArray(300), "显示名")
-        val target = JSONObject().put("workspacePath", "/w").put("sessionId", "s")
-        val params = AttachmentUploadPlan.beginParams(target, attachment)
-        assertEquals("upl-id123", params.string("uploadId"))
-        assertEquals("pockethelm-id123.jpg", params.string("fileName"))
-        assertEquals("image/jpeg", params.string("mime"))
-        assertEquals(300, params.optInt("totalBytes"))
-        assertEquals(1, params.optInt("totalChunks"))
-        assertEquals("sha256:${AttachmentUploadPlan.sha256Hex(attachment.data)}", params.string("checksum"))
-        // The display name never becomes the upload filename.
-        assertFalse(params.toString().contains("显示名"))
-    }
-    @Test fun rowAttachmentTextShowsNamesWithoutRefs() {
-        val row = JSONObject("""{"attachments":[
-            {"index":0,"fileName":"pockethelm-a.jpg","mime":"image/jpeg","bytes":10},
-            {"index":1,"fileName":"pockethelm-b.jpg","mime":"image/jpeg","bytes":20}]}""")
-        val text = AttachmentUploadPlan.rowAttachmentText(row.optJSONArray("attachments"))
-        assertTrue(text.contains("[图片] pockethelm-a.jpg"))
-        assertTrue(text.contains("[图片] pockethelm-b.jpg"))
-        assertFalse("ref 不得出现在时间线", text.contains("zcode-artifact"))
-    }
     @Test fun codexMessageInputMixesTextAndImages() {
         val mixed = messageInput("看这张", listOf("/tmp/a.jpg", "/tmp/b.jpg"))
         assertEquals(3, mixed.length())
@@ -92,13 +58,5 @@ class ImageAttachmentTest {
             "content" to JSONArray().put(obj("type" to "text", "text" to "看"))
                 .put(obj("type" to "localImage", "path" to "/tmp/pockethelm-img-1.jpg"))))
         assertEquals("看\n[图片] pockethelm-img-1.jpg", item.text)
-    }
-    @Test fun zcodeUserRowsAppendAttachmentPlaceholders() {
-        val items = zcodeItems(JSONObject("""{"items":[
-            {"id":"1","kind":"userInput","text":"看看","attachments":[
-                {"index":0,"fileName":"pockethelm-a.jpg","mime":"image/jpeg","bytes":10}]},
-            {"id":"2","kind":"assistantText","text":"好"}]}"""))
-        assertTrue(items[0].text.contains("看看") && items[0].text.contains("[图片] pockethelm-a.jpg"))
-        assertEquals("好", items[1].text)
     }
 }

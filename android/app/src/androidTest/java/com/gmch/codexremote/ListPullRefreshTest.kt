@@ -17,7 +17,7 @@ class ListPullRefreshTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val busy = mutableStateOf(false)
         val connected = mutableStateOf(true)
-        val engine = mutableStateOf("zcode")
+        val engine = mutableStateOf("dsh")
         val sessions = mutableStateOf(emptyList<WorkspaceSession>())
         var calls = 0
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -52,7 +52,7 @@ class ListPullRefreshTest {
                 instrumentation.waitForIdleSync()
             }
             swipe()
-            assertEquals("Empty ZCode list can refresh", 1, calls)
+            assertEquals("Empty DeepSeek list can refresh", 1, calls)
             swipe()
             assertEquals("Busy refresh does not queue another request", 1, calls)
             instrumentation.runOnMainSync {

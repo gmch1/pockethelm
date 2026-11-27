@@ -114,7 +114,7 @@ class RemoteSendRealtimeTest {
         } finally {
             if (::bridge.isInitialized) bridge.close()
             if (::app.isInitialized)
-                instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault")
+                instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
         }
         if (::bridge.isInitialized) bridge.assertClean()
     }

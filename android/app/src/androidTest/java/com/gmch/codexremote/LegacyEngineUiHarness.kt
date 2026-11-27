@@ -11,21 +11,17 @@ import kotlinx.coroutines.cancel
 /** Keep existing isolated UI fixtures, but route them through the production app
  * coordinator/registry. This overload exists only in androidTest, never in the APK. */
 @Composable
-internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
+internal fun EngineApp(codex: RemoteViewModel, dsh: DshViewModel) {
     val app = remember(codex) { AppViewModel(codex.getApplication()) }
-    val dsh = remember(codex) { DshViewModel(codex.getApplication()) }
-    val registry = remember(codex, zcode) { builtinEngines(app.viewModelScope, codex, zcode, dsh) }
-    val legacy by codex.state.collectAsState()
+    val registry = remember(codex, dsh) { builtinEngines(app.viewModelScope, codex, dsh) }
     // Bind once per app/registry pair; remember must return a value (lint RememberReturnType).
     remember(app, registry) {
         app.bind(registry.runtime, legacyEnvironmentVerifier)
-        app.selectEngine(codex.state.value.engine)
         true
     }
-    LaunchedEffect(legacy.engine) { app.selectEngine(legacy.engine) }
     DisposableEffect(app) {
         app.start()
-        onDispose { app.stop(); app.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
+        onDispose { app.stop(); app.viewModelScope.cancel() }
     }
     RegisteredEngineApp(app, registry)
 }
@@ -33,13 +29,12 @@ internal fun EngineApp(codex: RemoteViewModel, zcode: ZcodeViewModel) {
 @Composable
 internal fun RemoteApp(vm: RemoteViewModel) {
     val app = remember(vm) { AppViewModel(vm.getApplication()) }
-    val zcode = remember(vm) { ZcodeViewModel(vm.getApplication()) }
     val dsh = remember(vm) { DshViewModel(vm.getApplication()) }
-    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, zcode, dsh) }
+    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, dsh) }
     remember(app) { app.bind(registry.runtime, legacyEnvironmentVerifier); true }
     DisposableEffect(app) {
         app.start()
-        onDispose { app.stop(); app.viewModelScope.cancel(); zcode.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
+        onDispose { app.stop(); app.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
     }
     CompositionLocalProvider(LocalEngineDescriptors provides registry.runtime.descriptors) { RemoteApp(vm, app) }
 }

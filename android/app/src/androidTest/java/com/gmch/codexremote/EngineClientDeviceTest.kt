@@ -20,7 +20,7 @@ import org.junit.runner.RunWith
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.UUID
 
-/** This provider only implements the shared contracts. No Codex/ZCode state or RPC. */
+/** This provider only implements the shared contracts. Independent of native engine state and RPC. */
 @RunWith(AndroidJUnit4::class)
 class EngineClientDeviceTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
@@ -125,7 +125,7 @@ class EngineClientDeviceTest {
             }
         } finally {
             inst.runOnMainSync { app.stop(); app.viewModelScope.cancel() }
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
         }
     }
     private fun click(text: String) {
@@ -170,7 +170,7 @@ class EngineClientDeviceTest {
             }
         } finally {
             inst.runOnMainSync { app.stop(); app.viewModelScope.cancel() }
-            inst.targetContext.deleteSharedPreferences("zcode_load_test_${fixture.namespace}-vault")
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
         }
     }
 

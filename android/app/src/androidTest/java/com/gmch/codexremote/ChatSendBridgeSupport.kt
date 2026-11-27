@@ -30,7 +30,7 @@ class TestPrefsApp(val namespace: String) : Application() {
         prefsContext = object : ContextWrapper(base) {
             override fun getNoBackupFilesDir() = java.io.File(base.cacheDir, "resume_test_$namespace")
             override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
-                val prefs = super.getSharedPreferences("zcode_load_test_$namespace-$name", mode)
+                val prefs = super.getSharedPreferences("pockethelm_test_$namespace-$name", mode)
                 return object : android.content.SharedPreferences by prefs {
                     override fun edit(): android.content.SharedPreferences.Editor {
                         val editor = prefs.edit()

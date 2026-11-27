@@ -1,7 +1,6 @@
 package com.gmch.codexremote
 
 import com.gmch.codexremote.engines.codex.CodexEngineClient
-import com.gmch.codexremote.engines.zcode.ZcodeEngineClient
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.transport.RpcEndpoint
 import kotlinx.coroutines.runBlocking
@@ -54,19 +53,6 @@ class EngineWriteContractTest {
         assertEquals(adapter.session("s"), (error as EngineCreationUnconfirmed).session)
         assertEquals(2, wire.methods.size)
     }
-    @Test fun zcodeUsesServerDeliveryAndRejectsForeignAcknowledgementWithoutRetry() = runBlocking {
-        var foreign = false
-        val wire = Wire { _, _ -> obj("commandId" to if (foreign) "other" else "c", "status" to "accepted", "result" to obj("delivery" to "queue")) }
-        val adapter = ZcodeEngineClient(origin("zcode"), wire)
-        val ref = EngineSessionRef(adapter.origin, "s", "/work")
-        val choice = EngineChoice(adapter.origin, "plan", "flash", guard = "guard")
-        val message = EngineMessage(ref, "c", "one", MessageDelivery.Steer, choice = choice)
-        assertEquals(ReceiptDelivery.Queued, adapter.send(message).delivery)
-        foreign = true
-        assertNotNull(runCatching { adapter.send(message) }.exceptionOrNull())
-        assertEquals(2, wire.methods.size)
-        assertEquals("guide", wire.params.first().string("delivery"))
-    }
     @Test fun codexInspectAttachesBeforeReadingUnloadedHistory() = runBlocking {
         val wire = Wire { method, _ -> if (method == "thread/resume") attached("idle") else obj("data" to org.json.JSONArray()) }
         val adapter = CodexEngineClient(origin("codex"), wire, "/work")
@@ -75,14 +61,17 @@ class EngineWriteContractTest {
         assertEquals(false, snapshot.running)
         assertTrue(snapshot.history.items.isEmpty())
     }
-    @Test fun invalidScopeAndAttachmentCannotDispatch() = runBlocking {
-        val wire = Wire { _, _ -> error("No RPC expected") }
-        val adapter = ZcodeEngineClient(origin("zcode"), wire)
-        val ref = EngineSessionRef(adapter.origin, "s", "/work")
-        val choice = EngineChoice(adapter.origin, "plan", "flash", guard = "guard")
-        val message = EngineMessage(ref, "c", "one", choice = choice,
-            attachments = listOf(EngineAttachment(ref.copy(nativeId = "foreign"), "ref", "a.jpg", "image/jpeg", 1)))
-        assertNotNull(runCatching { adapter.send(message) }.exceptionOrNull())
-        assertTrue(wire.methods.isEmpty())
+    @Test fun foreignAttachmentFailsBeforeMessageDispatch() = runBlocking {
+        val wire = Wire { method, _ ->
+            check(method == "thread/resume") { "Unexpected RPC $method" }
+            attached("idle")
+        }
+        val adapter = CodexEngineClient(origin("codex"), wire, "/work")
+        val ref = adapter.session("s")
+        val message = EngineMessage(ref, "c", "one",
+            attachments = listOf(EngineAttachment(ref.copy(nativeId = "foreign"), "/tmp/pockethelm-img-test.jpg", "a.jpg", "image/jpeg", 1)))
+        val error = runCatching { adapter.send(message) }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertEquals(listOf("thread/resume"), wire.methods)
     }
 }

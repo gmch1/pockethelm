@@ -131,7 +131,7 @@ class ImageAttachmentDeviceTest {
     @Test fun codexDispatchedAttachmentNeverRemovedEvenWithLostReceipt() = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString())
         app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
+        cleaners += { instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault") }
         lateinit var vm: RemoteViewModel
         instrumentation.runOnMainSync { vm = RemoteViewModel(app) }
         val state = RemoteViewModel::class.java.getDeclaredField("mutable").let {
@@ -178,7 +178,7 @@ class ImageAttachmentDeviceTest {
     @Test fun latePickResultAfterThreadSwitchIsDropped() = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString())
         app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
+        cleaners += { instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault") }
         lateinit var vm: RemoteViewModel
         instrumentation.runOnMainSync { vm = RemoteViewModel(app) }
         val state = RemoteViewModel::class.java.getDeclaredField("mutable").let {
@@ -195,244 +195,10 @@ class ImageAttachmentDeviceTest {
         instrumentation.runOnMainSync { vm.background(); vm.viewModelScope.cancel() }
     }
 
-    @Test fun zcodeDisconnectDuringUploadSendsNothingAndKeepsCleanState() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString())
-        app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-            it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-        val attachment = ChatAttachment.new(ByteArray(4096) { 5 }, "断开.jpg")
-        state.value = zSessionState(listOf(attachment))
-        instrumentation.runOnMainSync { vm.draft("hi") }
-        val gate = java.util.concurrent.CountDownLatch(1)
-        val sends = java.util.concurrent.atomic.AtomicInteger(0)
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/attachment/begin"] = { gate.await(15, java.util.concurrent.TimeUnit.SECONDS)
-            obj("state" to "staging", "nextChunkIndex" to 0) }
-        bridge.scripted["session/send"] = { sends.incrementAndGet(); obj("commandId" to "c", "status" to "accepted") }
-        bridge.install()
-        instrumentation.runOnMainSync { runCatching { vm.send() } }
-        delay(200)
-        // Reconnect mid-upload: the parked begin belongs to a dead scope now.
-        instrumentation.runOnMainSync { vm.disconnectManually() }
-        gate.countDown()
-        delay(500)
-        val refs = ZcodeViewModel::class.java.getDeclaredField("attachmentRefs").let {
-            it.isAccessible = true; @Suppress("UNCHECKED_CAST") it.get(vm) as Map<String, String> }
-        assertTrue("旧作用域不得写入 refs", refs.isEmpty())
-        assertEquals("断开后不得发送", 0, sends.get())
-        assertFalse(vm.state.value.attachmentsBusy)
-        instrumentation.runOnMainSync { vm.viewModelScope.cancel() }
-        bridge.close()
-    }
-
-    @Test fun zcodeReturnToSameSessionInvalidatesPickerAndUpload() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString()); app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-            it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-        val attachment = ChatAttachment.new(ByteArray(4096) { 5 }, "A.jpg")
-        state.value = zSessionState(listOf(attachment))
-        val session = state.value.selected!!
-        val token = vm.attachmentScope()
-        val entered = java.util.concurrent.CountDownLatch(1)
-        val gate = java.util.concurrent.CountDownLatch(1)
-        val sends = java.util.concurrent.atomic.AtomicInteger()
-        val aborts = java.util.concurrent.atomic.AtomicInteger()
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/attachment/begin"] = {
-            entered.countDown(); gate.await(10, java.util.concurrent.TimeUnit.SECONDS)
-            obj("state" to "committed", "ref" to "zcode-artifact://old") }
-        bridge.scripted["session/attachment/abort"] = { aborts.incrementAndGet(); obj("state" to "committed") }
-        bridge.scripted["session/send"] = { sends.incrementAndGet(); obj() }
-        bridge.install()
-        lateinit var job: kotlinx.coroutines.Job
-        instrumentation.runOnMainSync { job = vm.send() }
-        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        val select = ZcodeViewModel::class.java.getDeclaredMethod("select", ZSession::class.java).apply { isAccessible = true }
-        instrumentation.runOnMainSync {
-            select.invoke(vm, session.copy(id = "B")); select.invoke(vm, session)
-            // A Picker result launched before A -> B -> A must be ignored before decoding.
-            vm.addAttachment(Uri.parse("content://invalid/late"), "late.jpg", "image/jpeg", token)
-        }
-        assertFalse(vm.state.value.attachmentsBusy)
-        assertTrue(vm.state.value.attachments.isEmpty())
-        gate.countDown(); withTimeout(10_000) { job.join() }
-        assertEquals(0, sends.get()); assertEquals(1, aborts.get())
-        val refs = ZcodeViewModel::class.java.getDeclaredField("attachmentRefs").let {
-            it.isAccessible = true; it.get(vm) as Map<*, *> }
-        assertTrue(refs.isEmpty())
-        instrumentation.runOnMainSync { vm.viewModelScope.cancel() }
-        bridge.close(); bridge.assertClean()
-    }
-
-    @Test fun zcodeSendRefusedWhileAttachmentsProcessing() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString())
-        app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-            it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-        state.value = zSessionState(emptyList()).copy(attachmentsBusy = true)
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/send"] = { error("处理中不得发送") }
-        bridge.install()
-        instrumentation.runOnMainSync { runCatching { vm.send() } }
-        delay(200)
-        assertTrue(vm.state.value.error?.contains("图片处理中") == true)
-        instrumentation.runOnMainSync { vm.viewModelScope.cancel() }
-        bridge.close(); bridge.assertClean()
-    }
-
-    // ---- ZCode send path: two-stage upload through the scripted bridge ----
-
-    private fun zSessionState(attachments: List<ChatAttachment>) = ZcodeState(
-        connected = true, selected = ZSession("s1", "集成", "/w", "idw"),
-        attachmentsEnabled = true, attachments = attachments,
-        selection = ZSelection("p", "m"), selectionGuard = "g",
-        providers = listOf(ZProvider("p", "计划", "individual-coding-plan", "g", listOf(ZModel("m", emptyList())))))
-
-    @Test fun zcodeUploadRunsBeginChunkCommitThenSendsWithRefs() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString())
-        app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-            it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-        // 300KB spans four phone chunks (96K+96K+96K+12K): aggregation boundaries exercised.
-        val attachment = ChatAttachment.new(ByteArray(300 * 1024) { (it % 251).toByte() }, "相册图.jpg")
-        state.value = zSessionState(listOf(attachment))
-        instrumentation.runOnMainSync { vm.draft("看看这张") }
-
-        val beginCalls = ConcurrentLinkedQueue<org.json.JSONObject>()
-        val chunkData = StringBuilder()
-        val sendEnvelopes = ConcurrentLinkedQueue<org.json.JSONObject>()
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/attachment/begin"] = { req ->
-            beginCalls.add(req.optJSONObject("params")!!)
-            obj("state" to "staging", "nextChunkIndex" to 0) }
-        bridge.scripted["session/attachment/chunk"] = { req ->
-            chunkData.append(req.optJSONObject("params")!!.string("dataBase64"))
-            obj("uploadId" to req.optJSONObject("params")!!.string("uploadId"),
-                "nextChunkIndex" to req.optJSONObject("params")!!.optInt("chunkIndex") + 1) }
-        bridge.scripted["session/attachment/commit"] = { obj("state" to "committed", "ref" to "zcode-artifact://r1") }
-        bridge.scripted["session/send"] = { req ->
-            sendEnvelopes.add(req.optJSONObject("params")!!)
-            obj("commandId" to req.optJSONObject("params")!!.string("commandId"), "status" to "accepted",
-                "result" to obj("delivery" to "queue")) }
-        bridge.scripted["session/read"] = { obj("id" to "s1", "title" to "集成", "revision" to 1L, "logEpoch" to "e1",
-            "mode" to "yolo", "phase" to "queued", "canStop" to false, "items" to org.json.JSONArray(),
-            "totalRows" to 0, "queue" to org.json.JSONArray(), "interactionCount" to 0,
-            "interactions" to org.json.JSONArray(), "interactionsComplete" to true) }
-        bridge.install()
-        instrumentation.runOnMainSync { vm.send() }
-
-        withTimeout(15_000) {
-            while (sendEnvelopes.isEmpty()) delay(20)
-        }
-        val begin = beginCodesSingle(beginCalls)
-        assertEquals("upl-${attachment.id}", begin.string("uploadId"))
-        assertEquals("pockethelm-${attachment.id}.jpg", begin.string("fileName"))
-        assertEquals(attachment.bytes, begin.optInt("totalBytes"))
-        assertEquals("sha256:${AttachmentUploadPlan.sha256Hex(attachment.data)}", begin.string("checksum"))
-        // Phone chunks reassemble to the exact processed bytes and none exceed 96KiB.
-        assertEquals(java.util.Base64.getDecoder().decode(chunkData.toString()).size, attachment.bytes)
-        val sent = sendEnvelopes.single()
-        val payload = sent.optJSONArray("attachments")?.getJSONObject(0)
-        assertEquals("zcode-artifact://r1", payload?.string("ref"))
-        assertEquals(attachment.bytes, payload?.optInt("bytes"))
-        assertEquals("pockethelm-${attachment.id}.jpg", payload?.string("fileName"))
-        assertEquals("看看这张", sent.string("text"))
-        // Batch clears only after the accepted send.
-        withTimeout(5_000) { while (vm.state.value.attachments.isNotEmpty()) delay(20) }
-        instrumentation.runOnMainSync { vm.background(); vm.viewModelScope.cancel() }
-        bridge.close(); bridge.assertClean()
-    }
-
-    private fun beginCodesSingle(calls: ConcurrentLinkedQueue<org.json.JSONObject>): org.json.JSONObject {
-        val all = calls.toList()
-        assertEquals("begin 只应被调用一次（首传即成功）", 1, all.size)
-        return all.single()
-    }
-
-    @Test fun zcodeUploadRpcFailureBeforeDispatchIsFailedNotUncertain() = runBlocking {
-        for (stage in listOf("begin", "chunk", "commit")) {
-            val app = TestPrefsApp(UUID.randomUUID().toString())
-            app.attach(instrumentation.targetContext)
-            cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-            lateinit var vm: ZcodeViewModel
-            instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-            val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-                it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-            val attachment = ChatAttachment.new(ByteArray(1024) { 7 }, "图片.jpg")
-            state.value = zSessionState(listOf(attachment))
-            instrumentation.runOnMainSync { vm.draft("保留草稿") }
-            val bridge = FakeRpcBridge(vm)
-            bridge.scripted["session/attachment/begin"] = { obj("state" to "staging", "nextChunkIndex" to 0) }
-            bridge.scripted["session/attachment/chunk"] = { obj("nextChunkIndex" to 1) }
-            bridge.scripted["session/attachment/commit"] = { obj("state" to "committed", "ref" to "zcode-artifact://test") }
-            bridge.scripted["session/attachment/$stage"] = {
-                throw FakeRpcBridge.FakeRpcError(-32001, "ZCode 拒绝请求") }
-            bridge.scripted["session/send"] = { error("上传失败不得发送") }
-            bridge.install()
-            try {
-                instrumentation.runOnMainSync { vm.send() }
-                withTimeout(15_000) { while (vm.state.value.error == null || vm.state.value.sending) delay(20) }
-                assertEquals(stage, OutgoingState.FAILED, vm.state.value.outgoing.single().state)
-                assertFalse(vm.state.value.pending)
-                assertEquals("保留草稿", vm.state.value.draft)
-                assertEquals(listOf(attachment), vm.state.value.attachments)
-                assertFalse(vm.state.value.attachmentsBusy)
-            } finally {
-                instrumentation.runOnMainSync { vm.background(); vm.viewModelScope.cancel() }
-                bridge.close()
-            }
-            bridge.assertClean()
-        }
-    }
-
-    @Test fun zcodeCommitRefusalKeepsBatchAndNeverSends() = runBlocking {
-        val app = TestPrefsApp(UUID.randomUUID().toString())
-        app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
-        lateinit var vm: ZcodeViewModel
-        instrumentation.runOnMainSync { vm = ZcodeViewModel(app) }
-        val state = ZcodeViewModel::class.java.getDeclaredField("mutable").let {
-            it.isAccessible = true; it.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<ZcodeState> }
-        val attachment = ChatAttachment.new(ByteArray(10 * 1024) { 7 }, "小图.jpg")
-        state.value = zSessionState(listOf(attachment))
-        val bridge = FakeRpcBridge(vm)
-        bridge.scripted["session/attachment/begin"] = { obj("state" to "staging", "nextChunkIndex" to 0) }
-        bridge.scripted["session/attachment/chunk"] = { req ->
-            obj("nextChunkIndex" to req.optJSONObject("params")!!.optInt("chunkIndex") + 1) }
-        bridge.scripted["session/attachment/commit"] = { throw FakeRpcBridge.FakeRpcError(-32602, "校验失败") }
-        bridge.scripted["session/send"] = { error("上传失败时不得发送消息") }
-        bridge.install()
-        instrumentation.runOnMainSync { runCatching { vm.send() } }
-        withTimeout(15_000) {
-            while (vm.state.value.attachmentsBusy && vm.state.value.error == null) delay(20)
-        }
-        delay(300)
-        println("ZREJECT-STATE: busy=" + vm.state.value.attachmentsBusy
-            + " error=" + vm.state.value.error + " attachments=" + vm.state.value.attachments.size)
-        assertTrue("失败后整批保留", vm.state.value.attachments.isNotEmpty())
-        assertTrue(vm.state.value.attachmentsBusy == false)
-        instrumentation.runOnMainSync { vm.background(); vm.viewModelScope.cancel() }
-        bridge.close(); bridge.assertClean()
-    }
-
-    // ---- Codex send path: writeFile then localImage input ----
-
     @Test fun codexSendWritesFilesAndBuildsLocalImageInput() = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString())
         app.attach(instrumentation.targetContext)
-        cleaners += { instrumentation.targetContext.deleteSharedPreferences("zcode_load_test_${app.namespace}-vault") }
+        cleaners += { instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault") }
         lateinit var vm: RemoteViewModel
         instrumentation.runOnMainSync { vm = RemoteViewModel(app) }
         val state = RemoteViewModel::class.java.getDeclaredField("mutable").let {
