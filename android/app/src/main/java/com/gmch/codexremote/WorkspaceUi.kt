@@ -455,9 +455,8 @@ private fun composerSettingsSummary(settings: List<ComposerSetting>) =
 private val ComposerInk = Color(0xff141414)
 
 /**
- * Codex-app composer (原型 codex-composer): one white pill holding the attachment button,
- * the editor and a black circular send/stop button; an optional settings chip row opens
- * the model/effort menu with checkmarks. Stop replaces send while a turn is in flight.
+ * Chat composer with independent send and stop controls so a running turn can receive
+ * follow-up messages. An optional chip opens the model and effort settings.
  */
 @Composable
 internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
@@ -505,20 +504,20 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Bool
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
                 if (inFlight && stop != null) {
-                    Surface(onClick = stop, shape = CircleShape, color = ComposerInk, modifier = Modifier.size(40.dp)) {
+                    Surface(onClick = stop, shape = CircleShape, color = ComposerInk,
+                        modifier = Modifier.size(40.dp).semantics { contentDescription = "停止执行" }) {
                         Box(contentAlignment = Alignment.Center) {
-                            // Codex stop affordance: white rounded square in the black circle.
                             Box(Modifier.size(13.dp).background(Color.White, RoundedCornerShape(3.dp)))
                         }
                     }
-                } else {
-                    Surface(onClick = send, enabled = canSend, shape = CircleShape,
-                        color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
-                        modifier = Modifier.size(40.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                            else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
-                        }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Surface(onClick = send, enabled = canSend, shape = CircleShape,
+                    color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
+                    modifier = Modifier.size(40.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
                     }
                 }
             }

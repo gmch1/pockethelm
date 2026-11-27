@@ -1,6 +1,10 @@
 package com.gmch.codexremote
 
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
 import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.cancel
@@ -8,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -154,31 +159,90 @@ class RemoteSendRealtimeTest {
         assertFalse(vm.state.value.error.isNullOrBlank())
     }
 
-    @Test fun activeThreadGoesThroughQueueAndReconcilesByClientId() = runBlocking {
-        freshViewModel(); seedThread("active", "任务Q")
-        val cmd = AtomicReference("")
+    @Test fun composerQueuesSecondMessageWhileTheFirstTurnKeepsRunning() = runBlocking {
+        freshViewModel()
+        seedThread("idle", "任务R")
+        val first = scriptTurnStart()
+        val queued = AtomicReference("")
+        val stopped = AtomicReference("")
+        fun thread() = obj("id" to "s1", "cwd" to "/tmp/remote",
+            "status" to obj("type" to if (first.get().isEmpty()) "idle" else "active"))
         bridge.scripted["thread/resume"] = {
-            obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "active")),
-                "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess")) }
+            obj("thread" to thread(), "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))
+        }
+        bridge.scripted["thread/read"] = { obj("thread" to thread()) }
+        bridge.scripted["thread/turns/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "t1", "status" to "inProgress")))
+        }
         bridge.scripted["thread/queue/add"] = { req ->
-            cmd.set(req.optJSONObject("params")?.string("clientUserMessageId").orEmpty())
-            obj("queuedSubmissionId" to "q1") }
-        bridge.scripted["thread/read"] = {
-            obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "active"), "updatedAt" to 0L)) }
-        bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
-        bridge.scripted["thread/items/list"] = { obj("data" to JSONArray(), "nextCursor" to "") }
+            val params = req.getJSONObject("params")
+            assertEquals("任务Q", params.getJSONArray("input").getJSONObject(0).string("text"))
+            queued.set(params.string("clientUserMessageId"))
+            obj("queuedSubmissionId" to "q1")
+        }
         bridge.scripted["thread/queue/list"] = {
-            obj("data" to JSONArray().put(obj("id" to "q1", "clientUserMessageId" to cmd.get(),
-                "input" to JSONArray().put(obj("type" to "text", "text" to "任务Q"))))) }
-        instrumentation.runOnMainSync { vm.send(false) }
-        assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
-        assertEquals(cmd.get(), vm.state.value.queue[0].clientId)
-        assertEquals("任务Q", vm.state.value.queue[0].text)
-        assertNull(vm.state.value.uncertain)
-        // UI merge shows exactly the queue row, no duplicate bubble.
-        val rows = buildChatRows(vm.state.value.items, vm.state.value.outgoing, vm.state.value.queue)
-        assertTrue(rows.none { it.outgoing != null })
-        assertEquals(1, rows.count { it.queued != null })
+            val entries = JSONArray()
+            if (queued.get().isNotEmpty()) entries.put(obj("id" to "q1", "clientUserMessageId" to queued.get(),
+                "input" to JSONArray().put(obj("type" to "text", "text" to "任务Q"))))
+            obj("data" to entries)
+        }
+        bridge.scripted["turn/interrupt"] = { req ->
+            stopped.set(req.getJSONObject("params").string("turnId"))
+            obj()
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+            clickComposerAction("发送消息")
+            assertTrue(await { !it.busy && it.selected?.activeTurnId == "t1" && it.draft.isEmpty() })
+            val firstClientId = first.get()
+            val editor = composerNode("消息输入框") { it.isEditable }
+            assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "任务Q")
+            }))
+            assertTrue(await { it.draft == "任务Q" })
+            clickComposerAction("发送消息")
+            assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
+
+            assertTrue(queued.get().isNotEmpty())
+            assertEquals(firstClientId, first.get())
+            assertEquals("t1", vm.state.value.selected?.activeTurnId)
+            assertEquals("", stopped.get())
+            assertEquals(queued.get(), vm.state.value.queue.single().clientId)
+            assertEquals("任务Q", vm.state.value.queue.single().text)
+            assertNull(vm.state.value.uncertain)
+            val rows = buildChatRows(vm.state.value.items, vm.state.value.outgoing, vm.state.value.queue)
+            assertEquals(1, rows.count { it.queued != null })
+            assertEquals(1, rows.count { it.item?.clientId == firstClientId })
+            composerNode("队列回执") { it.text?.toString() == "已排队" }
+            clickComposerAction("停止执行")
+            assertTrue(await { stopped.get() == "t1" && !it.busy })
+        }
+    }
+
+    private suspend fun composerNode(label: String, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (node.isVisibleToUser && matches(node)) return node
+            for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+            return null
+        }
+        var found: AccessibilityNodeInfo? = null
+        withTimeoutOrNull(8_000) {
+            while (found == null) {
+                found = find(instrumentation.uiAutomation.rootInActiveWindow)
+                if (found == null) delay(100)
+            }
+        }
+        assertNotNull("找不到可用的控件：$label", found)
+        return checkNotNull(found)
+    }
+
+    private suspend fun clickComposerAction(label: String) {
+        val node = composerNode(label) { it.contentDescription?.toString() == label && it.isEnabled }
+        var button = node
+        while (!button.isClickable && button.parent != null) button = button.parent
+        assertTrue("点击 $label", button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
     @Test fun explicitServerRejectionShowsFailedAndKeepsDraft() = runBlocking {
