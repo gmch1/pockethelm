@@ -1,6 +1,6 @@
 # 输入区根据草稿切换发送与停止
 
-状态：实现、自查及 129 真机验证通过；未提交、未发布。
+状态：已提交并发布 0.4.33/43；代码提交 9ef15bb9，分支 fix/composer-context-action。
 
 ## 需求与验收
 
@@ -26,7 +26,7 @@
 
 ## 发布或完成
 
-未提交、未 push、未发布；保留 129 正常数据和权限基线。
+实现验收时尚未提交和发布；最终发行记录见下文。保留 129 正常数据和权限基线。
 
 
 ## 0.4.33/43 发行复验
@@ -36,3 +36,12 @@
 - 包名 com.gmch.codexremote，版本 0.4.33 / 43，不可调试，签名沿用 54c2508d…；APK SHA-256：`f20da39bacd437b0204010801952fade7444f68f9277d6faddc3bd042b7e6185`，与 129 安装包一致。
 - 完整 android/、scripts/ 源文件快照（跟踪及未忽略新增，排序 path + NUL + bytes + NUL）：`52f69389b3206d1a2a27f5050c56d4cf40e1ebcc937a7cc9fa138e2281146ed3`，清单见 verified-local.json。
 - 证据目录 `~/.local/state/pockethelm/release-0.4.33/`；测试包已清理，正常数据及权限基线保留。发行复审通过。
+
+
+## 商店发布记录
+
+- 代码提交 `9ef15bb9`，已核对提交源码与已测发行包的源文件快照一致。
+- **已发布 0.4.33 / versionCode 43**。上传 API 返回 published；公开 HTTPS 索引版本、包名、签名校验通过，完整下载 `com.gmch.codexremote_43.apk` 与本地实测包及 129 安装包一致。
+- APK SHA-256：`f20da39bacd437b0204010801952fade7444f68f9277d6faddc3bd042b7e6185`。
+- 证据：`~/.local/state/pockethelm/release-0.4.33/`，含 build.log、device.txt、verified-local.json、source-commit.json、upload.json、index-v1.jar、download.apk、store-verified.json。
+- 按项目提交约定推送 fix/composer-context-action；不推送其他分支，不合并 main。测试无模型调用、无点数消费；测试包已清理。
