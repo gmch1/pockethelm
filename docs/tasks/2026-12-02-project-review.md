@@ -1,6 +1,6 @@
 # PocketHelm 整体代码审查
 
-状态：R1–R6 已修复、复查和发行验证通过，待上传 0.4.34/44；原审查记录保留如下。
+状态：R1–R6 及收尾发现的 R7 已修复并发布 0.4.35/45；已本地提交，未 push。原审查记录保留如下。
 
 ## 范围与方法
 
@@ -73,7 +73,9 @@
 - 修复：启动器显式、安全引用并导出安装时选定的 DSH_HOME；初始化、配置、启动三者使用同一目录。
 - 验收：临时非默认目录部署，实际启动器读到该目录；默认目录及带空格路径均正常，不能继承不一致的旧环境值。
 
-## 未计入上述六项的风险与产品观察
+## 原审查未计入六项的风险与产品观察
+
+以下为基线观察；线程归属已在后续修复中收口，其余两项仍为独立后续事项。
 
 - **并发线程边界待专项复现**：DshViewModel 214–227 使用 IO scope 的 adapter 回调直接调用 onTurnOutcome，RpcClient 的事件读循环也在 IO；它们会访问 OutgoingLedger、projections/activeIds 等普通可变集合，而 UI 操作在主线程。代码未建立统一线程所有权，存在竞态/集合并发访问风险。本轮没有用压力测试复现具体崩溃，不能把它写成“已实测崩溃”；修复多会话状态时应一起收口到明确的线程/串行执行边界。
 - **后台会话的可见性待补验**：back 对在途会话不 close，后台结束后没有对应卸载/重列路径；服务端 list 隐藏 attached 会话。需要独立验证完成后返回目录是否长期缺项，尤其有暂停队列的会话。
@@ -145,3 +147,12 @@
 - 最终源文件快照：`22026d2e35ac7237280cfb5448725911e12cc72c1e6871103a948293ed94ddc1`（android/、scripts/ 全部跟踪及未忽略新增文件，排序 path + NUL + bytes + NUL）。
 - 最终证据：`~/.local/state/pockethelm/release-0.4.35/`；R1–R6 的 Python 9/12/13 项验证及 launcher 部署记录沿用 dsh-review-fixes/。测试包和本次截图缓存已清理，正常 App 数据、配对、权限基线保留。无真实模型回合，无点数消费。
 - 复查结论：R1–R7 已修复，通过，可发布 0.4.35/45；不 push。
+
+
+## 最终商店发布记录
+
+- **最终版本 0.4.35 / versionCode 45 已发布**，包括 R1–R6 修复及 R7 暂停队列派发/草稿归属保护；取代中间的 0.4.34/44。
+- 本地代码提交：`fdff5132`（R1–R6）、`83733794`（R7 与 0.4.35）。提交源码已与实测构建的源文件快照核对一致。
+- 上传 API 返回 published；公开 HTTPS 索引的版本、包名及签名匹配，完整下载 `com.gmch.codexremote_45.apk` 与本地实测包、129 安装包一致，SHA-256 为 `a5288b6f30c2d136759bdaa84c05d76bad43920ec1376e81a3c2f6ac017f0292`。
+- 最终证据：`~/.local/state/pockethelm/release-0.4.35/`（build-final.log、device-final.txt、verified-local.json、source-commit.json、upload.json、index-v1.jar、download.apk、store-verified.json）；中间版本和开发记录分别保存在 release-0.4.34/、dsh-review-fixes/。
+- 按用户要求只做本地提交：**未 push，未合并 main**。原审查文档和修复记录一并入库；测试包与本次截图缓存已清理，正常数据与权限基线保留。
