@@ -431,9 +431,18 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             if (vault.get(key("draft", open.id))?.trim() == text) vault.put(key("draft", open.id), "")
             mutable.update { it.copy(draft = "", queue = queuedRows(open.id)) }
         } else {
+            // offer may resume an older paused head. The new input remains queued;
+            // dispatch exactly the item that owns the outbox's in-flight slot.
+            if (dispatch.item.commandId != commandId) {
+                outgoingLedger.update(ledgerKey, commandId) {
+                    it.copy(state = OutgoingState.QUEUED, receipt = "本地排队，等待当前任务完成") }
+                if (vault.get(key("draft", open.id))?.trim() == text) vault.put(key("draft", open.id), "")
+                mutable.update { it.copy(draft = "") }
+                publishQueueState(open.id)
+            }
             mutable.update { it.copy(queue = queuedRows(open.id), promptInFlight = true, sending = true) }
             try {
-                dispatchPrompt(open, commandId, text)
+                dispatchPrompt(open, dispatch.item.commandId, dispatch.item.text, clearSubmittedDraft = dispatch.item.commandId == commandId)
             } finally {
                 if (epoch == generation && mutable.value.selected?.id == open.id)
                     mutable.update { it.copy(sending = false, promptInFlight = outbox.inFlight(open.id) != null,
@@ -443,7 +452,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Fast by design: returns after the request frame is written (two-phase adapter). */
-    private suspend fun dispatchPrompt(open: DshOpenSession, commandId: String, text: String) {
+    private suspend fun dispatchPrompt(open: DshOpenSession, commandId: String, text: String, clearSubmittedDraft: Boolean = false) {
         val ledgerKey = outgoingKey(open.id)
         val adapter = client()
         val ref = EngineSessionRef(adapter.origin, open.id, open.cwd)
@@ -464,7 +473,8 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 // would race chunks that arrive between write and reset.
                 projections[open.id]?.resetOutputMarker()
             }
-            if (epoch != generation) return
+            if (epoch != generation || !clearSubmittedDraft) return
+            // Queued/automatic dispatch never owns a newer editor draft.
             // Bubble stays 发送中 while the turn runs; the outcome settles asynchronously.
             if (vault.get(key("draft", open.id))?.trim() == text) vault.put(key("draft", open.id), "")
             if (epoch == generation && mutable.value.selected?.id == open.id && mutable.value.draft.trim() == text)

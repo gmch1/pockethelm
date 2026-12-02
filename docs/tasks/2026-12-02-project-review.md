@@ -127,3 +127,21 @@
 - 最终 android/、scripts/ 源码快照：`82961e2fc6ea3505bd6f7ee3a612b47ebe0ae554955bead75c34e7178420f20e`；按所有跟踪/未忽略新增源文件的 path + NUL + bytes + NUL 排序计算，清单见 verified-local.json。
 - 发行证据：`~/.local/state/pockethelm/release-0.4.34/`；开发验证日志另在 dsh-review-fixes/。测试包与本次截图缓存已清理；正常数据、配对与权限基线保留；没有创建远程测试会话，没有模型调用或点数消费。
 - 最终复审：R1–R6 关闭，通过，可发布。仅本地提交，不 push、不合并 main。
+
+
+## 收尾补充：R7 暂停队列旧队首的派发接线
+
+- R1–R6 修复版已作为 0.4.34/44 上传并通过公开索引和完整下载校验，源码提交 fdff5132，APK SHA-256 为 `80d221438a8279030f37db0924aba4a866b72e049e41f2a01b549f92b341ffd1`。
+- 收尾进一步复核暂停队列时发现另一处已有问题：DshOutbox.offer 返回旧队首，但 ViewModel.send 仍用新输入的 commandId/text 调 dispatchPrompt。会造成新消息越过旧队首，且回调 ID 与 outbox 在途槽位不匹配，无法正确结算。
+- **R7 已修复，最终版本顺延 0.4.35/45。** 派发严格使用 dispatch.item 的 ID 与文本；新输入留在队列、标为 QUEUED 并清除其草稿。新增 newInputResumesPausedHeadWithItsOwnCommandIdAndText，验证先发旧队首、pending 归属正确、新消息保留，旧队首完成后按 FIFO 自动发送新消息并正确切换 pending。
+- 此边界使用假 RPC 验证，不调用模型。0.4.35 将包含已发布的 R1–R6 修复和 R7；不 push。
+
+
+### R7 最终复验与 0.4.35/45 发行包
+
+- R7 的整组候选包 36/36 通过；再补上“旧队首/自动续发不清除新草稿”的保护后，最终 APK 运行 DshReviewRegressionTest（13 项）、ComposerActionDeviceTest、RemoteSendRealtimeTest，**25/25 通过**，无失败/跳过。各轮重叠，不累加。JVM 148 项仍为 147 通过、1 专用 SSH 夹具跳过。
+- 新输入加入暂停队列时，先派发旧队首，新输入保持 QUEUED；持久 pending 与 outbox 在途 ID 一致，旧队首正常结束后按 FIFO 发出新输入。新草稿即使文本恰好与旧队首相同，也不会被清除。
+- 最终 APK SHA-256：`a5288b6f30c2d136759bdaa84c05d76bad43920ec1376e81a3c2f6ac017f0292`，与 129 安装包一致；签名沿用 54c2508d…，不可调试。
+- 最终源文件快照：`22026d2e35ac7237280cfb5448725911e12cc72c1e6871103a948293ed94ddc1`（android/、scripts/ 全部跟踪及未忽略新增文件，排序 path + NUL + bytes + NUL）。
+- 最终证据：`~/.local/state/pockethelm/release-0.4.35/`；R1–R6 的 Python 9/12/13 项验证及 launcher 部署记录沿用 dsh-review-fixes/。测试包和本次截图缓存已清理，正常 App 数据、配对、权限基线保留。无真实模型回合，无点数消费。
+- 复查结论：R1–R7 已修复，通过，可发布 0.4.35/45；不 push。

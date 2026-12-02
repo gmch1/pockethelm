@@ -262,4 +262,47 @@ class DshReviewRegressionTest {
         }
     }
 
+    @Test fun newInputResumesPausedHeadWithItsOwnCommandIdAndText() = runBlocking {
+        fixture { vm,vault,scope ->
+            val sent=mutableListOf<String>()
+            val first=CompletableDeferred<JSONObject>()
+            val enteringWrite=CompletableDeferred<Unit>();val write=CompletableDeferred<Unit>()
+            val outcome=vm.javaClass.getDeclaredMethod("onTurnOutcome",EngineSessionRef::class.java,String::class.java,DshTurnResult::class.java).apply { isAccessible=true }
+            val rpc=object:RpcEndpoint {
+                override suspend fun call(method:String,params:JSONObject,timeout:Long,onResult:(suspend (JSONObject)->Unit)?,onDispatched:((String)->Unit)?):JSONObject {
+                    check(method=="session/prompt")
+                    sent.add(params.getJSONArray("prompt").getJSONObject(0).string("text"))
+                    if(sent.size==1) { enteringWrite.complete(Unit);write.await() }
+                    onDispatched?.invoke("wire-${sent.size}")
+                    return if(sent.size==1) first.await() else awaitCancellation()
+                }
+                override suspend fun writeNotification(method:String,params:JSONObject)=Unit
+            }
+            field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){ref,id,result -> outcome.invoke(vm,ref,id,result)})
+            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="new input")
+            val box=field(vm,"outbox").get(vm) as DshOutbox
+            box.offer("a",DshQueuedItem("old-turn","old",1))
+            box.offer("a",DshQueuedItem("paused-head","queued first",2))
+            box.settle("a","old-turn",DshTurnResult.Responded("cancelled"),true)
+            val ledger=field(vm,"outgoingLedger").get(vm) as com.gmch.codexremote.application.OutgoingLedger
+            ledger.add(OutgoingKey(profile.identity,"a"),OutgoingMessage("a","paused-head","queued first",OutgoingState.QUEUED))
+            val submitting=vm.send();enteringWrite.await()
+            assertEquals("",vm.state.value.draft) // the new input is safely queued
+            vm.draft("queued first") // a fresh editor draft coincidentally equals the old head
+            write.complete(Unit);submitting.join()
+            assertEquals(listOf("queued first"),sent)
+            assertEquals("paused-head",JSONObject(vault.get(pending("a"))!!).string("commandId"))
+            assertEquals("new input",box.queued("a").single().text)
+            assertEquals(OutgoingState.QUEUED,vm.state.value.outgoing.single { it.text=="new input" }.state)
+            assertEquals(OutgoingState.SENDING,vm.state.value.outgoing.single { it.clientId=="paused-head" }.state)
+            assertEquals("queued first",vm.state.value.draft)
+            val projection=vm.javaClass.getDeclaredMethod("projectionFor",String::class.java).apply{isAccessible=true}.invoke(vm,"a") as AcpProjection
+            projection.apply(obj("sessionUpdate" to "agent_message_chunk","messageId" to "m","content" to obj("type" to "text","text" to "done")))
+            first.complete(obj("stopReason" to "end_turn"))
+            withTimeout(5_000) { while(sent.size<2) delay(10) }
+            assertEquals(listOf("queued first","new input"),sent)
+            assertNotEquals("paused-head",JSONObject(vault.get(pending("a"))!!).string("commandId"))
+        }
+    }
+
 }
