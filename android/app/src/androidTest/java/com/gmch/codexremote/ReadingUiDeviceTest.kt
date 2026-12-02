@@ -76,7 +76,11 @@ class ReadingUiDeviceTest {
             // bubble is the first row, so the first menu button belongs to it.
             click("消息操作")
             click("移除失败记录")
-            await { matching("旧失败文本").isEmpty() }
+            // The popup temporarily owns the accessibility root while dismissing.
+            // Wait for the callback and the remaining chat content, not absence alone.
+            await { outgoing.value == listOf(uncertain) && matching("旧失败文本").isEmpty() &&
+                matching("后续回复").isNotEmpty() && matching("待确认文本").isNotEmpty() &&
+                matching("移除失败记录").isEmpty() }
             assertTrue(matching("后续回复").isNotEmpty())
             assertTrue(matching("待确认文本").isNotEmpty())
             assertTrue(matching("移除失败记录").isEmpty())

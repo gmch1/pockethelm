@@ -165,6 +165,11 @@ class RemoteSendRealtimeTest {
         val first = scriptTurnStart()
         val queued = AtomicReference("")
         val stopped = AtomicReference("")
+        val starts = java.util.concurrent.atomic.AtomicInteger()
+        val queues = java.util.concurrent.atomic.AtomicInteger()
+        val stops = java.util.concurrent.atomic.AtomicInteger()
+        val originalStart = bridge.scripted.getValue("turn/start")
+        bridge.scripted["turn/start"] = { req -> starts.incrementAndGet(); originalStart(req) }
         fun thread() = obj("id" to "s1", "cwd" to "/tmp/remote",
             "status" to obj("type" to if (first.get().isEmpty()) "idle" else "active"))
         bridge.scripted["thread/resume"] = {
@@ -175,6 +180,7 @@ class RemoteSendRealtimeTest {
             obj("data" to JSONArray().put(obj("id" to "t1", "status" to "inProgress")))
         }
         bridge.scripted["thread/queue/add"] = { req ->
+            queues.incrementAndGet()
             val params = req.getJSONObject("params")
             assertEquals("任务Q", params.getJSONArray("input").getJSONObject(0).string("text"))
             queued.set(params.string("clientUserMessageId"))
@@ -187,6 +193,7 @@ class RemoteSendRealtimeTest {
             obj("data" to entries)
         }
         bridge.scripted["turn/interrupt"] = { req ->
+            stops.incrementAndGet()
             stopped.set(req.getJSONObject("params").string("turnId"))
             obj()
         }
@@ -217,6 +224,9 @@ class RemoteSendRealtimeTest {
             composerNode("队列回执") { it.text?.toString() == "已排队" }
             clickComposerAction("停止执行")
             assertTrue(await { stopped.get() == "t1" && !it.busy })
+            assertEquals(1, starts.get())
+            assertEquals(1, queues.get())
+            assertEquals(1, stops.get())
         }
     }
 
@@ -239,10 +249,20 @@ class RemoteSendRealtimeTest {
     }
 
     private suspend fun clickComposerAction(label: String) {
-        val node = composerNode(label) { it.contentDescription?.toString() == label && it.isEnabled }
-        var button = node
-        while (!button.isClickable && button.parent != null) button = button.parent
-        assertTrue("点击 $label", button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        // Recomposition may detach the accessibility node between lookup and action.
+        // Retry only an unaccepted action; never click again after ACTION_CLICK succeeds.
+        val clicked = withTimeoutOrNull(8_000) {
+            while (true) {
+                instrumentation.waitForIdleSync()
+                var button = composerNode(label) { it.contentDescription?.toString() == label && it.isEnabled }
+                while (!button.isClickable && button.parent != null) button = button.parent
+                if (button.refresh() && button.isEnabled && button.isClickable &&
+                    button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return@withTimeoutOrNull true
+                delay(100)
+            }
+            @Suppress("UNREACHABLE_CODE") false
+        }
+        assertTrue("点击 $label", clicked == true)
     }
 
     @Test fun explicitServerRejectionShowsFailedAndKeepsDraft() = runBlocking {

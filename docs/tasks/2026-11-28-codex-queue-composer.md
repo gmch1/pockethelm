@@ -25,3 +25,13 @@
 ## 发布或完成
 
 - 2026-11-28 完成验证及本地提交。未推送、未发布。
+
+
+## 2026-12-02 发行复验（0.4.32/42）
+
+- 用户授权将 ZCode 下线和 Codex 排队修复一起提交、push 当前分支并更新商店；不合并 main。实现提交 e68e3c38、68294d11；发行元数据提交 99db5331。
+- 发行包在 129 覆盖安装后最终复验 **23/23 通过**，无跳过：RemoteSendRealtimeTest、MessageTimeDeviceTest、ImagePickerUiTest、ReadingUiDeviceTest、SessionRecoveryDeviceTest、ListPullRefreshTest。包含 Compose 连续发送入队、独立停止、旧 ZCode 设置回退及 DeepSeek 切换；没有真实模型调用，不使用点数。
+- 初轮 23 项中失败 1 项：删除气泡后的等待只检查旧文本消失，菜单关闭/界面重排尚未完成就断言回复可见。改为同时等待删除回调、保留消息与菜单关闭。第二轮 23 项中失败 1 项：停止控件 ACTION_CLICK 返回 false；测试驱动改为等待主线程空闲并刷新节点，仅对未接受的点击有界重新取控件，同时新增首条发送、入队、停止 RPC 各恰好一次断言。最终同套 23 项全部通过；没有修改产品运行代码或放宽业务断言。
+- 版本 0.4.32 / versionCode 42，不可调试；签名沿用 54c2508d…；APK SHA-256：`94818dc5d343c99028116847c32a1c99882dd00971513f466c3a90773234c584`，已与 129 安装包校验一致。
+- 最终源码快照：`e13e87c7f13e6d4ce12bc24742f63c3ec4685e9bed94d0e8efbdf2aa5640458a`，口径为 android/、scripts/ 跟踪及未忽略新增文件，按 path + NUL + bytes + NUL 排序。文件清单及证据位于 `~/.local/state/pockethelm/release-0.4.32/`，含三轮原始设备日志、build-tests-final.log、verified-local.json、UI 截图归档。
+- 已有 JVM、lint 和 Python 结论沿用；本轮产品运行代码未变，仅发行元数据与上述两处测试等待修订。测试包及本次截图缓存已清理，权限基线与正常 App 数据保留。发行复审通过。
