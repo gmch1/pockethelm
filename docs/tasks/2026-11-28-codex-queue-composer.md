@@ -1,6 +1,6 @@
 # 恢复 Codex 回合运行时的消息排队
 
-状态：已完成
+状态：已发布 0.4.32/42（2026-12-02）
 
 ## 需求与验收
 
@@ -35,3 +35,11 @@
 - 版本 0.4.32 / versionCode 42，不可调试；签名沿用 54c2508d…；APK SHA-256：`94818dc5d343c99028116847c32a1c99882dd00971513f466c3a90773234c584`，已与 129 安装包校验一致。
 - 最终源码快照：`e13e87c7f13e6d4ce12bc24742f63c3ec4685e9bed94d0e8efbdf2aa5640458a`，口径为 android/、scripts/ 跟踪及未忽略新增文件，按 path + NUL + bytes + NUL 排序。文件清单及证据位于 `~/.local/state/pockethelm/release-0.4.32/`，含三轮原始设备日志、build-tests-final.log、verified-local.json、UI 截图归档。
 - 已有 JVM、lint 和 Python 结论沿用；本轮产品运行代码未变，仅发行元数据与上述两处测试等待修订。测试包及本次截图缓存已清理，权限基线与正常 App 数据保留。发行复审通过。
+
+
+## 商店发布记录
+
+- 发布版本 **0.4.32 / versionCode 42**，包含 ZCode 下线与 Codex 排队发送修复。发行提交 99db5331，最终测试与验证记录提交 e7bf8aee。
+- 商店上传 API 返回 published，公开 HTTPS 索引版本、包名及签名校验通过；完整下载 `com.gmch.codexremote_42.apk` 与本地实测 APK、129 安装包 SHA-256 一致：`94818dc5d343c99028116847c32a1c99882dd00971513f466c3a90773234c584`。
+- 证据位于 `~/.local/state/pockethelm/release-0.4.32/`：build.log、build-tests-final.log、device-verified.txt、verified-local.json、source-commit.json、upload.json、index-v1.jar、download.apk、store-verified.json；前两轮失败日志保留，不计作通过。
+- 用户授权推送 chore/remove-zcode-engine，包含其已有依赖提交；不推送其他分支，不合并 main。
