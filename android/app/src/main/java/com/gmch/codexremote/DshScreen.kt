@@ -55,7 +55,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
             WorkspaceError(state.error, vm::dismissError) { title, text -> detail = title to text }
             pages.SaveableStateProvider("chat:${state.selected!!.id}") {
                 Column(Modifier.fillMaxSize()) {
-                    ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission != null),
+                    ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission?.sessionId == state.selected?.id),
                         if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
                     if (state.historyHint)
                         Text("该引擎不回放历史：仅显示本次连接后的新活动。点击关闭", fontSize = 11.sp,
@@ -63,8 +63,8 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                                 .padding(horizontal = 16.dp)
                                 .clickable { vm.dismissHistoryHint() })
                     val openPermission = state.permission?.takeIf { it.sessionId == state.selected?.id }
-                    if (openPermission != null) InteractionBanner("权限请求", 1) { permissionSheet = true }
-                    else if (state.permission != null) Text("另一会话有待应答的权限请求，打开该会话处理。", fontSize = 11.sp,
+                    if (openPermission != null) InteractionBanner("权限请求", state.permissions.count { it.sessionId == state.selected?.id }) { permissionSheet = true }
+                    else if (state.permission != null) Text("其他会话有 ${state.permissions.size} 条待应答的权限请求，打开对应会话处理。", fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                     if (state.outgoing.any { it.state == OutgoingState.UNCERTAIN }) Surface(color = MaterialTheme.colorScheme.errorContainer) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -82,7 +82,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         removeQueued = vm::removeQueued, promoteQueued = vm::promoteQueued,
                         dismissFailed = vm::dismissFailed, acknowledge = vm::acknowledgeUncertain)
                     ChatComposer(state.draft, vm::draft, state.sending,
-                        state.connected && !state.busy && !state.sending && state.draft.isNotBlank(),
+                        state.connected && !state.busy && !state.sending && state.draft.isNotBlank() && state.outgoing.none { it.state == OutgoingState.UNCERTAIN },
                         vm::send,
                         inFlight = state.promptInFlight,
                         stop = if (state.connected && !state.busy && state.promptInFlight) ({ vm.stop() }) else null,
@@ -122,7 +122,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
         }, confirmButton = { TextButton({ vm.create(path); newSession = false }, enabled = path.trim().startsWith('/')) { Text("创建") } },
             dismissButton = { TextButton({ newSession = false }) { Text("取消") } })
     }
-    if (permissionSheet && state.permission?.sessionId == state.selected?.id) {
+    if (permissionSheet && state.permission != null && state.permission?.sessionId == state.selected?.id) {
         val permission = state.permission!!
         ModalBottomSheet(onDismissRequest = { permissionSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -134,7 +134,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                     // R16: only the two once-only options are answerable; anything else the
                     // engine may add later stays visible but read-only.
                     if (option.optionId in setOf("allow-once", "reject-once")) {
-                        TextButton({ vm.answerPermission(option.optionId); permissionSheet = false }, enabled = state.connected && !state.busy) {
+                        TextButton({ vm.answerPermission(option.optionId, permission); permissionSheet = false }, enabled = state.connected && !state.busy) {
                             Text(dshPermissionLabel(option),
                                 color = if (option.optionId == "reject-once") MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.primary)
@@ -144,7 +144,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                TextButton({ vm.dismissPermission(); permissionSheet = false }, enabled = state.connected && !state.busy) {
+                TextButton({ vm.dismissPermission(permission); permissionSheet = false }, enabled = state.connected && !state.busy) {
                     Text("取消本次请求（不视为拒绝）", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

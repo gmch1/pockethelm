@@ -21,6 +21,46 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('export PATH=/usr/bin:$PATH', body)
         self.assertIn('exec /usr/bin/dsh --profile acp', body)
 
+    def test_launcher_exports_selected_home_even_with_wrong_inherited_value(self):
+        import os
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / 'fake dsh'
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$DSH_HOME"\n')
+            binary.chmod(0o700)
+            for home in [root / 'custom data', Path.home() / '.dsh']:
+                script = root / 'entry'
+                script.write_text(launcher_script(binary, home))
+                script.chmod(0o700)
+                result = subprocess.check_output([str(script)], env={**os.environ, 'DSH_HOME': '/wrong'}, text=True)
+                self.assertEqual(result.strip(), str(home))
+
+
+    def test_install_and_launcher_use_the_same_custom_profile(self):
+        from unittest.mock import patch
+        from install import install
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / 'home'
+            home.mkdir()
+            custom = root / 'custom data'
+            (custom / 'profiles/acp').mkdir(parents=True)
+            binary = root / 'dsh'
+            binary.write_text('#!/bin/sh\nprintf "%s\\n" "$DSH_HOME"\n')
+            binary.chmod(0o700)
+            launcher = home / '.local/share/pockethelm/dsh/acp-entry'
+            config = {'dsh': {'binary': str(binary), 'provider': 'deepseek-official',
+                'model': 'test-model', 'dshHome': str(custom)},
+                'engineEndpoints': {DSH_ROUTE: [str(launcher)]},
+                'codexBinary': '/bin/true', 'proxyPath': str(root / 'dispatcher')}
+            with patch('install.Path.home', return_value=home):
+                install(config)
+            self.assertIn('model: test-model', (custom / 'profiles/acp/cordis.patch.yml').read_text())
+            result = subprocess.check_output([str(launcher)], env={**os.environ, 'DSH_HOME': '/wrong'}, text=True)
+            self.assertEqual(result.strip(), str(custom))
+
+
 
 class ProfilePatchTests(unittest.TestCase):
     def test_official_provider_has_no_llm_entry(self):

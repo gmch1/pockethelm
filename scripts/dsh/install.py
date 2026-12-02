@@ -33,11 +33,13 @@ LAUNCHER_RELATIVE = '.local/share/pockethelm/dsh/acp-entry'
 TEMPLATE_PATCH_BODY = '[]'  # what dsh writes into a fresh profile's user layer
 
 
-def launcher_script(dsh_binary):
+def launcher_script(dsh_binary, dsh_home=None):
     """Fixed-argv launcher body; dsh's node dir must lead PATH for its shebang."""
     dsh_dir = shlex.quote(str(Path(dsh_binary).parent))
+    home = shlex.quote(str(dsh_home if dsh_home is not None else Path.home() / ".dsh"))
     return ('#!/bin/bash\nset -euo pipefail\n'
             f'export PATH={dsh_dir}:$PATH\n'
+            f'export DSH_HOME={home}\n'
             f'exec {shlex.quote(str(dsh_binary))} --profile acp\n')
 
 
@@ -118,14 +120,14 @@ def install(config, force=False):
     if not isinstance(page_size, int) or page_size < 1:
         raise ValueError('dsh.sessionListPageSize must be a positive integer')
 
-    dsh_home = Path(dsh_config.get('dshHome', Path.home() / '.dsh'))
+    dsh_home = Path(dsh_config.get('dshHome', Path.home() / '.dsh')).expanduser().resolve()
     launcher = Path.home() / LAUNCHER_RELATIVE
     validate_endpoints(config, launcher)
 
     created = ensure_profile(binary, dsh_home)
     write_patch(dsh_home / 'profiles/acp/cordis.patch.yml',
         profile_patch(provider, model, page_size), force=force)
-    atomic(launcher, launcher_script(binary), 0o700)
+    atomic(launcher, launcher_script(binary, dsh_home), 0o700)
 
     install_dispatcher(config)
     print(f'dsh endpoint deployed: route {DSH_ROUTE} -> {launcher}')
