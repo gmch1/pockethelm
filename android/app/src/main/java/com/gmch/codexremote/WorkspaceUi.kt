@@ -455,8 +455,8 @@ private fun composerSettingsSummary(settings: List<ComposerSetting>) =
 private val ComposerInk = Color(0xff141414)
 
 /**
- * Chat composer with independent send and stop controls so a running turn can receive
- * follow-up messages. An optional chip opens the model and effort settings.
+ * One context action: stop an active turn with an empty composer; send a follow-up
+ * when text or attachments exist. Sending keeps its progress indicator until settled.
  */
 @Composable
 internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
@@ -503,21 +503,23 @@ internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Bool
                     maxLines = if (compact) 2 else 5,
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-                if (inFlight && stop != null) {
-                    Surface(onClick = stop, shape = CircleShape, color = ComposerInk,
+                val showStop = inFlight && draft.isBlank() && attachments.isEmpty() && !attachmentsBusy && !sending
+                if (showStop) {
+                    Surface(onClick = { stop?.invoke() }, enabled = stop != null, shape = CircleShape,
+                        color = if (stop != null) ComposerInk else ComposerInk.copy(alpha = 0.35f),
                         modifier = Modifier.size(40.dp).semantics { contentDescription = "停止执行" }) {
                         Box(contentAlignment = Alignment.Center) {
                             Box(Modifier.size(13.dp).background(Color.White, RoundedCornerShape(3.dp)))
                         }
                     }
-                    Spacer(Modifier.width(4.dp))
-                }
-                Surface(onClick = send, enabled = canSend, shape = CircleShape,
-                    color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
-                    modifier = Modifier.size(40.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                        else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
+                } else {
+                    Surface(onClick = send, enabled = canSend, shape = CircleShape,
+                        color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
+                        modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
+                        }
                     }
                 }
             }

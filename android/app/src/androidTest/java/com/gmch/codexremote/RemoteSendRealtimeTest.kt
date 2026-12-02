@@ -202,12 +202,14 @@ class RemoteSendRealtimeTest {
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
             clickComposerAction("发送消息")
             assertTrue(await { !it.busy && it.selected?.activeTurnId == "t1" && it.draft.isEmpty() })
+            assertComposerAction("停止执行", "发送消息")
             val firstClientId = first.get()
             val editor = composerNode("消息输入框") { it.isEditable }
             assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "任务Q")
             }))
             assertTrue(await { it.draft == "任务Q" })
+            assertComposerAction("发送消息", "停止执行")
             clickComposerAction("发送消息")
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
 
@@ -222,11 +224,28 @@ class RemoteSendRealtimeTest {
             assertEquals(1, rows.count { it.queued != null })
             assertEquals(1, rows.count { it.item?.clientId == firstClientId })
             composerNode("队列回执") { it.text?.toString() == "已排队" }
+            assertComposerAction("停止执行", "发送消息")
             clickComposerAction("停止执行")
             assertTrue(await { stopped.get() == "t1" && !it.busy })
             assertEquals(1, starts.get())
             assertEquals(1, queues.get())
             assertEquals(1, stops.get())
+        }
+    }
+
+    private suspend fun assertComposerAction(shown: String, hidden: String) {
+        withTimeout(8_000) {
+            while (true) {
+                val labels = mutableListOf<String>()
+                fun walk(node: AccessibilityNodeInfo?) {
+                    if (node == null) return
+                    if (node.isVisibleToUser) node.contentDescription?.toString()?.let(labels::add)
+                    for (i in 0 until node.childCount) walk(node.getChild(i))
+                }
+                walk(instrumentation.uiAutomation.rootInActiveWindow)
+                if (labels.count { it == shown } == 1 && hidden !in labels) break
+                delay(100)
+            }
         }
     }
 
