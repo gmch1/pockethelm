@@ -129,4 +129,26 @@ class EngineClientContractTest {
         assertThrows(IllegalStateException::class.java) { EngineRegistry(listOf(host)).sessionClient("third") }
     }
 
+    @Test fun receiptLookupFindsOnlyExactUserIdsBeyondTheVisibleWindow() = runBlocking {
+        val wire = Wire { _, params ->
+            val page = params.string("cursor").ifEmpty { "0" }.toInt()
+            obj("data" to JSONArray().put(obj("item" to if (page == 2)
+                obj("id" to "formal", "type" to "userMessage", "clientId" to "wanted", "content" to JSONArray())
+                else obj("id" to "tool$page", "type" to "commandExecution", "clientId" to "wanted"))),
+                "nextCursor" to (page + 1).toString())
+        }
+        val client = CodexEngineClient(origin("codex"), wire, "/work")
+        assertEquals(listOf("formal"), client.findUserMessages(client.session("s"), setOf("wanted")).map { it.item.id })
+        assertEquals(3, wire.requests.size)
+        assertTrue(wire.requests.all { it.method == "thread/items/list" })
+    }
+    @Test fun receiptLookupIsBoundedAndDoesNotMatchText() = runBlocking {
+        val wire = Wire { _, params -> obj("data" to JSONArray().put(obj("item" to obj("id" to "other", "type" to "userMessage",
+            "clientId" to "other-command", "content" to JSONArray().put(obj("type" to "text", "text" to "same text"))))),
+            "nextCursor" to (params.string("cursor").ifEmpty { "0" }.toInt()+1).toString()) }
+        val client = CodexEngineClient(origin("codex"), wire, "/work")
+        assertTrue(client.findUserMessages(client.session("s"), setOf("wanted")).isEmpty())
+        assertEquals(4, wire.requests.size)
+    }
+
 }

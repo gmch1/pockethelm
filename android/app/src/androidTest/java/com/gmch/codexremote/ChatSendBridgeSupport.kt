@@ -36,6 +36,9 @@ class TestPrefsApp(val namespace: String) : Application() {
                         val editor = prefs.edit()
                         return object : android.content.SharedPreferences.Editor by editor {
                             override fun commit() = if (failCommits) false else editor.commit()
+                            override fun remove(key: String?): android.content.SharedPreferences.Editor {
+                                editor.remove(key); return this
+                            }
                             override fun putString(key: String?, value: String?): android.content.SharedPreferences.Editor {
                                 editor.putString(key, value); return this
                             }

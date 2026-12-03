@@ -2,7 +2,7 @@ package com.gmch.codexremote.application
 
 import com.gmch.codexremote.*
 
-/** Shared in-memory projection of durable receipts. Only settled failures may be
+/** Shared in-memory projection of durable receipts. Only settled failures or verified history overlays may be
  * trimmed; transport loss never turns an uncertain/accepted submission into failure. */
 internal class OutgoingLedger(private val changed: (OutgoingKey) -> Unit) {
     val records = LinkedHashMap<OutgoingKey, MutableList<OutgoingMessage>>()
@@ -10,7 +10,7 @@ internal class OutgoingLedger(private val changed: (OutgoingKey) -> Unit) {
         val list = records.getOrPut(key) { mutableListOf() }
         list.removeAll { it.clientId == message.clientId }; list.add(message)
         while (list.size > 20) {
-            val index = list.indexOfFirst { it.state == OutgoingState.FAILED }
+            val index = list.indexOfFirst { it.state == OutgoingState.FAILED || it.confirmedItem != null }
             if (index < 0) break
             list.removeAt(index)
         }

@@ -175,7 +175,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // The age shortcut is valid only after a completed read. A canceled first
         // read/refresh must restart even when the background visit lasted one frame.
         if (mutable.value.recoveryPhase == RecoveryPhase.Ready &&
-            System.currentTimeMillis() - backgroundAt < 5_000) return
+            System.currentTimeMillis() - backgroundAt < 5_000) {
+            mutable.value.selected?.id?.let(::recoverReceipts)
+            return
+        }
         recoverCurrent()
     }
 
@@ -204,6 +207,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun pauseRecovery(all: Boolean = false) {
+        recovery.cancel("receipt")
         if (all) {
             pausedAux += recovery.activeLanes().filter { it == "aux:refreshModels" || it == "aux:refreshQuota" || it == "aux:session-status" }
             recovery.cancelAll()
@@ -663,6 +667,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         if (session.runtime != "notLoaded") loadQueue(id)
         reconcilePending(id)
         reconcileOutgoing(id)
+        recoverReceiptsForTurn(id, latest?.id.orEmpty())
     }
 
     fun moreHistory() = action {
@@ -959,17 +964,66 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val itemIds = timeline.values.filter { it.kind == "userMessage" }
             .map { it.clientId }.filter { it.isNotBlank() }.toSet()
         val queueIds = mutable.value.queue.map { it.clientId }.filter { it.isNotBlank() }.toSet()
+        val formalIds = timeline.values.filter { it.kind == "userMessage" }.map { it.id }.toSet()
+        list.filter { it.confirmedItem?.id in formalIds }.map { it.clientId }.forEach { removeOutgoing(key, it) }
         outgoingLedger.reconcile(key, itemIds, queueIds)
     }
 
-    private fun reconcilePending(id: String) {
+    private fun recoverReceipts(id: String) = recoverReceiptsForTurn(id, mutable.value.selected?.activeTurnId.orEmpty())
+
+    private fun recoverReceiptsForTurn(id: String, turnId: String) {
+        if (!mutable.value.connected || !mutable.value.foreground || mutable.value.selected?.id != id) return
+        val key = OutgoingKey(mutable.value.profile.identity, id)
+        val ids = outgoingBySession[key].orEmpty().filter {
+            it.confirmedItem == null && it.state in setOf(OutgoingState.ACCEPTED, OutgoingState.UNCERTAIN, OutgoingState.QUEUED)
+        }.map { it.clientId }.filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty()) return
+        val connection = client()
+        val scope = RequestScope(epoch, selectionVersion, id)
+        val target = RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
+            "receipt:$id:$turnId:${ids.sorted().joinToString()}", selectionVersion)
+        recovery.launch("receipt", target,
+            { scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) && rpc === connection },
+            failed = { /* Keep the honest receipt on read failure; no send/retry side effect. */ }) {
+            val reader = sessionClient(connection)
+            val found = withTimeoutOrNull(20_000) {
+                withContext(RecoveryDeadline(System.nanoTime() + 20_000_000_000L)) {
+                    reader.findUserMessages(reader.session(id), ids, turnId)
+                }
+            } ?: return@launch
+            if (!scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) || rpc !== connection) return@launch
+            // Persist reconciliation before marking the in-memory overlay confirmed;
+            // a storage failure must remain eligible for a later retry.
+            reconcilePending(id, found.map { it.item.clientId }.toSet())
+            found.forEach { evidence ->
+                val item = evidence.item
+                timeline[item.id]?.takeIf { it.kind == "userMessage" }?.let { current ->
+                    timeline[item.id] = current.copy(clientId = item.clientId,
+                        timestampMs = current.timestampMs.takeIf { it > 0 } ?: item.timestampMs)
+                }
+                val keys = timeline.keys.toList()
+                val newer = evidence.followingIds.toSet()
+                val next = keys.indexOfFirst { it in newer }
+                val before = evidence.precedingIds.filter { it in timeline }
+                updateOutgoing(key, item.clientId) { record -> record.copy(state = OutgoingState.ACCEPTED, confirmedItem = item,
+                    precedingItemIds = when { next >= 0 -> keys.take(next).takeLast(32)
+                        before.isNotEmpty() -> before.takeLast(32)
+                        keys.isEmpty() -> emptyList()
+                        else -> record.precedingItemIds }) }
+            }
+            if (found.isNotEmpty()) mutable.update { it.copy(items = timeline.values.toList()) }
+            reconcileOutgoing(id)
+        }
+    }
+
+    private fun reconcilePending(id: String, confirmedIds: Set<String> = emptySet()) {
         if (mutable.value.selected?.id != id) return
         val pending = mutable.value.uncertain ?: return
         val clientId = pending.string("clientId")
         // Only a real userMessage (or the matching queue entry) proves the sent message
         // landed; a tool/assistant row sharing the id must never lift the protection,
         // and equal text alone never counts.
-        if (timeline.values.any { it.kind == "userMessage" && it.clientId == clientId } ||
+        if (clientId in confirmedIds || timeline.values.any { it.kind == "userMessage" && it.clientId == clientId } ||
             mutable.value.queue.any { it.clientId == clientId }) {
             vault.put(localKey("pending", id), null)
             if (mutable.value.draft.trim() == pending.string("text")) { vault.put(localKey("draft", id), ""); mutable.update { it.copy(draft = "") } }
@@ -1077,8 +1131,25 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (threadId != mutable.value.selected?.id) return
+        if (method == "turn/completed") recoverReceiptsForTurn(threadId, p.optJSONObject("turn")?.string("id").orEmpty())
         when (method) {
-            "item/started", "item/completed" -> p.optJSONObject("item")?.let { val item = TimelineItem.parse(it); timeline[item.id] = item.copy(timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { time -> time > 0 } ?: item.timestampMs.takeIf { time -> time > 0 } ?: timeline[item.id]?.timestampMs ?: 0); paint() }
+            "item/started", "item/completed" -> p.optJSONObject("item")?.let {
+                val parsed = TimelineItem.parse(it)
+                val item = parsed.copy(clientId = parsed.clientId.ifBlank { timeline[parsed.id]?.takeIf { old -> old.kind == "userMessage" && parsed.kind == "userMessage" }?.clientId.orEmpty() },
+                    timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { time -> time > 0 } ?: parsed.timestampMs.takeIf { time -> time > 0 } ?: timeline[parsed.id]?.timestampMs ?: 0)
+                val receipt = outgoingBySession[OutgoingKey(mutable.value.profile.identity, threadId)]?.find {
+                    it.clientId == item.clientId && it.state != OutgoingState.QUEUED }
+                if (item.kind == "userMessage" && item.id !in timeline && receipt?.precedingItemIds != null) {
+                    val old = timeline.values.toList()
+                    val anchors = receipt.precedingItemIds.toSet()
+                    val position = old.indexOfLast { it.id in anchors }
+                    timeline.clear()
+                    old.take(position + 1).forEach { timeline[it.id] = it }
+                    timeline[item.id] = item
+                    old.drop(position + 1).forEach { timeline[it.id] = it }
+                } else timeline[item.id] = item
+                paint()
+            }
             "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/plan/delta" -> {
                 val id = p.string("itemId")
                 val kind = if (method.contains("commandExecution")) "commandExecution" else if (method.contains("plan")) "plan" else "agentMessage"

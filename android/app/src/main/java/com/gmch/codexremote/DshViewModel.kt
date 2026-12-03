@@ -422,7 +422,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val commandId = UUID.randomUUID().toString()
         val createdAt = System.currentTimeMillis()
         val ledgerKey = outgoingKey(open.id)
-        outgoingLedger.add(ledgerKey, OutgoingMessage(open.id, commandId, text, OutgoingState.SENDING, createdAt = createdAt))
+        outgoingLedger.add(ledgerKey, OutgoingMessage(open.id, commandId, text, OutgoingState.SENDING, createdAt = createdAt, precedingItemIds = mutable.value.items.takeLast(32).map { it.id }))
         val dispatch = outbox.offer(open.id, DshQueuedItem(commandId, text, createdAt))
         if (dispatch == null) {
             outgoingLedger.update(ledgerKey, commandId) {

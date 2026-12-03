@@ -21,7 +21,9 @@ data class OutgoingMessage(
     val receipt: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     /** Server rows visible at submission; null denotes a restored record without an anchor. */
-    val precedingItemIds: List<String>? = null
+    val precedingItemIds: List<String>? = null,
+    /** Exact server userMessage found outside the loaded history window; presentation only. */
+    val confirmedItem: TimelineItem? = null
 )
 
 /**
@@ -50,7 +52,8 @@ fun reconcileOutgoingList(
 /** One renderable row of the chat timeline: server item, local outgoing bubble, or queue entry. */
 data class ChatRow(
     val key: String, val item: TimelineItem? = null,
-    val outgoing: OutgoingMessage? = null, val queued: QueuedMessage? = null
+    val outgoing: OutgoingMessage? = null, val queued: QueuedMessage? = null,
+    val anchorIds: List<String>? = null
 ) {
     val id: String get() = item?.id ?: outgoing?.clientId ?: queued?.id.orEmpty()
     val text: String get() = outgoing?.text ?: queued?.text ?: item?.text.orEmpty()
@@ -84,10 +87,10 @@ internal fun chatRowRenderKind(row: ChatRow): String = when {
 
 /**
  * Merge server items with not-yet-reconciled local outgoing records and queue entries.
- * Server items come first and keep their order; local bubbles follow so a just-sent
- * message is visible immediately without mutating server history. Queue rows are also
- * deduped against history: when the real userMessage has arrived but the queue snapshot
- * is stale, the message must not show up twice.
+ * Loaded server items keep their order. Anchored local submissions keep their original
+ * position; verified off-window items use the server identity without receipt styling.
+ * Queue rows are deduped against history: when a real userMessage has arrived but the
+ * queue snapshot is stale, the message must not show up twice.
  */
 fun buildChatRows(
     items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage> = emptyList()
@@ -95,21 +98,27 @@ fun buildChatRows(
     val itemClientIds = items.filter { it.kind == "userMessage" }.map { it.clientId }.filter { it.isNotBlank() }.toSet()
     val queueClientIds = queue.map { it.clientId }.filter { it.isNotBlank() }.toSet()
     val rows = items.map { ChatRow(key = it.id, item = it) }
-    val pending = outgoing.filter { it.clientId !in itemClientIds && it.clientId !in queueClientIds }
-        .map { ChatRow(key = "outgoing-${it.clientId}", outgoing = it) }
+    val serverIds = items.filter { it.kind == "userMessage" }.map { it.id }.toSet()
+    val pending = outgoing.filter { it.clientId !in itemClientIds && it.clientId !in queueClientIds && it.confirmedItem?.id !in serverIds }
+        .map { message ->
+            val confirmed = message.confirmedItem
+            if (confirmed != null) ChatRow(key = confirmed.id, item = confirmed,
+                anchorIds = message.precedingItemIds)
+            else ChatRow(key = "outgoing-${message.clientId}", outgoing = message, anchorIds = message.precedingItemIds)
+        }
     val queueRows = queue.filter { it.clientId !in itemClientIds }
         .map { ChatRow(key = "queue-${it.id.ifBlank { it.clientId }}", queued = it) }
-    val anchoredFailures = pending.filter { it.outgoing?.state == OutgoingState.FAILED && it.outgoing.precedingItemIds != null }
+    val anchored = pending.filter { it.anchorIds != null && it.outgoing?.state != OutgoingState.QUEUED }
     val positions = items.mapIndexed { index, item -> item.id to index }.toMap()
-    val groups = anchoredFailures.groupBy { row ->
-        row.outgoing!!.precedingItemIds!!.asReversed().firstNotNullOfOrNull { positions[it] } ?: -1
+    val groups = anchored.groupBy { row ->
+        row.anchorIds!!.asReversed().firstNotNullOfOrNull { positions[it] } ?: -1
     }
-    // Insert failures at their submission boundary, never behind future replies. If
+    // Keep submissions at their original boundary, never behind future replies. If
     // the anchor left the loaded window, show before that window rather than at its tail.
     return buildList {
         addAll(groups[-1].orEmpty())
         rows.forEachIndexed { index, row -> add(row); addAll(groups[index].orEmpty()) }
-        addAll(pending.filterNot { it in anchoredFailures })
+        addAll(pending.filterNot { it in anchored })
         addAll(queueRows)
     }
 }

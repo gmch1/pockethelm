@@ -3,6 +3,7 @@ package com.gmch.codexremote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Pure reconciliation/display rules for locally-sent messages, shared by both engines. */
@@ -95,7 +96,26 @@ class PendingMessageTest {
         val b = a.copy(clientId = "b")
         val uncertain = a.copy(clientId = "unknown", state = OutgoingState.UNCERTAIN)
         val items = listOf(userItem("success", "accepted", "same"))
-        assertEquals(listOf("outgoing-a", "outgoing-b", "success", "outgoing-unknown"),
+        assertEquals(listOf("outgoing-a", "outgoing-b", "outgoing-unknown", "success"),
             buildChatRows(items, listOf(a,b,uncertain)).map { it.key })
     }
+    @Test fun acceptedReceiptKeepsItsSubmissionPositionBeforeTheAnswer() {
+        val previous = userItem("prior", "prior-client", "earlier")
+        val accepted = outgoing("c1", "question", OutgoingState.ACCEPTED).copy(precedingItemIds = listOf("prior"))
+        val answer = TimelineItem("answer", "agentMessage", "done")
+        assertEquals(listOf("prior", "outgoing-c1", "answer"), buildChatRows(listOf(previous, answer), listOf(accepted)).map { it.key })
+        assertEquals(listOf("outgoing-c1", "answer"), buildChatRows(listOf(answer), listOf(accepted)).map { it.key })
+    }
+    @Test fun verifiedOffWindowMessageUsesFormalBubbleAndDeduplicatesWhenPageArrives() {
+        val formal = userItem("server-user", "c1", "question")
+        val accepted = outgoing("c1", "question", OutgoingState.ACCEPTED).copy(precedingItemIds = emptyList(), confirmedItem = formal)
+        val answer = TimelineItem("answer", "agentMessage", "done")
+        val rows = buildChatRows(listOf(answer), listOf(accepted))
+        assertEquals(listOf("server-user", "answer"), rows.map { it.key })
+        assertNull(rows.first().outgoing)
+        assertEquals(formal, rows.first().item)
+        assertEquals(2, buildChatRows(listOf(formal, answer), listOf(accepted)).size)
+        assertEquals(2, buildChatRows(listOf(formal.copy(clientId = ""), answer), listOf(accepted)).size)
+    }
+
 }

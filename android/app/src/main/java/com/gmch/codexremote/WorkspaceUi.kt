@@ -767,8 +767,7 @@ internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Uni
 internal fun AgentParagraph(item: TimelineItem, agent: String, detail: (String, String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         SelectionContainer {
-            Text(item.text.ifBlank { "执行中…" }.take(24_000), fontSize = 14.sp, lineHeight = 23.sp,
-                color = MaterialTheme.colorScheme.onSurface)
+            MarkdownText(item.text.ifBlank { "执行中…" }.take(24_000))
         }
         if (item.text.length > 24_000) TextButton({ detail(agent, item.text) },
             contentPadding = PaddingValues(top = 4.dp, start = 0.dp)) {

@@ -163,8 +163,10 @@ internal fun applyHistorySnapshot(
     val snapshotIds = snapshot.mapTo(HashSet()) { it.id }
     val unlisted = timeline.filter { (id, item) -> id !in snapshotIds && baseline[id] != item }
     val knownTimes = timeline.mapValues { it.value.timestampMs }
+    val knownClients = timeline.filterValues { it.kind == "userMessage" }.mapValues { it.value.clientId }
     timeline.clear()
-    snapshot.forEach { item -> timeline[item.id] = item.copy(timestampMs = item.timestampMs.takeIf { it > 0 } ?: knownTimes[item.id] ?: 0) }
+    snapshot.forEach { item -> timeline[item.id] = item.copy(timestampMs = item.timestampMs.takeIf { it > 0 } ?: knownTimes[item.id] ?: 0,
+        clientId = item.clientId.ifBlank { if (item.kind == "userMessage") knownClients[item.id].orEmpty() else "" }) }
     // Keep new live items that were not included in this history page.
     timeline.putAll(unlisted)
 }

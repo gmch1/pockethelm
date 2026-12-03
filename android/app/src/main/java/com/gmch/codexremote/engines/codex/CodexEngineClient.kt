@@ -18,6 +18,7 @@ internal data class CodexProject(override val origin: EngineOrigin, val path: St
     override val title get() = path.substringAfterLast('/')
     override val roots get() = listOf(path)
 }
+internal data class CodexUserMessageEvidence(val item: TimelineItem, val precedingIds: List<String>, val followingIds: List<String>)
 internal data class CodexTurnHead(val id: String, val status: String)
 internal data class CodexAttachment(val response: JSONObject, val unmaterialized: Boolean, val session: EngineSessionRef, internal val owner: RpcEndpoint)
 internal data class CodexCreated(override val session: CodexSession, val settings: ModelSettings) : EngineCreatedSession
@@ -70,6 +71,54 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             })
         return decoded ?: page(session, result)
     }
+    /** Read-only bounded recovery of exact client IDs outside the visible 80-item window. */
+    suspend fun findUserMessages(ref: EngineSessionRef, clientIds: Set<String>, turnId: String = ""): List<CodexUserMessageEvidence> {
+        validateTarget(ref, null)
+        if (clientIds.isEmpty()) return emptyList()
+        val found = linkedMapOf<String, CodexUserMessageEvidence>()
+        val newerIds = mutableListOf<String>()
+        // The original user message is at the start of its turn, even after thousands
+        // of tool rows. A turn hint is never identity evidence: clientId must still match.
+        if (turnId.isNotBlank()) {
+            val result = rpc.call("thread/items/list", obj("threadId" to ref.nativeId, "turnId" to turnId,
+                "limit" to 100, "sortDirection" to "asc"))
+            val entries = result.optJSONArray("data").objects()
+            val ids = entries.map { it.optJSONObject("item")?.string("id").orEmpty() }
+            entries.forEachIndexed { index, entry ->
+                val raw = entry.optJSONObject("item") ?: return@forEachIndexed
+                if (raw.string("type") == "userMessage" && raw.string("clientId") in clientIds) {
+                    val item = TimelineItem.parse(raw)
+                    if (item.id.isNotBlank()) found[item.clientId] = CodexUserMessageEvidence(
+                        item.copy(timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
+                        ids.take(index), ids.drop(index + 1))
+                }
+            }
+            if (found.keys.containsAll(clientIds)) return found.values.toList()
+        }
+        val cursors = mutableSetOf<String>()
+        var cursor: String? = null
+        repeat(4) {
+            val result = rpc.call("thread/items/list", obj("threadId" to ref.nativeId, "limit" to 100,
+                "sortDirection" to "desc", "cursor" to cursor))
+            val entries = result.optJSONArray("data").objects()
+            val pageIds = entries.map { it.optJSONObject("item")?.string("id").orEmpty() }
+            entries.forEachIndexed { index, entry ->
+                val raw = entry.optJSONObject("item") ?: return@forEachIndexed
+                if (raw.string("type") == "userMessage" && raw.string("clientId") in clientIds) {
+                    val item = TimelineItem.parse(raw)
+                    if (item.id.isNotBlank()) found[item.clientId] = CodexUserMessageEvidence(
+                        item.copy(timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
+                        pageIds.drop(index + 1).reversed(), pageIds.take(index) + newerIds)
+                }
+            }
+            newerIds += pageIds
+            if (found.keys.containsAll(clientIds)) return found.values.toList()
+            cursor = result.string("nextCursor").takeIf { it.isNotBlank() }
+            if (cursor == null || !cursors.add(cursor!!)) return found.values.toList()
+        }
+        return found.values.toList()
+    }
+
     override val operations = setOf(EngineOperation.Create, EngineOperation.Send, EngineOperation.Interrupt, EngineOperation.Rename)
     override suspend fun choices(): List<EngineChoice> {
         val result = mutableListOf<EngineChoice>(); val seen = mutableSetOf<String>()

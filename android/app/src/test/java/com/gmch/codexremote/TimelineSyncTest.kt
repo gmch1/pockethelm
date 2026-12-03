@@ -97,4 +97,18 @@ class TimelineSyncTest {
             assertTrue(withTimeout(3000) { request.await() }.isFailure)
         } finally { client.close(); server.close(); input.close() }
     }
+    @Test fun missingHistoryClientIdKeepsKnownUserMessageIdentity() {
+        val original = TimelineItem("user", "userMessage", "text", clientId = "command")
+        val timeline = linkedMapOf("user" to original)
+        applyHistorySnapshot(timeline, listOf(original.copy(clientId = "")), timeline.toMap())
+        org.junit.Assert.assertEquals("command", timeline.getValue("user").clientId)
+    }
+
+    @Test fun missingUserClientIdNeverInheritsToolIdentity() {
+        val tool = TimelineItem("same", "commandExecution", "tool", clientId = "command")
+        val timeline = linkedMapOf("same" to tool)
+        applyHistorySnapshot(timeline, listOf(TimelineItem("same", "userMessage", "text")), timeline.toMap())
+        org.junit.Assert.assertEquals("", timeline.getValue("same").clientId)
+    }
+
 }
