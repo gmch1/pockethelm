@@ -1,6 +1,6 @@
 # 长会话回执残留与 Markdown 回复展示
 
-状态：实现、自查及 129 真机验证通过；未提交、未发布。
+状态：已提交并发布 0.4.36/46；代码提交 4b51134c，分支 fix/receipt-and-markdown，未 push。
 
 ## 需求与验收
 
@@ -40,7 +40,7 @@
 
 ## 发布或完成
 
-未提交、未 push、未发布。模型调用为 0；原生诊断只读。
+实现阶段未提交和发布，最终发行情况见下文。模型调用为 0；原生诊断只读。
 
 
 ## 0.4.36/46 发行复验
@@ -50,3 +50,12 @@
 - 版本 0.4.36 / versionCode 46，包名 com.gmch.codexremote，不可调试，签名沿用 54c2508d…；APK SHA-256：`3e10790fa20b919081cfda9757358c1c84fb3d0eaecc604c90c6a6eed7f51507`，与 129 安装包一致。
 - 完整 android/、scripts/ 源文件快照：`85b189538dbb8f05d762aeef415af541d8a8c898e01e7f390087c84cd92a1129`，按跟踪及未忽略新增文件的 path + NUL + bytes + NUL 排序，清单见 verified-local.json。
 - 发行证据：`~/.local/state/pockethelm/release-0.4.36/`。测试包及本次截图缓存已清理，正常 App 数据和权限基线保留。复审通过，可发布；仅本地提交，不 push、不合并 main。
+
+
+## 商店发布记录
+
+- 代码提交 `4b51134c`，提交前已核对暂存源码与已测发行构建一致。
+- **0.4.36 / versionCode 46 已发布商店**。上传 API 返回 published，公开 HTTPS 索引版本、包名、签名校验通过；完整下载 `com.gmch.codexremote_46.apk` 与本地实测包及 129 安装包一致。
+- APK SHA-256：`3e10790fa20b919081cfda9757358c1c84fb3d0eaecc604c90c6a6eed7f51507`。
+- 证据：`~/.local/state/pockethelm/release-0.4.36/`（build.log、device.txt、verified-local.json、source-commit.json、upload.json、index-v1.jar、download.apk、store-verified.json、ui-evidence.tar）。
+- 沿用用户不 push 要求，仅本地提交，未推送、未合并 main。测试包和本次截图缓存已清理，正常数据和权限基线保留。
