@@ -139,13 +139,15 @@ class Device:
         finally:
             self.root("rm -f " + path)
 
-    def test(self, classes, output, timeout, fixture_port=None):
+    def test(self, classes, output, timeout, fixture_port=None, upgrade=None):
         if not self.installed(self.test_package):
             raise RuntimeError("Install the release androidTest APK first, or use --install")
         output.parent.mkdir(parents=True, exist_ok=True)
         dialogs = 0
         with output.open("w") as log:
             extra = ["-e", "fixturePort", str(fixture_port)] if fixture_port else []
+            if upgrade:
+                extra.extend(["-e", "fromVersion", upgrade[0], "-e", "toVersion", upgrade[1]])
             process = subprocess.Popen(self.adb + ["shell", "am", "instrument", "-w", "-r", *extra, "-e", "class", classes, self.runner],
                                        stdout=log, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + timeout
@@ -177,16 +179,19 @@ def main():
     parser.add_argument("--install", action="store_true", help="Root-install the existing signed release/test APKs")
     parser.add_argument("--class", dest="classes", help="Instrumentation classes or Class#method, comma-separated")
     parser.add_argument("--fixture-port", type=int, help="Local adb reverse port of the isolated host fixture")
+    parser.add_argument("--upgrade", nargs=2, metavar=("FROM", "TO"), help="Versions for StoreUpgradeDeviceTest")
     parser.add_argument("--out", type=Path, default=Path.home() / ".local/state/pockethelm/device-test/instrument.txt")
     parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
+    if args.upgrade and not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", v) for v in args.upgrade):
+        parser.error("Invalid upgrade version")
     device = Device(args.serial, preview=args.preview)
     try:
         if args.install:
             device.install()
         device.setup()
         if args.classes:
-            device.test(args.classes, args.out, args.timeout, args.fixture_port)
+            device.test(args.classes, args.out, args.timeout, args.fixture_port, args.upgrade)
     finally:
         if args.classes and device.installed(device.test_package):
             device.root(f"pm uninstall {device.test_package}")

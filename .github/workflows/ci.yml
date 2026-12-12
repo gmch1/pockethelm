@@ -34,6 +34,7 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p test_dispatcher.py -v
           python -m unittest discover -s scripts/dsh -p test_install.py -v
+          python -m unittest discover -s scripts/host -p test_install.py -v
       - name: Test probe cleanup without live sessions
         run: python -m unittest discover -s scripts -p 'test_probe.py' -v
       - name: Validate source export

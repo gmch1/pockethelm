@@ -13,8 +13,8 @@ android {
         applicationId = if (preview) "com.gmch.codexremote.preview" else "com.gmch.codexremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = if (preview) "2.0.6-preview.1" else "2.0.6"
+        versionCode = 54
+        versionName = if (preview) "2.0.7-preview.1" else "2.0.7"
         manifestPlaceholders["appLabel"] = if (preview) "PocketHelm 2" else "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

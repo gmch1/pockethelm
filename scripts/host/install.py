@@ -2,6 +2,7 @@
 """Build and install the optional PocketHelm user service on the paired development host."""
 import argparse
 import os
+import pwd
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,9 +42,22 @@ WantedBy=default.target
 """
 
 
+def user_manager():
+    # A stale session bus need not prevent access to this user's running manager.
+    # The alternate address is always the current account on the local machine.
+    user = pwd.getpwuid(os.getuid()).pw_name
+    for extra in ([], [f"--machine={user}@.host"]):
+        command = ["systemctl", "--user", *extra]
+        probe = subprocess.run([*command, "show", "--property=ControlGroup", "--value"],
+                               capture_output=True, text=True, timeout=10)
+        if probe.returncode == 0 and probe.stdout.strip().endswith(f"/user@{os.getuid()}.service"):
+            return command
+    raise RuntimeError("无法连接当前账号的用户服务。请检查 systemd 用户会话。")
+
+
 def install(config, check_only):
     if not check_only:
-        subprocess.run(["systemctl", "--user", "show", "--property=Version"], stdout=subprocess.DEVNULL, check=True)
+        manager = user_manager()
     binary = Path.home() / ".local/share/pockethelm/host/pockethelmd"
     codex = Path(config["codexBinary"])
     if not codex.is_file() or not os.access(codex, os.X_OK):
@@ -77,7 +91,7 @@ def install(config, check_only):
         os.replace(temp, binary)
     atomic(local, unit(binary, codex))
     for args in (["daemon-reload"], ["enable", UNIT], ["restart", UNIT]):
-        subprocess.run(["systemctl", "--user", *args], check=True)
+        subprocess.run([*manager, *args], check=True)
     for _ in range(30):
         if not subprocess.run([binary, "status"], stderr=subprocess.DEVNULL).returncode:
             atomic(binary.parent / "enabled", "v1\n")

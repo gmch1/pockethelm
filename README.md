@@ -1,16 +1,16 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.6（53）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.7（54）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
 新建默认完全访问，可改为只读或工作区写入。已有会话沿用开发机权限。切到后台后只在连接仍存续时提供可选本机提醒，连接释放后任务继续在开发机执行。
 
-## 开发分支的 Codex 常驻服务
+## 2.0.7 · Codex 常驻服务
 
 开发机可以接管待发消息。手机离线后，电脑仍会继续发送排队的内容。展开待发列表，点某条消息旁的「立即发送」即可补充到当前任务。已交给 Codex 的消息不能改发。需要在已配对的电脑上安装服务，并在手机连接页开启。[安装说明与使用限制](server/README.md)
 
-## 开发分支的输入框
+## 2.0.7 · 输入框
 
 Codex 运行中输入文字或选图后，右侧只有一个发送箭头。轻点默认补充当前回合，长按再点「排队发送」可排队。会话更多菜单可以修改默认方式。正在同步且无法确定回合时，点箭头只提供排队选择。DeepSeek 运行中继续按队列发送。空输入时右侧可停止任务，有草稿时可在更多菜单停止。[查看交互原型](docs/design/pockethelm-server/mobile.md)。
 

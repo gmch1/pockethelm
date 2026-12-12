@@ -295,13 +295,17 @@ class ReadingUiDeviceTest {
             captureList("projects")
             // Long lists must scroll while the add action stays reachable.
             assertTrue(matching("添加项目").isNotEmpty())
-            for (attempt in 0 until 20) {
-                // Accessibility removes the forward action at the boundary before
-                // its next tree snapshot exposes the final row. Verify that row below.
-                if (matching("项目34").isNotEmpty() || !scroll()) break
-                Thread.sleep(350)
+            // The accessibility tree can temporarily lose its scroll action while Compose
+            // replaces rows. Only a visible final project proves we reached the end.
+            var nextScroll = 0L
+            await {
+                val visible = matching("项目34").isNotEmpty()
+                if (!visible && android.os.SystemClock.uptimeMillis() >= nextScroll) {
+                    scroll()
+                    nextScroll = android.os.SystemClock.uptimeMillis() + 350L
+                }
+                visible
             }
-            await { matching("项目34").isNotEmpty() }
             captureList("projects-end")
             click("添加项目")
             await { added.get() && matching("关闭项目列表").isEmpty() }

@@ -20,6 +20,8 @@ systemctl --user status pockethelmd.service
 ~/.local/share/pockethelm/host/pockethelmd status
 ```
 
+若当前终端连不上用户服务管理器，安装器会尝试通过 systemd 的本机入口访问同一个用户。手动检查可以使用 `systemctl --user --machine="$(id -un)@.host" status pockethelmd.service`。
+
 手机打开 **Codex → 连接**，先断开连接，再打开「使用开发机上的 PocketHelm 服务」，重新连接。开关按开发机保存。只有安装了新客户端和开发机服务，这项功能才可用。连接失败不会自动切换到直连重发请求。
 
 - 任务执行时点箭头可立即补充，长按箭头可选择排队。默认发送方式可在会话的更多菜单里更改。
