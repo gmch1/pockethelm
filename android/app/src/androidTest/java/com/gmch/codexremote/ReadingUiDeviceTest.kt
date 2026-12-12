@@ -162,6 +162,119 @@ class ReadingUiDeviceTest {
             await { matching("定位用户问题").size == 1 && matching("这是第 40 行回答内容").isNotEmpty() }
         }
     }
+    @Test fun readingAtTheBeginningAutomaticallyPrependsWithoutJumping() {
+        val old = (1..30).map { TimelineItem("past$it", "agentMessage", "更早的回答$it") }
+        val visible = listOf(TimelineItem("q", "userMessage", "定位开头的问题"),
+            TimelineItem("keep", "agentMessage", "这段要留在屏幕上")) +
+            (1..25).map { TimelineItem("a$it", "agentMessage", "后面的回答$it") }
+        val data = mutableStateOf(visible)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { PocketHelmTheme {
+                ChatTimeline("Codex", data.value, emptyList(), emptyList(), data.value.size == visible.size,
+                    false, null, true, false, Modifier.fillMaxSize().safeDrawingPadding(),
+                    { reads.incrementAndGet(); data.value = old + visible }, {}, { _, _ -> }, foldProcesses = true)
+            } } }
+            await { matching("后面的回答25").isNotEmpty() }
+            assertEquals(0,reads.get())
+            assertTrue(matching("加载更早的消息").isEmpty())
+            click("定位开头的问题")
+            await { reads.get() == 1 && matching("这段要留在屏幕上").isNotEmpty() }
+            instrumentation.waitForIdleSync()
+            assertTrue(matching("更早的回答1").isEmpty())
+            click("回到最新")
+            await { matching("后面的回答25").isNotEmpty() }
+            assertEquals(1,reads.get())
+        }
+    }
+
+    @Test fun scrollingTowardOlderContentFetchesBeforeTheEnd() {
+        val rows = (1..45).map { TimelineItem("id$it", "userMessage", "已发送的消息 $it") }
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val older = mutableStateOf(false)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { PocketHelmTheme {
+                ChatTimeline("Codex", if (older.value) rows else rows.drop(15), emptyList(), emptyList(),
+                    !older.value, false, null, true, false, Modifier.fillMaxSize().safeDrawingPadding(),
+                    { reads.incrementAndGet(); older.value = true }, {}, { _, _ -> }, foldProcesses = true)
+            } } }
+            await { matching("已发送的消息 44").isNotEmpty() }
+            assertEquals(0, reads.get())
+            fun scrollBack() {
+                val target = nodes().lastOrNull { node ->
+                    node.isVisibleToUser && node.isScrollable &&
+                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+                }
+                target?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                Thread.sleep(350)
+            }
+            for (i in 1..12) {
+                if (reads.get() > 0) break
+                scrollBack()
+            }
+            assertEquals(1, reads.get())
+            for (i in 1..8) {
+                if (matching("已发送的消息 8").isNotEmpty()) break
+                scrollBack()
+            }
+            await { matching("已发送的消息 8").isNotEmpty() }
+            assertEquals(1, reads.get())
+        }
+    }
+
+    @Test fun olderQuestionsAppearAutomaticallyInPicker() {
+        val added = mutableStateOf(false)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { PocketHelmTheme {
+                val questions = (if (added.value) 1..5 else 4..5).map {
+                    ChatRow("q$it", item = TimelineItem("q$it", "userMessage", "问题$it"))
+                }
+                Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    UserMessageBar(questions, !added.value, false, true, false,
+                        { reads.incrementAndGet(); added.value = true }, {})
+                }
+            } } }
+            click("选择要跳转的消息")
+            await { matching("问题1").isNotEmpty() }
+            assertEquals(1, reads.get())
+        }
+    }
+
+    @Test fun dshOccupiedSessionShowsBrowserEntryInsteadOfAnEmptyChat() {
+        val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
+        lateinit var vm: DshViewModel
+        lateinit var app: AppViewModel
+        val session = DshOpenSession("test", "/work/检查网页会话")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    app = AppViewModel(fixture)
+                    vm = DshViewModel(fixture)
+                    @Suppress("UNCHECKED_CAST")
+                    val state = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }
+                        .get(vm) as MutableStateFlow<DshState>
+                    state.value = DshState(connected = true, selected = session, draft = "保留这份草稿",
+                        links = mapOf(session.id to DshSessionLink(session, DshSessionPhase.Failed, DshOpenProblem.InUse)))
+                    activity.setContent { PocketHelmTheme { DshScreen(vm, app) } }
+                }
+                await { matching("这个会话正在别处使用").isNotEmpty() && matching("保留这份草稿").isNotEmpty() }
+                assertTrue(matching("开始这次工作").isEmpty())
+                assertTrue(matching("读取草稿中").isEmpty())
+                captureList("dsh-in-use")
+                click("打开网页版")
+                await { matching("网页地址").isNotEmpty() && matching("保存并打开").isNotEmpty() }
+                click("取消")
+                await { matching("保留这份草稿").isNotEmpty() }
+                assertFalse(vm.state.value.sessionReady)
+            }
+        } finally {
+            instrumentation.runOnMainSync { vm.viewModelScope.cancel(); app.viewModelScope.cancel() }
+            fixture.noBackupFilesDir.deleteRecursively()
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
+        }
+    }
+
     @Test fun dshHiddenActiveRowOpensFromListAndDraftSurvivesNavigation() {
         val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
         lateinit var vm: DshViewModel

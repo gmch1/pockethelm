@@ -30,6 +30,7 @@ internal class CodexThreadSync(
     private val outgoingBySession get() = outgoingLedger.records
     private val timeline get() = workspace.thread(checkNotNull(mutable.value.selected).id).items
     private var paintJob: Job? = null
+    private var prefetched: RequestScope? = null
     private val statusRevisions = mutableMapOf<String, Long>()
     private val turnRevisions = mutableMapOf<String, Long>()
     fun turnRevision(id: String) = turnRevisions[id] ?: 0L
@@ -145,31 +146,42 @@ internal class CodexThreadSync(
         if (generation != epoch || version != selectionVersion) return
         reconcileOutgoing(id)
         recoverReceiptsForTurn(id, latest?.id.orEmpty())
+        val request = RequestScope(generation, version, id)
+        if (request != prefetched && request.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)) {
+            prefetched = request
+            moreHistory(opening = true)
+        }
     }
 
-    fun moreHistory(): Job? {
-        val id = mutable.value.selected?.id ?: return null
-        val cursor = mutable.value.historyCursor ?: return null
-        val scope = RequestScope(epoch, selectionVersion, id)
+    fun moreHistory(opening: Boolean = false): Job? {
+        val state = mutable.value
+        val id = state.selected?.id ?: return null
+        if (!state.connected || state.historyCached || state.historyCursor == null) return null
+        val request = RequestScope(epoch, selectionVersion, id)
         val buffer = workspace.thread(id)
-        fun current() = scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)
-        return recovery.launch("older", RecoveryTarget(mutable.value.profile.resumeIdentity, "codex",
-            epoch, "older:$id:$cursor", selectionVersion), ::current,
-            started = { mutable.update { it.copy(historyLoading = true) } },
-            failed = ::fail, finished = { mutable.update { it.copy(historyLoading = false) } }) {
+        val window = if (opening) HistoryWindow.opening(buffer.items.values) else HistoryWindow.earlier()
+        if (!window.needsPage) return null
+        fun current() = request.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)
+        // Coalesce both the timeline and question picker, even as the cursor advances.
+        return recovery.launch("older", RecoveryTarget(state.profile.resumeIdentity, "codex",
+            epoch, "older:$id", selectionVersion), ::current,
+            started = { mutable.update { it.copy(olderLoading = true, olderFailed = false) } },
+            failed = { mutable.update { it.copy(olderFailed = true) } },
+            finished = { mutable.update { it.copy(olderLoading = false) } }) {
             val reader = sessionClient(client())
             val ref = reader.session(id)
-            val result = reader.history(ref, HistoryCursor(ref, cursor))
-            if (!current() || mutable.value.historyCursor != cursor) return@launch
-            val old = buffer.items.toMap()
-            buffer.items.clear()
-            result.items.map { it.presentationItem() }.forEach { buffer.items[it.id] = it }
-            old.forEach { (_, item) -> buffer.item(item, null) }
-            buffer.hasOlderPages = true
-            buffer.cursor = result.next?.token
-            mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
-            reconcilePending(id, emptySet())
-            if (current()) reconcileOutgoing(id)
+            while (current() && window.needsPage) {
+                val cursor = mutable.value.historyCursor ?: break
+                val result = withContext(Dispatchers.Default) { reader.history(ref, HistoryCursor(ref, cursor)) }
+                if (!current() || mutable.value.historyCursor != cursor) return@launch
+                val added = buffer.prepend(cursor, result.items.map { it.presentationItem() }, result.next?.token)
+                window.accept(added)
+                mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
+                if (added.any { it.kind == "userMessage" }) {
+                    reconcilePending(id, emptySet())
+                    if (current()) reconcileOutgoing(id)
+                }
+            }
         }
     }
 

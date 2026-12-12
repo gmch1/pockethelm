@@ -34,7 +34,8 @@ data class DshSessionRow(val id: String, val cwd: String) {
 
 enum class DshSessionPhase { Restoring, Ready, Closing, Failed }
 
-data class DshSessionLink(val session: DshOpenSession, val phase: DshSessionPhase)
+data class DshSessionLink(val session: DshOpenSession, val phase: DshSessionPhase,
+    val problem: DshOpenProblem? = null)
 
 data class DshState(
     val recoveryPhase: RecoveryPhase = RecoveryPhase.Cached,
@@ -69,7 +70,7 @@ data class DshState(
     val sessionReady get() = connected && selectedPhase == DshSessionPhase.Ready
 
     // ACP omits sessions owned by this process. A remote page is never the entire directory.
-    val visibleSessions get() = (links.values.map { DshSessionRow(it.session.id, it.session.cwd) } + sessions)
+    val visibleSessions get() = (links.values.filter { it.problem == null }.map { DshSessionRow(it.session.id, it.session.cwd) } + sessions)
         .distinctBy { it.id }
 }
 
@@ -119,6 +120,16 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun key(type: String, id: String = "") = "dsh:$type:${profile?.identity}:$id"
+    internal fun webAddress(environment: String): String = runCatching {
+        vault.get("dsh:web:$environment")?.let(::dshWebOrigin)
+    }.getOrNull().orEmpty()
+
+    internal fun saveWebAddress(environment: String, address: String): Boolean {
+        val origin = dshWebOrigin(address) ?: return false
+        return runCatching { vault.put("dsh:web:$environment", origin) }
+            .onFailure { mutable.update { it.copy(error = "没能保存地址，请重试。") } }.isSuccess
+    }
+
     private fun outgoingKey(sessionId: String) = OutgoingKey(profile?.identity.orEmpty(), sessionId)
 
     private fun publishOutgoing(key: OutgoingKey) {
@@ -368,9 +379,8 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (epoch != generation) return@launch
-                setPhase(open, DshSessionPhase.Failed)
-                if (mutable.value.selected?.id == open.id)
-                    mutable.update { it.copy(error = "恢复会话失败：${e.message ?: "请刷新重试"}") }
+                val failure = DshSessionLink(open, DshSessionPhase.Failed, DshOpenProblem.from(e))
+                mutable.update { it.copy(links = it.links + (open.id to failure)) }
             }
         }
     }

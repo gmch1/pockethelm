@@ -54,6 +54,7 @@ data class UiState(
     val draft: String = "", val uncertain: JSONObject? = null, val diff: String = "", val lastSync: Long = 0,
     val targetKeyName: String = "未导入", val jumpKeyName: String = "未导入", val version: String = "",
     val models: List<ModelOption> = emptyList(), val modelsLoading: Boolean = false, val modelsError: String? = null,
+    val olderLoading: Boolean = false, val olderFailed: Boolean = false,
     val historyLoading: Boolean = false, val historyError: String? = null, val sending: Boolean = false,
     val modelSettings: ModelSettings? = null, val settingsNotice: String? = null,
     val contextUsage: Map<String, ContextUsage> = emptyMap(),
@@ -266,7 +267,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         } else { recovery.cancel("detail"); recovery.cancel("list") }
         // Keep a successfully loaded target fresh across short pauses; navigation
         // always invalidates it, and interrupted/failed reads remain eligible to retry.
-        mutable.update { it.copy(historyLoading = false,
+        mutable.update { it.copy(historyLoading = false, olderLoading = false, olderFailed = false,
             recoveryPhase = if (all && it.recoveryPhase == RecoveryPhase.Ready) RecoveryPhase.Ready else RecoveryPhase.Cached) }
     }
     fun disconnectManually() { manuallyDisconnected = true; reconnectAttempt = 0; disconnect() }

@@ -221,7 +221,7 @@ internal fun applyHistorySnapshot(
     timeline.putAll(unlisted)
 }
 
-class RpcException(val code: Int, message: String) : Exception(message)
+class RpcException(val code: Int, message: String, val details: String? = null) : Exception(message)
 
 /** The server answered with a definite command rejection (rejected/stale/failed). */
 class AckRejectedException(message: String) : Exception(message)
@@ -360,7 +360,10 @@ class RpcClient(
                 abandonWrite()
                 throw e
             }
-            response.optJSONObject("error")?.let { throw RpcException(it.optInt("code"), it.string("message")) }
+            response.optJSONObject("error")?.let {
+                val details = if (method == "session/resume") it.optJSONObject("data")?.string("details")?.take(2048) else null
+                throw RpcException(it.optInt("code"), it.string("message"), details)
+            }
             return response.optJSONObject("result") ?: obj()
         } finally { pending.remove(id); result.cancel() }
     }

@@ -37,6 +37,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
     var permissionSheet by remember { mutableStateOf(false) }
     var acknowledge by remember { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
+    val openWeb = rememberDshWeb(vm, environment.environment.profile.identity)
     val chat = state.selected != null && tab == 0
     BackHandler(chat) { vm.back() }
     when {
@@ -56,19 +57,28 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                 if (state.promptInFlight && state.connected && !state.sending && id != null && id !in state.stoppingCommands) {
                     add("停止执行" to { vm.stop(id); Unit })
                 }
+                add("打开网页版" to { openWeb(false) })
+                add("设置网页地址" to { openWeb(true) })
                 add("引擎信息" to { showVersion = true })
             }) {
             WorkspaceError(state.error, vm::dismissError) { title, text -> detail = title to text }
             pages.SaveableStateProvider("chat:${state.selected!!.id}") {
                 Column(Modifier.fillMaxSize()) {
-                    ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission?.sessionId == state.selected?.id),
-                        if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
-                    if (state.connected && !state.sessionReady) {
-                        if (state.selectedPhase == DshSessionPhase.Failed)
-                            TextButton(vm::retryAttach) { Text("重新打开会话") }
-                        else Text("正在打开会话，你可以先写消息。", fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp))
-                    }
+                    val problem = state.links[state.selected?.id]?.problem
+                    if (state.sessionReady || !state.connected) {
+                        ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission?.sessionId == state.selected?.id),
+                            if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
+                    } else if (state.selectedPhase == DshSessionPhase.Failed) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            Text((problem ?: DshOpenProblem.Other).explanation, fontSize = 14.sp)
+                            if (state.items.isNotEmpty()) Text("以下是上次保存在手机上的消息。", fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                FilledTonalButton({ openWeb(false) }) { Text("打开网页版") }
+                                TextButton(vm::retryAttach) { Text("再试一次") }
+                            }
+                        }
+                    } else Text("正在打开会话，你可以先写消息。", fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp))
                     if (state.historyHint && state.sessionReady)
                         Text("只显示这台手机收到的消息。离线期间可能有遗漏。点按关闭。", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier
@@ -87,7 +97,9 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                     }
                     if (state.notice.isNotBlank()) Text(state.notice, fontSize = 11.sp, maxLines = 2,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
-                    ChatTimeline("DeepSeek", state.items, state.outgoing, state.queue,
+                    if (!state.sessionReady && state.items.isEmpty() && state.outgoing.isEmpty() && state.queue.isEmpty())
+                        Spacer(Modifier.weight(1f))
+                    else ChatTimeline("DeepSeek", state.items, state.outgoing, state.queue,
                         hasMore = false, loading = false, error = null, connected = state.connected, busy = state.busy,
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },
@@ -104,7 +116,8 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         inFlight = state.promptInFlight,
                         stop = if (state.connected && !state.sending && commandId != null) ({ vm.stop(commandId) }) else null,
                         stopping = commandId != null && commandId in state.stoppingCommands,
-                        connected = state.connected, loading = state.connected && !state.sessionReady,
+                        connected = state.connected, loading = false,
+                        draftOnly = !state.sessionReady,
                         pending = state.outgoing.any { it.state == OutgoingState.UNCERTAIN },
                         queueHint = "发送后排队")
                 }
@@ -112,15 +125,18 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
         }
         else -> pages.SaveableStateProvider("tab:0") {
             val directory = state.visibleSessions
+            val repeated = directory.groupingBy { it.cwd }.eachCount()
             WorkspaceListPage(engine = "dsh", onEngine = app::selectEngine,
                 sessions = directory.map { row ->
                     val status = when {
                         state.permissions.any { it.sessionId == row.id } -> "等你确认"
+                        state.links[row.id]?.problem == DshOpenProblem.InUse -> "其他地方正在用"
                         row.id in state.runningSessions -> "执行中"
                         row.id in state.queuedSessions -> "手机上有待发消息"
                         else -> ""
                     }
-                    WorkspaceSession(row.id, row.title, row.cwd, row.cwd, status, 0, row.cwd,
+                    WorkspaceSession(row.id, if ((repeated[row.cwd] ?: 0) > 1) "${row.title} · ${row.id.takeLast(6)}" else row.title,
+                        row.cwd, row.cwd, status, 0, row.cwd,
                         running = row.id in state.runningSessions, priority = when (status) {
                             "等你确认" -> 3
                             "执行中" -> 2
@@ -135,7 +151,12 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                 reconnect = vm::connect, refresh = vm::refreshSessions, addProject = null,
                 error = state.error, dismissError = vm::dismissError,
                 detail = { title, text -> detail = title to text }, selectTab = { tab = it },
-                more = state.sessionCursor?.let { { vm.moreSessions(); Unit } })
+                more = state.sessionCursor?.let { { vm.moreSessions(); Unit } }) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton({ openWeb(false) }) { Text("打开网页版") }
+                    TextButton({ openWeb(true) }) { Text("设置网页地址") }
+                }
+            }
         }
     }
     if (newSession) {

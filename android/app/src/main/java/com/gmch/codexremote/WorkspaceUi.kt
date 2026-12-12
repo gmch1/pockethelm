@@ -653,6 +653,43 @@ internal fun ChatSettingsBar(summary: String, quota: String, settings: () -> Uni
     }
 }
 
+/** Trigger once per approach. A short window, a slow connection, or a failed request
+ * must never turn into a loop fetching every page while the user is standing still. */
+@Composable
+internal fun EarlierMessages(
+    list: androidx.compose.foundation.lazy.LazyListState, atStart: Boolean,
+    enabled: Boolean, loading: Boolean, failed: Boolean, auto: Boolean = true, load: () -> Unit
+) {
+    val near by remember(list, atStart) {
+        derivedStateOf {
+            val layout = list.layoutInfo
+            if (layout.totalItemsCount == 0) false
+            else if (atStart) list.firstVisibleItemIndex <= 5
+            else (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 4
+        }
+    }
+    val edge by remember(list, atStart) {
+        derivedStateOf { if (atStart) !list.canScrollBackward else !list.canScrollForward }
+    }
+    var requested by remember(list) { mutableStateOf(false) }
+    LaunchedEffect(near, enabled, loading, failed, auto) {
+        if (!near) requested = false
+        else if (auto && enabled && !loading && !failed && !requested) {
+            requested = true
+            load()
+        }
+    }
+    val shortWindow by remember(list) { derivedStateOf { !list.canScrollBackward && !list.canScrollForward } }
+    if (near && (loading || failed || edge && (requested || shortWindow && !auto))) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            else TextButton(load, enabled = enabled) {
+                Text(if (failed) "没能加载之前的消息，点此重试" else "继续往前看", fontSize = 13.sp)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>,
     hasMore: Boolean, loading: Boolean, error: String?, connected: Boolean, busy: Boolean,
@@ -662,7 +699,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
     acknowledge: ((OutgoingMessage) -> Unit)? = null,
     queueLabel: String = "已排队", foldProcesses: Boolean = false, loadPhoto: PhotoLoader? = null,
-    replyPhotos: ReplyPhotos? = null) {
+    replyPhotos: ReplyPhotos? = null, olderLoading: Boolean = false, olderFailed: Boolean = false) {
     val list = rememberLazyListState()
     // A deliberate jump applies only to this visit, not to the next open.
     var follow by remember { mutableStateOf(true) }
@@ -689,6 +726,11 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
             }
         }
     } }
+    // TalkBack and mouse-wheel scrolling do not emit a DragInteraction.
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress && list.lastScrolledBackward }
+            .collect { if (it) follow = false }
+    }
     // Follow the measured end, including asynchronous Markdown, photos and IME
     // changes. Text deltas that do not change the layout need no scroll.
     LaunchedEffect(list, follow) {
@@ -701,17 +743,22 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     }
     LaunchedEffect(jump, rows, hasMore) {
         val index = rows.indexOfFirst { it.id == jump }
-        if (jump != null && index >= 0) { list.scrollToItem(index + if (hasMore) 1 else 0); jump = null }
+        if (jump != null && index >= 0) { list.scrollToItem(index); jump = null }
     }
     Column(modifier) {
-        if (hasMore || questions.isNotEmpty() && (!foldProcesses || questions.size > 1 || rows.size > 3)) UserMessageBar(questions, hasMore, loading, connected, compact,
-            { follow = false; history() }, { follow = false; jump = it })
+        val canRead = connected && !busy && !loading
+        if (questions.isNotEmpty() && (hasMore || !foldProcesses || questions.size > 1 || rows.size > 3))
+            UserMessageBar(questions, hasMore, olderLoading, canRead, compact, history,
+                { follow = false; jump = it }, olderFailed)
+        if (hasMore) {
+            // Only the sync layer fills the opening window. Asynchronous Markdown
+            // can briefly measure as empty before the first scroll to the tail.
+            EarlierMessages(list, atStart = true, enabled = canRead, auto = !follow,
+                loading = olderLoading, failed = olderFailed, load = history)
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 4.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp)) {
-            if (hasMore) item { TextButton({ follow = false; history() }, Modifier.fillMaxWidth(), enabled = connected && !busy && !loading) {
-                Text(if (loading) "加载中…" else "加载更早的消息")
-            } }
             when (timelineView(rows.size, loading, error)) {
                 TimelineView.Loading -> item { Text("正在加载会话内容…", fontSize = 12.sp) }
                 TimelineView.Error -> item { Column {

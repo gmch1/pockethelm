@@ -499,6 +499,110 @@ class RemoteSendRealtimeTest {
         assertNotNull(vm.state.value.uncertain)
     }
 
+    @Test fun openShowsLatestBeforePrefetchAndDoesNotReadAgainOnRefresh(): Unit = runBlocking {
+        freshViewModel()
+        scriptTurnStart()
+        val gate = CountDownLatch(1)
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        fun question(i: Int) = obj("item" to obj("id" to "u$i", "type" to "userMessage",
+            "content" to JSONArray().put(obj("type" to "text", "text" to "问题$i"))))
+        bridge.scripted["thread/items/list"] = { request ->
+            val params = request.getJSONObject("params")
+            assertEquals(100, params.getInt("limit"))
+            val cursor = params.string("cursor")
+            calls.add(cursor)
+            val rows = JSONArray()
+            val next = when (cursor) {
+                "" -> {
+                    rows.put(question(12))
+                    repeat(99) { rows.put(obj("item" to obj("type" to "reasoning", "id" to "r$it"))) }
+                    "second"
+                }
+                "second" -> {
+                    gate.await(8, TimeUnit.SECONDS)
+                    (11 downTo 6).forEach { rows.put(question(it)) }
+                    "third"
+                }
+                "third" -> {
+                    (5 downTo 1).forEach { rows.put(question(it)) }
+                    "fourth"
+                }
+                else -> error("Fetched past the requested window")
+            }
+            obj("data" to rows, "nextCursor" to next)
+        }
+        try {
+            instrumentation.runOnMainSync { vm.openThread(SessionInfo("s1", "测试", "/tmp/remote", "", "idle", 0)) }
+            await { it.items.lastOrNull()?.id == "u12" && it.olderLoading && !it.historyLoading }
+            instrumentation.runOnMainSync { vm.moreHistory(); vm.moreHistory() }
+            gate.countDown()
+            await { !it.olderLoading && it.historyCursor == "fourth" }
+            assertEquals((1..12).map { "u$it" }, state.value.items.filter { it.kind == "userMessage" }.map { it.id })
+            instrumentation.runOnMainSync { vm.retryHistory() }
+            await { calls.size >= 4 && !it.historyLoading }
+            assertEquals(listOf("", "second", "third", ""), calls.toList())
+            assertEquals("fourth",state.value.historyCursor)
+            assertEquals("u1",state.value.items.first().id)
+        } finally { gate.countDown() }
+    }
+
+    @Test fun earlierReadFailureRetainsLatestAndIsRetryable(): Unit = runBlocking {
+        freshViewModel()
+        scriptTurnStart()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        bridge.scripted["thread/items/list"] = { request ->
+            val older = request.getJSONObject("params").has("cursor")
+            if (older && attempts.incrementAndGet() == 1) throw FakeRpcBridge.FakeRpcError(-32000,"offline")
+            val id = if (older) "then" else "now"
+            obj("data" to JSONArray().put(obj("item" to obj("id" to id, "type" to "agentMessage", "text" to id))),
+                "nextCursor" to if (older) "" else "before")
+        }
+        instrumentation.runOnMainSync { vm.openThread(SessionInfo("s1", "测试", "/tmp/remote", "", "idle", 0)) }
+        await { it.olderFailed && !it.olderLoading }
+        assertNull(state.value.error)
+        assertEquals("now",state.value.items.single().id)
+        instrumentation.runOnMainSync { vm.moreHistory() }
+        await { it.items.size == 2 && !it.olderLoading }
+        assertEquals(listOf("then","now"),state.value.items.map { it.id })
+        assertFalse(state.value.olderFailed)
+        assertNull(state.value.historyCursor)
+    }
+
+    @Test fun leavingWhilePrefetchingCannotPrependToTheNextThread(): Unit = runBlocking {
+        freshViewModel()
+        val entered = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        bridge.scripted["thread/read"] = { request ->
+            val id = request.getJSONObject("params").string("threadId")
+            obj("thread" to obj("id" to id, "cwd" to "/tmp/remote", "status" to obj("type" to "notLoaded")))
+        }
+        bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/items/list"] = { request ->
+            val params = request.getJSONObject("params")
+            val id = params.string("threadId")
+            if (params.has("cursor")) {
+                entered.countDown()
+                gate.await(8, TimeUnit.SECONDS)
+            }
+            val page = if (params.has("cursor")) "old" else id
+            obj("data" to JSONArray().put(obj("item" to obj("id" to page, "type" to "agentMessage", "text" to page))),
+                "nextCursor" to if (page == "A") "older" else "")
+        }
+        fun open(id: String) = instrumentation.runOnMainSync {
+            vm.openThread(SessionInfo(id, id, "/tmp/remote", "", "notLoaded", 0))
+        }
+        try {
+            open("A")
+            assertTrue(entered.await(8,TimeUnit.SECONDS))
+            open("B")
+        } finally { gate.countDown() }
+        await { it.selected?.id == "B" && !it.historyLoading && it.items.any { row -> row.id == "B" } }
+        assertEquals(listOf("B"),state.value.items.map { it.id })
+        assertFalse(state.value.olderLoading)
+        assertFalse(state.value.olderFailed)
+        assertNull(state.value.historyCursor)
+    }
+
     @Test fun paginatedHistoryReconcilesOldBubble() = runBlocking {
         freshViewModel()
         @Suppress("UNCHECKED_CAST")

@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -224,26 +225,28 @@ private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>) {
 @Composable
 internal fun UserMessageBar(
     messages: List<ChatRow>, hasMore: Boolean, loading: Boolean, canLoad: Boolean, compact: Boolean,
-    onLoadMore: () -> Unit, onJump: (String) -> Unit
+    onLoadMore: () -> Unit, onJump: (String) -> Unit, failed: Boolean = false
 ) {
     var showMessages by remember { mutableStateOf(false) }
-    val latest = messages.lastOrNull()
+    val latest = messages.lastOrNull() ?: return
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).clickable {
-                if (latest != null) onJump(latest.id) else showMessages = true
+                onJump(latest.id)
             }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp)) {
-                if (!compact) Text("你的消息 · 点击定位" + (latest?.let { " · ${messageTime(it.timestampMs)}" } ?: ""), fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
-                Text(latest?.summary?.take(300)?.ifBlank { "查看消息" } ?: "加载更早的消息", fontSize = 12.sp,
+                if (!compact) Text("你的消息 · 点击定位 · ${messageTime(latest.timestampMs)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                Text(latest.summary.take(300).ifBlank { "查看消息" }, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton({ showMessages = true }, Modifier.size(if (compact) 36.dp else 48.dp)) { Icon(Icons.Outlined.ExpandMore, "选择要跳转的消息") }
         }
     }
-    if (showMessages) ModalBottomSheet(onDismissRequest = { showMessages = false }) {
+    if (showMessages) ModalBottomSheet(onDismissRequest = { showMessages = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Text("你的消息", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp))
-        Text("已加载 ${messages.size} 条 · 点击跳转", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        val list = rememberLazyListState()
+        Text("点一条消息跳到原文", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             items(messages.asReversed(), key = { it.id }) { message ->
                 Column(Modifier.fillMaxWidth().clickable { showMessages = false; onJump(message.id) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     Text(messageTime(message.timestampMs), fontSize = 10.sp, color = Muted)
@@ -251,12 +254,9 @@ internal fun UserMessageBar(
                 }
                 HorizontalDivider(color = Line)
             }
-            if (hasMore) item {
-                TextButton(onLoadMore, Modifier.fillMaxWidth(), enabled = canLoad && !loading) {
-                    Text(if (loading) "加载中…" else "加载更早的消息")
-                }
-            }
         }
+        if (hasMore) EarlierMessages(list, atStart = false, enabled = canLoad,
+            loading = loading, failed = failed, load = onLoadMore)
     }
 }
 

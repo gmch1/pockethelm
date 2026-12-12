@@ -304,6 +304,7 @@ class DshReviewRegressionTest {
 
     private class Acp03 : RpcEndpoint {
         val first = CompletableDeferred<JSONObject>()
+        var resumeFailure: RpcException? = null
         val resume = CompletableDeferred<JSONObject>()
         val closing = CompletableDeferred<JSONObject>()
         var prompts = 0
@@ -317,7 +318,7 @@ class DshReviewRegressionTest {
                 lists++
                 obj("sessions" to JSONArray().put(obj("sessionId" to "b", "cwd" to "/b")))
             }
-            "session/resume" -> { resumes++; resume.await() }
+            "session/resume" -> { resumes++; resumeFailure?.let { throw it }; resume.await() }
             "session/close" -> closing.await()
             "session/prompt" -> {
                 prompts++
@@ -448,6 +449,29 @@ class DshReviewRegressionTest {
         vm.promoteQueued(vm.state.value.queue.single())
         assertEquals(1, rpc.prompts)
         assertTrue(vm.state.value.error!!.contains("待确认"))
+    }
+
+    @Test fun busyInWebPreservesDraftAndRetryDoesNotSend() = scenario { vm, rpc ->
+        val row = DshSessionRow("b", "/b")
+        state(vm).value = DshState(connected = true, sessions = listOf(row))
+        rpc.resumeFailure = RpcException(-32603, "Internal error", "session b is already owned by an active write handle")
+        vm.open(row)
+        vm.draft("这份草稿留在手机上")
+        while (vm.state.value.selectedPhase != DshSessionPhase.Failed) delay(10)
+        assertEquals(DshOpenProblem.InUse, vm.state.value.links["b"]?.problem)
+        assertFalse(vm.state.value.sessionReady)
+        assertNull(vm.state.value.error)
+        assertTrue(vm.saveWebAddress(profile.identity, "https://web.example/"))
+        assertEquals("https://web.example/", vm.webAddress(profile.identity))
+        assertEquals("", vm.webAddress("another"))
+        rpc.resumeFailure = null
+        rpc.resume.complete(obj("configOptions" to JSONArray()))
+        vm.retryAttach()
+        while (!vm.state.value.sessionReady) delay(10)
+        assertEquals("这份草稿留在手机上", vm.state.value.draft)
+        assertEquals(0, rpc.prompts)
+        assertEquals(2, rpc.resumes)
+        assertNull(vm.state.value.links["b"]?.problem)
     }
 
     @Test fun reopenDuringCloseWaitsForResumeBeforeSending() = scenario { vm, rpc ->

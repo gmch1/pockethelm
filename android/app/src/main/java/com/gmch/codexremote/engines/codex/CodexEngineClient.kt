@@ -120,7 +120,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         // the caller's continuation, which could run after newer streaming events.
         var decoded: HistoryPage? = null
         val result = rpc.call("thread/items/list", obj("threadId" to session.nativeId, "cursor" to cursor?.token,
-            "limit" to 80, "sortDirection" to "desc"), onResult = if (onPage == null) null else { value ->
+            "limit" to 100, "sortDirection" to "desc"), onResult = if (onPage == null) null else { value ->
                 val snapshot = page(session, value); decoded = snapshot; onPage(snapshot)
             })
         return decoded ?: page(session, result)
@@ -143,7 +143,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return text
     }
 
-    /** Read-only bounded recovery of exact client IDs outside the visible 80-item window. */
+    /** Read-only bounded recovery of exact client IDs outside the loaded history. */
     suspend fun findUserMessages(ref: EngineSessionRef, clientIds: Set<String>, turnId: String = ""): List<CodexUserMessageEvidence> {
         validateTarget(ref, null)
         if (clientIds.isEmpty()) return emptyList()

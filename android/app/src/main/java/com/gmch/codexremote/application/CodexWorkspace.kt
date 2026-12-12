@@ -28,6 +28,24 @@ internal class CodexConversation {
     val items = linkedMapOf<String, TimelineItem>()
     var cursor: String? = null
     var hasOlderPages = false
+    private val consumed = hashSetOf<String>()
+
+    /** Preserve the live version and position when adjacent pages overlap.
+     * Refuse cursor cycles before mutating anything, so retry uses the same boundary. */
+    fun prepend(requested: String, page: List<TimelineItem>, next: String?): List<TimelineItem> {
+        check(next == null || (next != requested && next !in consumed)) { "读到重复的历史记录，请刷新会话。" }
+        val newRows = page.filter { it.id.isNotBlank() && it.id !in items }.distinctBy { it.id }
+        if (newRows.isNotEmpty()) {
+            val current = items.values.toList()
+            items.clear()
+            for (row in newRows) items[row.id] = row
+            for (row in current) items[row.id] = row
+        }
+        consumed += requested
+        hasOlderPages = true
+        cursor = next
+        return newRows
+    }
 
     // A Room read can finish after a network read takes its baseline. Its rows
     // are placeholders, never new wire events. Even an empty server page wins.
@@ -49,6 +67,7 @@ internal class CodexConversation {
         applyHistorySnapshot(items, older + page, before)
         cachedWindow = null
         if (!preserve) {
+            consumed.clear()
             cursor = next
             hasOlderPages = false
         }
