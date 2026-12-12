@@ -96,7 +96,20 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
 
 @Composable
 private fun SettingsEditor(id: String, current: ModelSettings, models: List<ModelOption>, enabled: Boolean, onSave: (ModelSettings) -> Unit) {
+    var baseline by remember(id) { mutableStateOf(current) }
     var draft by remember(id) { mutableStateOf(current) }
+    val conflict = baseline != current && draft != baseline && draft != current
+    LaunchedEffect(current) {
+        if (draft == baseline || draft == current) {
+            baseline = current
+            draft = current
+        }
+    }
+    if (conflict) {
+        Text("开发机设置已变化。请确认后再应用本次选择。", color = MaterialTheme.colorScheme.error)
+        TextButton({ draft = current; baseline = current }) { Text("采用开发机设置") }
+        TextButton({ baseline = current }) { Text("保留我的选择") }
+    }
     var expandModels by remember { mutableStateOf(false) }
     val option = models.firstOrNull { it.id == draft.model }
     val effective = draft.copy(effort = draft.effort ?: option?.defaultEffort)
@@ -125,6 +138,6 @@ private fun SettingsEditor(id: String, current: ModelSettings, models: List<Mode
         option?.speeds?.forEach { speed -> SelectionChip(draft.tier == speed.id, { draft = draft.copy(tier = speed.id) }, speed.name, enabled) }
     }
     Text("加速档会增加额度消耗，具体支持情况以开发机和账号为准。", fontSize = 12.sp)
-    Button({ onSave(effective) }, Modifier.fillMaxWidth(), enabled = enabled && effective != current && option != null && effective.effort in option.efforts &&
+    Button({ onSave(effective) }, Modifier.fillMaxWidth(), enabled = enabled && !conflict && baseline == current && effective != current && option != null && effective.effort in option.efforts &&
         (effective.tier == "default" || option.speeds.any { it.id == effective.tier })) { Text("应用到当前会话") }
 }

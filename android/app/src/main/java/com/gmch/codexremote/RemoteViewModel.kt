@@ -2,6 +2,7 @@ package com.gmch.codexremote
 
 import android.app.Application
 import com.gmch.codexremote.application.OutgoingLedger
+import com.gmch.codexremote.application.CodexConversation
 import com.gmch.codexremote.application.CodexWorkspace
 import com.gmch.codexremote.application.CodexSubmission
 import com.gmch.codexremote.application.CodexDispatch
@@ -51,7 +52,7 @@ data class UiState(
     val historyLoading: Boolean = false, val historyError: String? = null, val sending: Boolean = false,
     val modelSettings: ModelSettings? = null, val settingsNotice: String? = null,
     val quota: AccountQuota? = null, val quotaLoading: Boolean = false, val quotaError: String? = null,
-    val approvals: List<PendingApproval> = emptyList(),
+    val approvals: List<PendingApproval> = emptyList(), val prompts: List<CodexPrompt> = emptyList(),
     val draftRevision: String = "", val editorLoading: Boolean = false,
     val editorError: String? = null, val recoveredQueue: JSONObject? = null,
     val queueError: String? = null, val stopping: Boolean = false,
@@ -198,7 +199,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // read/refresh must restart even when the background visit lasted one frame.
         if (mutable.value.recoveryPhase == RecoveryPhase.Ready && !mutable.value.historyCached &&
             mutable.value.selected?.runtime != "active" && System.currentTimeMillis() - backgroundAt < 5_000) {
-            mutable.value.selected?.id?.let(::recoverReceipts)
+            mutable.value.selected?.let { checkLatestTurn(it); recoverReceipts(it.id) }
             return
         }
         recoverCurrent()
@@ -240,6 +241,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun pauseRecovery(all: Boolean = false) {
+        recovery.cancel("head")
         recovery.cancel("receipt")
         recovery.cancel("queue")
         recovery.cancel("older")
@@ -304,7 +306,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 modelsLoading = false, quotaLoading = false, modelSettings = it.modelSettings?.copy(confirmed = false),
                 // Local cards die with the connection; the server keeps the request for
                 // other clients and a stale answer must never reach a new connection.
-                approvals = emptyList(),
+                approvals = emptyList(), prompts = emptyList(),
                 // Attachment drafts are memory-scoped: a reconnect does not restore them,
                 // and the file registry dies with the connection scope.
                 attachments = emptyList(), attachmentsBusy = false)
@@ -528,8 +530,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             mutable.update { it.copy(settingsNotice = null) }
             try {
                 client().call("thread/settings/update", params)
-                withTimeout(5000) { state.first { generation != epoch || selection != selectionVersion || (settingsRevisions[id] ?: 0) > revision } }
-                if (generation == epoch && selection == selectionVersion) mutable.update { it.copy(settingsNotice = "已更新会话设置，后续轮次及排队任务生效") }
+                withTimeout(5000) {
+                    state.first { ui -> generation != epoch || selection != selectionVersion ||
+                        ((settingsRevisions[id] ?: 0) > revision && choice.matchesConfirmed(ui.modelSettings)) }
+                }
+                if (generation == epoch && selection == selectionVersion) mutable.update {
+                    if (choice.matchesConfirmed(it.modelSettings)) it.copy(settingsNotice = "已更新会话设置，后续轮次及排队任务生效")
+                    else it.copy(settingsNotice = "设置已在其他客户端变化，请重新确认")
+                }
             } catch (e: RpcException) { throw e }
             catch (e: Exception) {
                 if (generation == epoch && selection == selectionVersion) mutable.update {
@@ -539,13 +547,32 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    private fun checkLatestTurn(session: SessionInfo) {
+        if (mutable.value.historyLoading || !mutable.value.foreground || !mutable.value.connected) return
+        val scope = RequestScope(epoch, selectionVersion, session.id)
+        val adapter = sessionClient()
+        fun current() = mutable.value.foreground && mutable.value.connected &&
+            scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)
+        recovery.launch("head", RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
+            "head:${session.id}", selectionVersion), ::current, failed = { /* Keep readable history. */ }) {
+            val last = adapter.latestTurn(adapter.session(session.id), timeout = 8_000)
+            if (!current() || mutable.value.historyLoading) return@launch
+            val live = mutable.value.selected ?: return@launch
+            val buffer = workspace.known(session.id)
+            if (last?.id.orEmpty() != buffer?.turnId.orEmpty() || last?.status.orEmpty() != live.lastTurnStatus ||
+                (live.runtime == "active") != (last?.status == "inProgress") || mutable.value.historyCached ||
+                (last?.status == "inProgress" && live.activeTurnId != last.id)) recoverCurrent()
+        }
+    }
+
     private fun scheduleRefresh() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             while (isActive) {
                 delay(20_000)
                 if (mutable.value.connected && mutable.value.foreground && !mutable.value.busy) {
-                    if (mutable.value.selected == null) recoverCurrent()
+                    val session = mutable.value.selected
+                    if (session == null) recoverCurrent() else checkLatestTurn(session)
                 }
             }
         }
@@ -577,7 +604,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         listSyncedAt = System.currentTimeMillis()
         // Publish the first RPC immediately. Slow per-session status queries never block navigation.
         mutable.update { state ->
-            val protected = state.approvals.mapTo(mutableSetOf()) { it.threadId } + state.pendingSessions
+            val protected = state.approvals.mapTo(mutableSetOf()) { it.threadId } + state.pendingSessions +
+                state.prompts.map { it.threadId }
             val keep = state.sessions.filter { it.runtime == "active" || it.id in protected }
             val merged = if (more) state.sessions + base else base + keep
             state.copy(sessions = merged.distinctBy { it.id }, sessionsCached = false, cursor = page.next?.token,
@@ -878,6 +906,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 state.stopping, state.historyCached)
         }
         checkTarget()
+        check(mutable.value.modelSettings?.fullAccess != false) { "当前会话的执行权限不兼容，草稿已保留" }
         val selection = selectionVersion
         val generation = epoch
         val env = mutable.value.profile.identity
@@ -1029,12 +1058,36 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(stopping = true) }
         try {
             adapter.interrupt(adapter.session(id), turn, UUID.randomUUID().toString())
-            // Keep the latch through ACK until a terminal event or fresh authoritative read.
+            if (workspace.known(id) === buffer && buffer.acknowledgeStop(turn)) checkStopped(id, turn, buffer)
         } catch (e: Exception) {
             buffer.stopFailed(turn)
             if (mutable.value.selected?.id == id && workspace.known(id) === buffer)
                 mutable.update { it.copy(stopping = buffer.stopping != null) }
             throw e
+        }
+    }
+
+    /** Poll only for the acknowledged turn. Never automatically repeat a stop. */
+    private fun checkStopped(id: String, turn: String, buffer: CodexConversation) {
+        val connection = rpc ?: return
+        val adapter = sessionClient(connection)
+        fun current() = rpc === connection && workspace.known(id) === buffer && buffer.stopping == turn &&
+            mutable.value.selected?.id == id && mutable.value.foreground
+        viewModelScope.launch {
+            for (wait in listOf(1000L, 2000L, 4000L)) {
+                delay(wait)
+                if (!current()) return@launch
+                val last = try { adapter.latestTurn(adapter.session(id), timeout = 4000) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                if (!current()) return@launch
+                if (last != null && (last.id != turn || last.status != "inProgress")) {
+                    if (last.id == turn) sync.acceptTurn(id, turn, last.status)
+                    recoverCurrent(requestFreshRead = true)
+                    return@launch
+                }
+            }
+            if (current()) recoverCurrent(requestFreshRead = true)
         }
     }
 
@@ -1096,6 +1149,21 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun answerPrompt(prompt: CodexPrompt, values: Map<String, String>) = command {
+        val s = mutable.value
+        if (!s.connected || prompt.generation != epoch || s.selected?.id != prompt.threadId ||
+            s.prompts.none { it === prompt } || prompt.sent) return@command
+        val result = prompt.response(values)
+        val token = epoch to prompt.key
+        if (!answering.add(token)) return@command
+        try {
+            client().respond(prompt.rawId, result)
+            mutable.update { state ->
+                state.copy(prompts = state.prompts.map { if (it === prompt) it.copy(sent = true) else it })
+            }
+        } finally { answering.remove(token) }
+    }
+
     private fun handle(message: JSONObject) {
         val method = message.string("method")
         val p = message.optJSONObject("params") ?: obj()
@@ -1109,7 +1177,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     state.copy(approvals = state.approvals.filterNot { it.key == approval.key } + approval)
                 }
             } else {
-                mutable.update { it.copy(error = "服务器请求交互（$method）。当前客户端不支持该交互类型；请在原终端处理该请求。") }
+                val prompt = CodexPrompt.parse(message, epoch)
+                if (prompt != null) mutable.update { state ->
+                    if (state.prompts.any { it.threadId == threadId && it.key == prompt.key }) state
+                    else state.copy(prompts = state.prompts + prompt)
+                } else mutable.update { it.copy(error = "服务器请求交互（$method），请在原终端处理。") }
             }
             return
         }
@@ -1117,7 +1189,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             // Another client answered (or the server cancelled): withdraw the card by its
             // type-sensitive request id. Never matches a differently-typed id.
             val resolvedKey = PendingApproval.keyOf(p.opt("requestId"))
-            mutable.update { it.copy(approvals = it.approvals.filterNot { it.key == resolvedKey && it.threadId == threadId }) }
+            mutable.update { state -> state.copy(
+                approvals = state.approvals.filterNot { it.key == resolvedKey && it.threadId == threadId },
+                prompts = state.prompts.filterNot { it.key == resolvedKey && it.threadId == threadId }) }
         }
         if (method == "thread/settings/updated") p.optJSONObject("threadSettings")?.let { acceptSettings(threadId, ModelSettings.parse(it)) }
         if (method == "account/rateLimits/updated") refreshQuota(fromEvent = true)

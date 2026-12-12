@@ -41,7 +41,7 @@ class CodexWorkspaceTest {
         assertTrue(c.started("B"))
         assertFalse(c.finished("A"))
         assertFalse(c.started("A"))
-        assertFalse(c.restore("A", false, stamp))
+        assertFalse(c.restore("A", "completed", stamp))
         c.changed("A", "after")
         assertEquals("", c.diff)
         assertEquals("after", c.previousDiffs["A"])

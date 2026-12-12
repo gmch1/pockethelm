@@ -14,11 +14,21 @@ data class ModelOption(val id: String, val name: String, val description: String
     }
 }
 
-data class ModelSettings(val model: String, val effort: String?, val tier: String, val confirmed: Boolean = true) {
+data class ModelSettings(val model: String, val effort: String?, val tier: String, val confirmed: Boolean = true,
+    val fullAccess: Boolean? = null) {
+    fun matchesConfirmed(actual: ModelSettings?) = actual?.confirmed == true &&
+        actual.model == model && actual.effort == effort && actual.tier == tier
+
     companion object {
         fun parse(j: JSONObject) = ModelSettings(j.string("model"),
             j.string(if (j.has("reasoningEffort")) "reasoningEffort" else "effort").ifBlank { null },
-            j.string("serviceTier").ifBlank { "default" })
+            j.string("serviceTier").ifBlank { "default" }, fullAccess = access(j))
+        private fun access(j: JSONObject): Boolean? {
+            val policy = j.string("approvalPolicy")
+            val sandbox = (j.optJSONObject("sandbox") ?: j.optJSONObject("sandboxPolicy"))?.string("type")
+            if (policy.isEmpty() || sandbox.isNullOrEmpty()) return null
+            return policy == "never" && sandbox == "dangerFullAccess"
+        }
         fun metadata(j: JSONObject) = parse(j).copy(confirmed = false)
     }
     fun request(threadId: String, models: List<ModelOption>): JSONObject {

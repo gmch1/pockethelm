@@ -65,7 +65,7 @@ internal class CodexThreadSync(
         val turnRevision = turnRevisions[id] ?: 0L
         val connection = client()
         val metadata = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false)).getJSONObject("thread")
-        val session = SessionInfo.parse(metadata)
+        var session = SessionInfo.parse(metadata)
         check(session.id == id) { "收到其他会话的历史信息" }
         // Subscribe to a thread already owned by this daemon. Merely viewing a disk-only thread never starts another engine.
         val reader = sessionClient(connection)
@@ -91,7 +91,20 @@ internal class CodexThreadSync(
         if (session.runtime == "notLoaded" && generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
             mutable.update { it.copy(modelSettings = ModelSettings.metadata(metadata)) }
         if (session.runtime != "notLoaded") refreshQueue(id)
-        val latest = reader.latestTurn(ref)
+        var latest = reader.latestTurn(ref)
+        if ((session.runtime == "active") != (latest?.status == "inProgress") &&
+            generation == epoch && version == selectionVersion && buffer.revision == turnStamp) {
+            // The two reads can straddle a turn boundary. Recheck once before
+            // granting controls. A stale idle flag is not evidence of completion.
+            val fresh = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false))
+            session = SessionInfo.parse(fresh.getJSONObject("thread"))
+            check(session.id == id) { "会话已变化，请刷新" }
+            if (session.runtime == "active" && attachment == null) {
+                reader.attach(ref)
+                refreshQueue(id)
+            }
+            latest = reader.latestTurn(ref)
+        }
         reader.history(ref, onPage = { snapshot ->
             withContext(Dispatchers.Main) {
                 if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
@@ -112,9 +125,14 @@ internal class CodexThreadSync(
                 else if (liveStatus.runtime != "active") updated = updated.copy(activeTurnId = "")
             }
         }
-        if (!buffer.restore(latest?.id.orEmpty(), updated.activeTurnId.isNotBlank(), turnStamp)) {
+        val mismatch = latest?.status == "inProgress" && updated.runtime != "active"
+        if (mismatch && buffer.revision == turnStamp && (statusRevisions[id] ?: 0L) == statusRevision) {
+            updated = updated.copy(runtime = "active", activeTurnId = "", canAcceptDirectInput = false)
+        }
+        if (!buffer.restore(latest?.id.orEmpty(), latest?.status.orEmpty(), turnStamp)) {
             val live = mutable.value.selected ?: return
-            updated = updated.copy(runtime = live.runtime, activeTurnId = live.activeTurnId, lastTurnStatus = live.lastTurnStatus)
+            updated = updated.copy(runtime = live.runtime, activeFlags = live.activeFlags,
+                activeTurnId = live.activeTurnId, lastTurnStatus = live.lastTurnStatus)
         }
         mutable.update { it.copy(selected = updated, items = buffer.items.values.toList(),
             diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
@@ -291,10 +309,11 @@ internal class CodexThreadSync(
 
     fun acceptTurn(threadId: String, id: String, status: String): Boolean {
         val buffer = workspace.thread(threadId)
+        if (status !in setOf("inProgress", "completed", "failed", "interrupted")) return false
         val active = status == "inProgress"
-        if (!active) mutable.update { state -> state.copy(approvals = state.approvals.filterNot {
-            it.threadId == threadId && it.turnId == id
-        }) }
+        if (!active) mutable.update { state -> state.copy(
+            approvals = state.approvals.filterNot { it.threadId == threadId && it.turnId == id },
+            prompts = state.prompts.filterNot { it.threadId == threadId && it.turnId == id }) }
         if (!(if (active) buffer.started(id) else buffer.finished(id))) return false
         statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1
         turnRevisions[threadId] = (turnRevisions[threadId] ?: 0L) + 1

@@ -90,6 +90,7 @@ internal class CodexConversation {
         private set
     var running: Boolean = false
         private set
+    private var stopAcknowledged = false
     var stopping: String? = null
         private set
     val diff get() = changes[turnId].orEmpty()
@@ -133,10 +134,16 @@ internal class CodexConversation {
     }
 
     /** Apply the latest-turn read only if no newer event won while the read was in flight. */
-    fun restore(id: String, active: Boolean, atRevision: Long): Boolean {
+    fun restore(id: String, status: String, atRevision: Long): Boolean {
         if (atRevision != revision) return false
         if (id.isBlank()) return !running
-        if (active) return started(id)
+        if (status == "inProgress") {
+            if (!started(id)) return false
+            // A read started after the ACK proved the same turn is still active.
+            if (stopAcknowledged && stopping == id) stopping = null
+            return true
+        }
+        if (status !in setOf("completed", "failed", "interrupted")) return false
         if (id != turnId && id in completed) return false
         if (turnId != id && turnId.isNotBlank()) retire(turnId)
         turnId = id
@@ -151,7 +158,14 @@ internal class CodexConversation {
 
     fun beginStop(id: String): Boolean {
         if (id.isBlank() || stopping != null || (turnId.isNotEmpty() && (id != turnId || !running))) return false
+        stopAcknowledged = false
         stopping = id
+        return true
+    }
+    fun acknowledgeStop(id: String): Boolean {
+        if (stopping != id) return false
+        stopAcknowledged = true
+        revision++ // An older snapshot must not release the latch.
         return true
     }
     fun stopFailed(id: String) { if (stopping == id) stopping = null }

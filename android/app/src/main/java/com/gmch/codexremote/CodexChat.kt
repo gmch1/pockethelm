@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, detail: (String, String) -> Unit) {
     val session = state.selected ?: return
+    val prompts = state.prompts.filter { it.threadId == session.id }
     val approvals = state.approvals.filter { it.threadId == session.id }
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -27,6 +28,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
     var confirmId by remember { mutableStateOf<String?>(null) }
     val status = when {
         !state.connected -> "离线"
+        prompts.any { !it.sent } -> "等待输入"
         approvals.isNotEmpty() -> "待应答"
         session.waitingForInput || session.waitingForApproval -> session.status
         state.uncertain != null && !state.sending -> "待核对"
@@ -75,14 +77,27 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             }
         }
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
+        if (prompts.isNotEmpty()) CodexPromptPanel(prompts, vm::answerPrompt)
+        else if (approvals.isEmpty() && (session.waitingForApproval || session.waitingForInput))
+            Text("请在电脑端处理当前请求", Modifier.padding(horizontal = 16.dp), color = colors.primary, fontSize = 13.sp)
         state.editorError?.let { message ->
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
                 TextButton(vm::retryEditor, enabled = !state.editorLoading) { Text("重读草稿与回执") }
             }
         }
-        if (session.canAcceptDirectInput == false && state.connected)
-            Text("此会话暂不接受直接输入，可保留草稿", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
+        if (state.connected && (session.canAcceptDirectInput == false || state.modelSettings?.fullAccess == false)) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (session.canAcceptDirectInput == false) "此会话暂不接受直接输入，可保留草稿"
+                    else "当前会话未启用完全访问与免审批，请在电脑端处理。", Modifier.weight(1f), fontSize = 12.sp)
+                TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("重新核对") }
+            }
+        }
+        if (state.stopping && state.connected) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("正在核对停止结果", Modifier.weight(1f), fontSize = 12.sp)
+            TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("刷新状态") }
+        }
         val pending = state.uncertain?.string("clientId")
         val legacy = state.uncertain?.optBoolean("fromQueue") == true
         if (pending != null && !state.sending) {
@@ -130,7 +145,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
 private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
-        canSend = session.canAcceptDirectInput != false && !state.historyCached && state.editorError == null &&
+        canSend = session.canAcceptDirectInput != false && state.modelSettings?.fullAccess != false && !state.historyCached && state.editorError == null &&
             !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
             (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
         send = { vm.send(steer = false, expected = session) },

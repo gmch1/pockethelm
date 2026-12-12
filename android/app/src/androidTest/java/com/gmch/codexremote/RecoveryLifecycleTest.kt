@@ -80,6 +80,7 @@ class RecoveryLifecycleTest {
                 selected = SessionInfo("A", "A", "/tmp/test", "", "idle", 0))
             val entered = CountDownLatch(1); val release = CountDownLatch(1); val calls = AtomicInteger()
             val bridge = FakeRpcBridge(vm)
+            bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
             bridge.scripted[if (models) "model/list" else "account/rateLimits/read"] = {
                 if (calls.incrementAndGet() == 1) { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
                 if (models) obj("data" to JSONArray().put(obj("id" to "model-X"))) else obj()

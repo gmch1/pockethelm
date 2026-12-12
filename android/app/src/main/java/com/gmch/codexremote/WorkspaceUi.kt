@@ -69,13 +69,15 @@ internal data class WorkspaceSession(val id: String, val title: String, val path
     val status: String, val updatedAt: Long, val group: String = path, val preview: String = "",
     val running: Boolean = status == "执行中", val priority: Int = 0)
 internal fun SessionInfo.workspace(cached: Boolean = false) = WorkspaceSession(id, title, cwd, project,
-    if (cached) "" else status, updatedAt * 1000, preview = preview.take(180).trim())
+    if (cached) "" else status, updatedAt * 1000, preview = preview.take(180).trim(), running = !cached && runtime == "active")
 
 internal fun UiState.directory(): List<WorkspaceSession> {
+    val input = prompts.filterNot { it.sent }.mapTo(hashSetOf()) { it.threadId }
     val waiting = approvals.filterNot { it.sent }.mapTo(hashSetOf()) { it.threadId }
     return sessions.map { info ->
         val row = info.workspace(sessionsCached || !connected)
         when {
+            info.id in input -> row.copy(status = "等待输入", priority = 3)
             info.id in waiting -> row.copy(status = "待应答", priority = 3)
             info.waitingForInput || info.waitingForApproval -> row.copy(priority = 3)
             info.id in pendingSessions -> row.copy(status = "待核对", priority = 3)
