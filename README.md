@@ -1,6 +1,6 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.3（50）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.6（53）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
@@ -15,7 +15,7 @@
 - 两个引擎的阅读窗口分别加密缓存，每个引擎最多 32 个会话，每个窗口最多 80 条，超过七天不读取。缓存只供阅读，不恢复旧回合的控制权限。未确认请求和草稿单独保存。
 - [设计、回归用例与验证边界](docs/tasks/2026-12-13-pockethelm-v2.md)。
 
-### 2.0.6 本地候选版
+### 2.0.6 商店更新
 
 - **升级前**请先处理旧版未发送的草稿和待核对消息。升级后可继续使用原配对。目录、会话及草稿按环境隔离，处理后的未发送图片加密存放，读取或写入时清理超过 24 小时或总容量超过 96 MiB 的草稿图片。
 - **会话列表**支持接收其他客户端的目录变更、跨会话待办、已读管理和本地置顶。归档后可在列表菜单恢复。归档不会用删除代替。

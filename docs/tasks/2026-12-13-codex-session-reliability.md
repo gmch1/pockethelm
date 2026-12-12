@@ -1,6 +1,6 @@
 # PocketHelm 安卓端 Codex 调整方案与实施记录
 
-状态：已实现，完成本地验证，未发布商店
+状态：2.0.6（53）已发布至商店
 
 ## 需求与验收
 
@@ -168,4 +168,9 @@
 - 2026-12-13 验证 `./gradlew --offline --max-workers=2 -PpockethelmPreview=false -PpockethelmTestBuildType=release :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest`。213 项 JVM 用例，212 通过、0 失败，1 项 SshIntegrationTest 因缺独立测试配置跳过。Lint 0 错误、12 警告。Android 测试 APK 仅编译，未安装、未跑真机，未验证覆盖升级后的配对和 UI。
 - 以首轮相同算法核对 android 与 scripts 共 165 项，快照 SHA-256 为 `a02317601b548c73023b7674887955f61b323c64519381163121b27816579e8d`。生产包 `artifacts/PocketHelm-2.0.6.apk` 版本 53，SHA-256 为 `fed88f4c49631ab57cca76e3949ee44d06b42f457af644910a265becc0c5930f`。签名证书为 `54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5`，与商店版相符，应用 ID com.gmch.codexremote，非 debuggable。测试包 SHA-256 为 `93e12cf073b858ef05a166e8f09b8150e0e2df4945173f824f24a9ea5f203160`。
 - 通过正式编译出的 WebSocketTunnel 对本机 App Server 发起只读检查。当前任务文档及 16,295,461 字节 APK 经 fs/readFile 返回、解码并逐字节比对通过。未实测 Android 文件选择器及低内存设备的大文件传输。私有证据目录 `~/.local/state/pockethelm/adjustments-next/`，包括 final-build.log、modes.log、rpc.log、file-check.log。
-- 本轮按调整后的范围完成，未向商店上传。保留现有配对配置和设备身份数据，旧版草稿、待核对记录与缓存不迁移。安装前应先处理未发送内容。
+- 本地交付阶段按调整后的范围完成。保留现有配对配置和设备身份数据，旧版草稿、待核对记录与缓存不迁移。安装前应先处理未发送内容。
+
+### 2.0.6 商店发布
+
+- 2026-12-13 05:41（北京时间）原商店条目从 2.0.3（50）更新至 2.0.6（53）。沿用 f9de531b 对应的已验证生产包，发布前复核源码快照、包名、非调试标记、签名和 SHA-256。商店回执与更新说明一致，已提示用户升级前处理旧草稿和待核对消息。
+- 公开 v1、v2 索引及签名验证通过，商店推荐版本为 2.0.6。公开下载的 APK 与本地生产包逐字节相同，签名与 2.0.3 一致。按用户要求未做真机覆盖升级测试。发布证据保存在仓库外的 `~/.local/state/pockethelm/release-2.0.6/`。
