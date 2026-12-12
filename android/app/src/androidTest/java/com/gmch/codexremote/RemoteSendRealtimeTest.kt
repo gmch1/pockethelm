@@ -19,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,9 +74,13 @@ class RemoteSendRealtimeTest {
 
     /** Returns false on timeout so tests can assert the wait instead of hanging. */
     private suspend fun await(timeoutMs: Long = 15_000, test: (UiState) -> Boolean): Boolean =
-        withTimeout(timeoutMs) {
+        withTimeoutOrNull(timeoutMs) {
             while (!test(vm.state.value)) delay(20)
             true
+        } ?: with(vm.state.value) {
+            error("Await timeout: selected=${selected?.id} sending=$sending busy=$busy history=$historyLoading " +
+                "pending=${uncertain != null} editor=$editorLoading phase=$recoveryPhase " +
+                "outgoing=${outgoing.map { it.state }} rows=${items.size} error=$error")
         }
 
     /** Scripts the idle-thread send flow; returns the reference carrying the clientUserMessageId. */
@@ -153,7 +158,8 @@ class RemoteSendRealtimeTest {
         instrumentation.runOnMainSync { vm.send(false) }
         assertTrue(await { !it.busy && it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.ACCEPTED })
         assertEquals("已接收", vm.state.value.outgoing[0].receipt)
-        assertEquals("历史读取失败", vm.state.value.historyError)
+        // The detail reader posts the inline error before recovery publishes its terminal state.
+        assertTrue(await { it.recoveryPhase == RecoveryPhase.Failed && it.historyError == "历史读取失败" })
         assertNull(vm.state.value.uncertain)
         assertFalse(vm.state.value.sending)
         assertFalse(vm.state.value.error.isNullOrBlank())
@@ -209,7 +215,8 @@ class RemoteSendRealtimeTest {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "任务Q")
             }))
             assertTrue(await { it.draft == "任务Q" })
-            assertComposerAction("发送消息", "停止执行")
+            composerNode("独立停止") { it.contentDescription?.toString() == "停止执行" && it.isEnabled }
+            composerNode("排队发送") { it.contentDescription?.toString() == "发送消息" && it.isEnabled }
             clickComposerAction("发送消息")
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
 
@@ -251,7 +258,7 @@ class RemoteSendRealtimeTest {
 
     private suspend fun composerNode(label: String, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null) return null
+            if (node == null || !node.refresh()) return null
             if (node.isVisibleToUser && matches(node)) return node
             for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
             return null
@@ -259,11 +266,22 @@ class RemoteSendRealtimeTest {
         var found: AccessibilityNodeInfo? = null
         withTimeoutOrNull(8_000) {
             while (found == null) {
+                instrumentation.waitForIdleSync()
                 found = find(instrumentation.uiAutomation.rootInActiveWindow)
                 if (found == null) delay(100)
             }
         }
-        assertNotNull("找不到可用的控件：$label", found)
+        if (found == null) {
+            val ui = state.value
+            instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+                java.io.File(instrumentation.targetContext.cacheDir, "composer-error.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+                bitmap.recycle()
+            }
+            org.junit.Assert.fail("找不到可用的控件 $label, busy=${ui.busy}, sending=${ui.sending}, draftSize=${ui.draft.length}, " +
+                "active=${ui.selected?.runtime}, pending=${ui.uncertain != null}, connected=${ui.connected}")
+        }
         return checkNotNull(found)
     }
 
@@ -320,6 +338,31 @@ class RemoteSendRealtimeTest {
         } finally {
             resumeGate.countDown()
         }
+    }
+
+    @Test fun migratingLegacyDraftDoesNotLoseIdenticalRetypedTextOnAck() = runBlocking {
+        freshViewModel()
+        vault().put(remoteKey("draft", "s1"), "任务R")
+        state.value = UiState()
+        instrumentation.runOnMainSync { vm.openThread(SessionInfo("s1", "测试", "/tmp/remote", "", "idle", 0)) }
+        assertTrue(await { !it.editorLoading && it.draftRevision.isNotBlank() })
+        val oldRevision = vm.state.value.draftRevision
+        val sent = CountDownLatch(1)
+        val ack = CountDownLatch(1)
+        try {
+            scriptTurnStart(turnGate = ack, turnEntered = sent)
+            instrumentation.runOnMainSync {
+                state.value = state.value.copy(connected = true, foreground = true)
+                vm.send()
+            }
+            assertTrue(sent.await(6, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync { vm.draft(""); vm.draft("任务R") }
+            assertNotEquals(oldRevision, vm.state.value.draftRevision)
+            ack.countDown()
+            assertTrue(await { !it.sending && it.uncertain == null && it.items.isNotEmpty() })
+            assertEquals("任务R", vm.state.value.draft)
+            assertEquals("任务R", vault().get(remoteKey("draft", "s1")))
+        } finally { ack.countDown() }
     }
 
     @Test fun pendingReceiptRestoresUncertainBubbleAfterRestart() = runBlocking {

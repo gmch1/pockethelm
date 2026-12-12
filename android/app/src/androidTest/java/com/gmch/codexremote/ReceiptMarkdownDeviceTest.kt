@@ -46,7 +46,8 @@ class ReceiptMarkdownDeviceTest {
             withContext(Dispatchers.Main) {
                 state.value = UiState(connected=true, foreground=true, selected=SessionInfo("s","test","/test","","idle",0),
                     items=listOf(TimelineItem("answer","agentMessage","任务完成")))
-                @Suppress("UNCHECKED_CAST") val timeline = field(vm,"timeline").get(vm) as MutableMap<String,TimelineItem>
+                val timeline = (field(vm, "workspace").get(vm) as com.gmch.codexremote.application.CodexWorkspace)
+                    .thread("s").items
                 timeline["answer"] = state.value.items.single()
                 val ledger = field(vm,"outgoingLedger").get(vm) as OutgoingLedger
                 ledger.add(OutgoingKey(state.value.profile.identity,"s"),OutgoingMessage("s","command","测试问题",stateKind,precedingItemIds=emptyList()))
@@ -65,6 +66,103 @@ class ReceiptMarkdownDeviceTest {
     }
     private fun formal(client: String = "command") = obj("id" to "formal", "type" to "userMessage", "clientId" to client,
         "content" to JSONArray().put(obj("type" to "text","text" to "测试问题")))
+    @Test fun exactCompletionEvidenceSettlesDispatchedSendWhileAckIsMissing() = runBlocking {
+        fixture(OutgoingState.SENDING) { vm, state, bridge, vault ->
+            val pending = obj("clientId" to "command", "text" to "测试问题")
+            val key = OutgoingKey(state.value.profile.identity, "s")
+            vault.put("pending:${key.env}:s", pending.toString())
+            var lookups = 0
+            bridge.scripted["thread/items/list"] = {
+                lookups++
+                obj("data" to JSONArray().put(obj("item" to formal())))
+            }
+            withContext(Dispatchers.Main) {
+                @Suppress("UNCHECKED_CAST")
+                val owners = field(vm, "submitting").get(vm) as MutableMap<OutgoingKey, String>
+                owners[key] = "command"
+                state.value = state.value.copy(sending = true, uncertain = pending)
+                event(vm, obj("method" to "turn/completed", "params" to obj("threadId" to "s",
+                    "turn" to obj("id" to "t", "status" to "completed"))))
+            }
+            until { state.value.outgoing.singleOrNull()?.confirmedItem != null }
+            assertEquals(1, lookups)
+            assertNull(state.value.uncertain)
+            assertFalse(state.value.sending)
+            assertNull(vault.get("pending:${key.env}:s"))
+        }
+    }
+
+    @Test fun queueEvidenceIndependentlySettlesWhenHistoryFails() = runBlocking {
+        fixture(OutgoingState.UNCERTAIN) { vm, state, bridge, vault ->
+            val meta = obj("thread" to obj("id" to "s", "cwd" to "/test", "status" to obj("type" to "active")))
+            bridge.scripted["thread/read"] = { meta }
+            bridge.scripted["thread/resume"] = { meta }
+            bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+            bridge.scripted["thread/items/list"] = { throw FakeRpcBridge.FakeRpcError(-32000, "unavailable") }
+            bridge.scripted["thread/queue/list"] = { obj("data" to JSONArray().put(obj("id" to "q",
+                "clientUserMessageId" to "command", "input" to messageInput("", listOf("/tmp/hidden.jpg"))))) }
+            withContext(Dispatchers.Main) { vm.retryHistory() }
+            until { state.value.uncertain == null && state.value.recoveryPhase == RecoveryPhase.Failed }
+            assertEquals("[图片]", state.value.queue.single().text)
+            assertNull(vault.get("pending:${state.value.profile.identity}:s"))
+        }
+    }
+
+    @Test fun exactHistoryUnlocksDraftEvenIfQueueFails() = runBlocking {
+        fixture(OutgoingState.UNCERTAIN) { vm, state, bridge, vault ->
+            val meta = obj("thread" to obj("id" to "s", "cwd" to "/test", "status" to obj("type" to "idle")))
+            bridge.scripted["thread/read"] = { meta }
+            bridge.scripted["thread/resume"] = { meta }
+            bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+            bridge.scripted["thread/items/list"] = { obj("data" to JSONArray().put(obj("item" to formal()))) }
+            bridge.scripted["thread/queue/list"] = { throw FakeRpcBridge.FakeRpcError(-32000, "queue unavailable") }
+            withContext(Dispatchers.Main) { vm.retryHistory() }
+            until { state.value.queueError != null && state.value.uncertain == null }
+            assertEquals("command", state.value.items.single().clientId)
+            assertNull(state.value.uncertain)
+            assertNull(state.value.historyError)
+            assertNull(vault.get("pending:${state.value.profile.identity}:s"))
+        }
+    }
+
+    @Test fun lateConfirmationOnlyClearsOriginalAttachmentAndRevision() = runBlocking {
+        fixture(OutgoingState.UNCERTAIN) { vm, state, _, vault ->
+            val image = ChatAttachment.new(byteArrayOf(1), "submitted")
+            val next = ChatAttachment.new(byteArrayOf(2), "new")
+            val path = ImagePolicy.codexPath(image.id)
+            val pending = state.value.uncertain!!.put("imagePaths", JSONArray().put(path)).put("draftRevision", "old")
+            vault.put("pending:${state.value.profile.identity}:s", pending.toString())
+            withContext(Dispatchers.Main) {
+                vm.draft("测试问题") // same wording, different editor revision
+                state.value = state.value.copy(attachments = listOf(image, next))
+                val user = formal().apply { getJSONArray("content").put(imageInput(path)) }
+                event(vm, obj("method" to "item/completed", "params" to obj("threadId" to "s", "item" to user)))
+            }
+            until { state.value.uncertain == null }
+            assertEquals("测试问题", state.value.draft)
+            assertEquals(listOf(next.id), state.value.attachments.map { it.id })
+        }
+    }
+
+    @Test fun lateDiffAndCompletionAreScopedToTheirOwnTurn() = runBlocking {
+        fixture(OutgoingState.SENDING) { vm, state, _, _ ->
+            withContext(Dispatchers.Main) {
+                fun turn(id: String, status: String) = obj("threadId" to "s", "turn" to obj("id" to id, "status" to status))
+                fun diff() = event(vm, obj("method" to "turn/diff/updated",
+                    "params" to obj("threadId" to "s", "turnId" to "A", "diff" to "A diff")))
+                event(vm, obj("method" to "turn/started", "params" to turn("A", "inProgress")))
+                diff()
+                assertEquals("A diff", state.value.diff)
+                event(vm, obj("method" to "turn/started", "params" to turn("B", "inProgress")))
+                diff()
+                event(vm, obj("method" to "turn/completed", "params" to turn("A", "completed")))
+                assertEquals("B", state.value.selected!!.activeTurnId)
+                assertEquals("", state.value.diff)
+                assertEquals("A diff", state.value.previousDiffs["A"])
+            }
+        }
+    }
+
     @Test fun completionRecoversOffWindowUserMessageWithoutTailReceipt() = runBlocking {
         fixture(OutgoingState.ACCEPTED) { vm,state,bridge,_ ->
             var reads = 0

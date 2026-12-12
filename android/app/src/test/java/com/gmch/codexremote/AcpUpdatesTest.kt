@@ -86,14 +86,18 @@ class AcpUpdatesTest {
         assertFalse(fresh.sawOutput)
     }
 
-    @Test fun configOptionUpdateParsesIntoOptionState() {
-        val update = update("config_option_update", "id" to "reasoning_effort", "currentValue" to "high",
+    @Test fun catalogChangeIsACompleteSnapshotIncludingRemovals() {
+        val effort = obj("id" to "reasoning_effort", "currentValue" to "high",
             "options" to JSONArray().put(obj("value" to "high", "name" to "High")))
-        val option = DshConfigOptions.parseOne(update)!!
+        fun snapshot(items: JSONArray) = DshConfigOptions.snapshot(update("config_option_update", "configOptions" to items))
+        val option = snapshot(JSONArray().put(effort))!!.single()
         assertEquals("reasoning_effort", option.id)
-        assertEquals("high", option.currentValue)
-        assertEquals("High", option.groups.single().choices.single().label)
-        assertNull(DshConfigOptions.parseOne(update("usage_update")))
+        assertEquals("High", option.find("high")!!.label)
+        assertTrue(snapshot(JSONArray())!!.isEmpty())
+        assertNull(snapshot(JSONArray().put(effort).put(effort)))
+        assertNull(snapshot(JSONArray().put(obj())))
+        assertNull(DshConfigOptions.snapshot(update("config_option_update", "id" to "model")))
+        assertNull(DshConfigOptions.snapshot(update("usage_update")))
     }
 
     @Test fun groupedModelOptionsParseWithProviderLabels() {

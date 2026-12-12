@@ -36,7 +36,7 @@ class DshEngineClientTest {
             if (failNextWrite && method == "session/prompt") { failNextWrite = false; throw IOException("pipe broken") }
             methods += method; this.params += params; order += "wire:$method"
             return when (method) {
-                "initialize" -> obj("protocolVersion" to 1, "agentInfo" to obj("name" to "deepseek-harness-acp", "version" to "0.2.2-rc.1"),
+                "initialize" -> obj("protocolVersion" to 1, "agentInfo" to obj("name" to "deepseek-harness-acp", "version" to "0.0.1"),
                     "agentCapabilities" to obj("promptCapabilities" to obj("image" to true),
                         "sessionCapabilities" to obj("close" to obj(), "list" to obj(), "resume" to obj())))
                 "session/list" -> when {
@@ -56,7 +56,6 @@ class DshEngineClientTest {
                         promptResponse
                     } finally { concurrentPrompts-- }
                 }
-                "session/cancel" -> obj()
                 "session/close" -> obj()
                 "session/resume" -> obj("configOptions" to configOptions())
                 "session/set_config_option" -> obj("configOptions" to configOptions(
@@ -86,7 +85,7 @@ class DshEngineClientTest {
     @Test fun handshakeValidatesProtocolVersionAndParsesCapabilities() = runBlocking {
         val fake = AcpFake(); val client = adapter(fake, mutableListOf())
         val hello = client.handshake()
-        assertEquals(1, hello.protocolVersion); assertEquals("0.2.2-rc.1", hello.agentVersion); assertTrue(hello.imagePrompt)
+        assertEquals(1, hello.protocolVersion); assertEquals("0.0.1", hello.agentVersion); assertTrue(hello.imagePrompt)
         val bad = AcpFake()
         // A mismatched server answers a different protocolVersion.
         val mismatch = object : RpcEndpoint by bad {
@@ -189,6 +188,14 @@ class DshEngineClientTest {
         withTimeout(3000) { while (synchronized(outcomes) { outcomes.isEmpty() }) delay(10) }
         val result = outcomes.single().second
         assertTrue(result is DshTurnResult.Rejected && result.code == -32602 && result.message.contains("already in flight"))
+    }
+
+    @Test fun turnErrorAfterWriteDoesNotProveRejection() = runBlocking {
+        val fake = AcpFake().apply { promptError = RpcException(-32603, "Internal error: turn failed") }
+        val outcomes = mutableListOf<Pair<String, DshTurnResult>>()
+        adapter(fake, outcomes).send(EngineMessage(ref("s1"), "cmd", "task")) {}
+        fake.releasePrompts()
+        assertTrue(outcomes.single().second is DshTurnResult.Lost)
     }
 
     @Test fun interruptSendsJsonRpcCancelForTheInFlightPromptOnly() = runBlocking {

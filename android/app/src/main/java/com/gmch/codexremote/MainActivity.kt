@@ -89,12 +89,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
     pages.SaveableStateProvider("${state.profile.resumeIdentity}:${if (chat) "chat:${state.selected!!.id}" else "tab:${if (state.tab == 2) 2 else 0}"}") {
         when {
             chat -> key(state.selected!!.id) {
-                WorkspaceScaffold(title = state.selected!!.title, subtitle = state.selected!!.project, chat = true,
-                    busy = state.busy, back = vm::back, refresh = vm::refresh,
-                    overflow = listOf("重命名会话" to { rename = true })) {
-                    WorkspaceError(state.error, vm::dismissError) { title, text -> details = title to text }
-                    ChatScreen(state, vm) { title, text -> details = title to text }
-                }
+                CodexChat(state, vm, rename = { rename = true }) { title, text -> details = title to text }
             }
             state.tab == 2 -> WorkspaceScaffold("连接", tab = state.tab, busy = state.busy, refresh = vm::refresh, selectTab = vm::tab,
                 engine = "codex" to app::selectEngine) {
@@ -103,9 +98,9 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                     app.environment, vm::connect, vm::disconnectManually)
             }
             else -> WorkspaceListPage(engine = "codex", onEngine = app::selectEngine,
-                sessions = state.sessions.map { it.workspace(state.sessionsCached || !state.connected) },
+                sessions = state.directory(),
                 connected = state.connected, busy = state.busy,
-                canCreate = state.connected && !state.busy, canOpen = state.connected && !state.busy,
+                canCreate = state.connected && !state.busy, canOpen = !state.busy,
                 open = { id -> state.sessions.find { it.id == id }?.let(vm::openThread) }, create = { newThread = true },
                 reconnect = vm::connect, refresh = vm::refresh, addProject = null,
                 error = state.error, dismissError = vm::dismissError, detail = { title, text -> details = title to text },
@@ -132,54 +127,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatScreen(state: UiState, vm: RemoteViewModel, detail: (String, String) -> Unit) {
-    val session = state.selected!!
-    var confirmUncertain by remember { mutableStateOf(false) }
-    // Only this thread's approvals render here; other threads keep their cards in state.
-    val approvals = state.approvals.filter { it.threadId == session.id }
-    var approvalSheet by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        ChatRunHeader(codexAgentRun(state.connected, session.runtime, approvals.size), session.status, state.historyCached, state.connected)
-        if (state.recoveryPhase == RecoveryPhase.Restoring) Text("正在恢复会话…", modifier = Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
-        if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
-        if (pendingProtectionVisible(state.uncertain != null, state.sending)) Surface(color = Color(0xfffaf0dc)) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("上一条消息的接收结果待核对，草稿已保留。刷新会自动核对最近历史和队列。", fontSize = 12.sp)
-                Row {
-                    TextButton(vm::refresh, enabled = state.connected && !state.busy) { Text("刷新核对") }
-                    TextButton({ confirmUncertain = true }) { Text("我已手动核对") }
-                }
-            }
-        }
-        if (confirmUncertain) AlertDialog(onDismissRequest = { confirmUncertain = false }, title = { Text("解除待核对状态") },
-            text = { Text("确认已检查会话历史和队列。解除后仍保留草稿，由你决定是否再次发送；不会自动重发。") },
-            confirmButton = { TextButton({ vm.clearUncertain(); confirmUncertain = false }) { Text("已核对，解除") } },
-            dismissButton = { TextButton({ confirmUncertain = false }) { Text("返回") } })
-        ChatTimeline("Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
-            state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
-            history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
-            removeQueued = vm::deleteQueued, dismissFailed = vm::dismissFailed)
-        ExecutionControls(state, vm)
-        val pickImage = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
-        ChatComposer(state.draft, vm::draft, state.sending,
-            state.connected && !state.busy && !state.sending && !state.attachmentsBusy && (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null,
-            vm::send,
-            attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
-            canAttach = !state.attachmentsBusy && state.attachments.size < ImagePolicy.MESSAGE_MAX && !state.sending,
-            attach = pickImage,
-            removeAttachment = vm::removeAttachment,
-            inFlight = session.runtime == "active",
-            stop = if (state.connected && !state.busy && session.activeTurnId.isNotBlank()) ({ vm.interrupt() }) else null,
-            host = state.profile.host)
-    }
-    if (approvalSheet && approvals.isNotEmpty()) {
-        CodexApprovalSheet(approvals, state.items, state.connected && !state.busy, vm::decide) { approvalSheet = false }
-    }
-}
-
-private fun approvalLabel(approvals: List<PendingApproval>): String {
+internal fun approvalLabel(approvals: List<PendingApproval>): String {
     val titles = approvals.map { approvalTitle(it.kind) }.distinct()
     return titles.singleOrNull() ?: "审批"
 }
@@ -192,7 +140,7 @@ private val decisionLabels = linkedMapOf("accept" to "允许", "acceptForSession
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun CodexApprovalSheet(
+internal fun CodexApprovalSheet(
     approvals: List<PendingApproval>, items: List<TimelineItem>, enabled: Boolean,
     decide: (PendingApproval, String) -> Unit, onDismiss: () -> Unit
 ) {

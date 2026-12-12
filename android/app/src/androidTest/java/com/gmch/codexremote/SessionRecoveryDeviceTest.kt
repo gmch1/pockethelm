@@ -1,6 +1,11 @@
 package com.gmch.codexremote
 
 import androidx.lifecycle.viewModelScope
+import android.view.accessibility.AccessibilityNodeInfo
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.test.core.app.ActivityScenario
+import com.gmch.codexremote.data.ConversationCache
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
@@ -22,7 +27,9 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class SessionRecoveryDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private class Bridge(val vm: Any) : Closeable {
+    private class Bridge(val vm: Any, val afterSubmit: Boolean = false) : Closeable {
+        var started = false
+        val interruptedTurn = AtomicReference<String>()
         val enteredA = CountDownLatch(1)
         val interrupts = java.util.concurrent.atomic.AtomicInteger()
         private val held = AtomicReference<JSONObject?>()
@@ -35,7 +42,13 @@ class SessionRecoveryDeviceTest {
             val p = request.getJSONObject("params")
             val id = p.string("threadId")
             return when (request.string("method")) {
-                "turn/interrupt" -> { interrupts.incrementAndGet(); obj() }
+                "turn/interrupt" -> { interruptedTurn.set(p.string("turnId")); interrupts.incrementAndGet(); obj() }
+                "turn/start" -> {
+                    started = true
+                    obj("turn" to obj("id" to "turn-A", "status" to "inProgress"))
+                }
+                "thread/resume" -> obj("thread" to obj("id" to id, "status" to obj("type" to "idle")),
+                    "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))
                 "thread/read" -> obj("thread" to obj("id" to id, "name" to "会话$id", "cwd" to "/tmp/recovery",
                     "status" to obj("type" to "notLoaded")))
                 else -> obj("data" to JSONArray())
@@ -50,7 +63,7 @@ class SessionRecoveryDeviceTest {
                 serverInput.bufferedReader().useLines { lines -> lines.forEach { line ->
                     val r = JSONObject(line)
                     val p = r.getJSONObject("params")
-                    if (r.string("method") == "thread/read" && p.string("threadId") == "A") {
+                    if (r.string("method") == "thread/read" && p.string("threadId") == "A" && (!afterSubmit || started)) {
                         held.set(r); enteredA.countDown()
                     } else respond(r)
                 } }
@@ -65,6 +78,111 @@ class SessionRecoveryDeviceTest {
     }
     @Suppress("UNCHECKED_CAST")
     private fun <T> state(vm: Any) = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(vm) as MutableStateFlow<T>
+
+    @Test fun openFromListSendThenStopWhilePostAckHistoryIsBlocked(): Unit = runBlocking {
+        val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }
+        val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
+        val flow = state<UiState>(vm)
+        val row = SessionInfo("A", "离线相册的首屏优化", "/tmp/gallery", "检查图片解码耗时", "idle", 1)
+        flow.value = UiState(connected = true, foreground = true, sessions = listOf(row))
+        suspend fun node(label: String): AccessibilityNodeInfo = withTimeout(8_000) {
+            fun find(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (n == null) return null
+                if (n.isVisibleToUser && n.isEnabled &&
+                    (if (label == "消息输入框") n.isEditable
+                     else n.contentDescription?.toString() == label || n.text?.toString() == label)) return n
+                for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }
+                return null
+            }
+            var element = find(instrumentation.uiAutomation.rootInActiveWindow)
+            while (element == null) { delay(60); element = find(instrumentation.uiAutomation.rootInActiveWindow) }
+            element
+        }
+        suspend fun click(label: String) {
+            withTimeout(8000) {
+                while (true) {
+                    instrumentation.waitForIdleSync()
+                    var target = node(label)
+                    while (!target.isClickable && target.parent != null) target = target.parent
+                    if (target.refresh() && target.isEnabled && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) break
+                    delay(80)
+                }
+            }
+        }
+        suspend fun type(text: String) {
+            withTimeout(8000) {
+                while (true) {
+                    instrumentation.waitForIdleSync()
+                    val input = node("消息输入框")
+                    if (input.refresh() && input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    })) break
+                    delay(80)
+                }
+                while (flow.value.draft != text) delay(20)
+            }
+        }
+        try {
+            Bridge(vm, afterSubmit = true).use { server ->
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+                    click(row.title)
+                    withTimeout(5000) { while (flow.value.selected == null || flow.value.historyLoading) delay(10) }
+                    type("检查图片解码")
+                    click("发送消息")
+                    assertTrue(server.enteredA.await(6, TimeUnit.SECONDS))
+                    assertFalse(flow.value.busy)
+                    assertEquals("turn-A", flow.value.selected?.activeTurnId)
+                    type("保留这条补充要求")
+                    node("发送消息")
+                    node("停止执行")
+                    instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+                        File(instrumentation.targetContext.cacheDir, "v2-controlled.png").outputStream().use {
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                        }
+                        bitmap.recycle()
+                    }
+                    click("停止执行")
+                    withTimeout(3000) { while (server.interrupts.get() < 1) delay(10) }
+                    withContext(Dispatchers.Main) { vm.interrupt().join() }
+                    server.rpc.call("fence", obj(), timeout = 2000)
+                    assertEquals(1, server.interrupts.get())
+                    assertEquals("turn-A", server.interruptedTurn.get())
+                    assertEquals("保留这条补充要求", flow.value.draft)
+                    assertTrue(flow.value.stopping)
+                    server.releaseA()
+                }
+            }
+        } finally {
+            withContext(Dispatchers.Main) { vm.disconnect(); vm.viewModelScope.cancel() }
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
+            app.noBackupFilesDir.deleteRecursively()
+        }
+    }
+
+    @Test fun encryptedWindowsAreIndependentAndDoNotRestoreAnActiveTurn(): Unit = runBlocking {
+        val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }
+        val cache = ConversationCache(app, Vault(app))
+        try {
+            val row = SessionInfo("A", "private-title", "/private", "", "active", 1, activeTurnId = "old-turn")
+            val old = ResumeSnapshot("env", selected = row, items = listOf(TimelineItem("id","agentMessage","private-answer")))
+            val now = System.currentTimeMillis()
+            cache.save(old, now)
+            cache.save(old.copy(items = listOf(TimelineItem("id","agentMessage","stale"))), now - 1)
+            assertNull(cache.read("other", "A"))
+            assertNull(cache.read("env", "B"))
+            val restored = cache.read("env", "A")!!
+            assertEquals("private-answer", restored.items.single().text)
+            assertEquals("", restored.selected!!.activeTurnId)
+            assertTrue(app.noBackupFilesDir.listFiles().orEmpty().any { it.name == "codex-windows.db" })
+            app.noBackupFilesDir.listFiles().orEmpty().forEach {
+                assertFalse(String(it.readBytes(), Charsets.ISO_8859_1).contains("private-answer"))
+            }
+        } finally {
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
+            app.noBackupFilesDir.deleteRecursively()
+        }
+    }
 
     @Test fun codexSwitchesWhileOldResponseIsMissingAndIgnoresItWhenItArrives() = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }

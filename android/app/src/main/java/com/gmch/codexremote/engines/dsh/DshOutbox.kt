@@ -1,7 +1,5 @@
 package com.gmch.codexremote.engines.dsh
 
-import com.gmch.codexremote.RpcException
-
 /**
  * The single serial send state machine for the dsh engine (P2 design, review R2):
  * one in-flight prompt per session — the server rejects a second with -32602 — while
@@ -37,8 +35,8 @@ internal data class DshSettlement(
 internal data class DshSettleEffect(val settlement: DshSettlement, val nextDispatch: DshDispatch?)
 
 /**
- * Terminal mapping for one dispatched prompt. dsh 0.2.2-rc.1 flattens harness
- * blocked/error outcomes into end_turn, so a zero-output end_turn is deliberately
+ * Terminal mapping for one dispatched prompt. dsh 0.3 can map blocked or externally aborted
+ * turns into end_turn, so a zero-output end_turn is deliberately
  * not called "已完成" (review R4); cancelled and max_tokens pause the queue because
  * the user must decide whether to continue.
  */

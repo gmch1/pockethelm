@@ -23,10 +23,15 @@ class Vault(context: Context) : SecretReader {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    @Synchronized fun put(name: String, value: String?) {
-        if (value == null) { check(prefs.edit().remove(name).commit()); return }
-        val bytes = encrypt(name, value.toByteArray(Charsets.UTF_8))
-        check(prefs.edit().putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()) { "无法保存本地数据" }
+    fun put(name: String, value: String?) = commitValues(mapOf(name to value))
+
+    @Synchronized internal fun commitValues(values: Map<String, String?>) {
+        val editor = prefs.edit()
+        for ((name, value) in values) {
+            if (value == null) editor.remove(name)
+            else editor.putString(name, Base64.encodeToString(encrypt(name, value.toByteArray()), Base64.NO_WRAP))
+        }
+        check(editor.commit()) { "无法保存本地数据" }
     }
     @Synchronized internal fun encrypt(name: String, value: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(name.toByteArray()) }

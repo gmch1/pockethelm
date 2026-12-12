@@ -35,7 +35,7 @@ class MessageTimeDeviceTest {
             scenario.onActivity { activity -> activity.setContent { PocketHelmTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.25f)) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        SessionRow("时间展示测试", "test", "空闲", time) {}
+                        ConversationRow(WorkspaceSession("s","时间展示测试","/test","test","空闲",time), true) {}
                         // Codex-style rows carry no per-row time; the receipt states the delivery.
                         UserBubble("这条消息何时发送？", receipt = "已接收", receiptFailed = false,
                             actions = emptyList(), truncated = false) { _, _ -> }
@@ -79,7 +79,7 @@ class MessageTimeDeviceTest {
                     "item" to obj("id" to "a", "type" to "agentMessage", "text" to "start"))))
                 handle.invoke(vm, obj("method" to "item/completed", "params" to obj("threadId" to "s", "completedAtMs" to time + 60_000,
                     "item" to obj("id" to "a", "type" to "agentMessage", "text" to "done"))))
-                @Suppress("UNCHECKED_CAST") val timeline = field("timeline").get(vm) as Map<String, TimelineItem>
+                val timeline = (field("workspace").get(vm) as com.gmch.codexremote.application.CodexWorkspace).thread("s").items
                 assertEquals(time, timeline.getValue("a").timestampMs)
             }
         } finally {

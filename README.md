@@ -1,10 +1,19 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。当前发布版本 0.4.31，协议按 Codex CLI 0.165.0 验证。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.0（47）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
 任务默认 YOLO，支持应答其他客户端触发的审批；不提供推送或手机后台服务。进入前台连接并刷新，退出前台断开手机连接；任务继续在开发机的共享 App Server 上执行。
+
+## PocketHelm 2.0
+
+正式版可从原商店条目覆盖升级，保留原有配对、草稿和待核对记录。另有独立预览应用 PocketHelm 2，包名为 `com.gmch.codexremote.preview`。可以与正式版同时安装，首次使用需单独配对。原应用的设备身份、草稿和历史不会复制给预览包。
+
+- Codex 运行时可以继续输入或排队，停止按钮独立保留。历史、队列、审批分别同步，队列读取失败时可单独重试。
+- 只用原生消息标识核对发送结果。确认后只移除对应草稿版本和该次提交的图片。旧轮次的差异可从对话菜单查看。
+- 两个引擎的阅读窗口分别加密缓存，每个引擎最多 32 个会话，每个窗口最多 80 条，超过七天不读取。缓存只供阅读，不恢复旧回合的控制权限。未确认请求和草稿单独保存。
+- [设计、回归用例与验证边界](docs/tasks/2026-12-13-pockethelm-v2.md)。
 
 ## 功能
 
@@ -86,6 +95,19 @@ python3 scripts/pair.py --revoke-ticket TICKET_ID
 
 ## 构建
 
+独立预览版使用同一实现和独立应用 ID。按下面的签名说明配置环境后执行：
+
+```sh
+cd android
+./gradlew -PpockethelmPreview=true -PpockethelmTestBuildType=release \
+  :app:testReleaseUnitTest :app:assembleRelease :app:assembleReleaseAndroidTest
+cd ..
+python3 scripts/android/device_test.py --preview --install \
+  --class com.gmch.codexremote.SessionRecoveryDeviceTest
+```
+
+正式包与预览包共用 Gradle 输出目录，安装前核对 applicationId。测试脚本在复制 APK 前检查两个包名。
+
 需要 JDK 21 和 Android SDK 36。通过 `ANDROID_HOME` 或不入库的 `android/local.properties` 配置 SDK。
 
 ```sh
@@ -145,7 +167,7 @@ YOLO 意味着有效设备凭据拥有执行账号的广泛能力。项目根目
 
 ## DeepSeek dsh 集成
 
-PocketHelm 提供独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。按开发机 dsh **0.2.2-rc.1**（ACP v1）验证；dsh 为 pre-1.0，升级后必须重跑协议探针与真机冒烟（`python3 scripts/dsh/probe.py` 与 `--via-jump`）。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
+PocketHelm 提供独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。仅面向 [dsh 0.3.0-rc.1 的 ACP v1](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/acp/acp/README.zh.md)。CLI 需要 Node `^24.22.3 || >=26.13.1`。升级后重跑协议检查和真机冒烟。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
 
 ```text
 手机 → 原有 SSH 链路 → forced-command dispatcher → pockethelm-dsh-v1 → acp-entry → dsh --profile acp
@@ -160,16 +182,17 @@ python3 scripts/dsh/install.py
 ```
 
 - 部署前需有一次可写 `DSH_HOME` 的 `dsh --profile acp` 首跑完成 profile 初始化；用户层 `cordis.patch.yml` 必须写完整 acp 配置（同 id 条目整体替换，不是合并），provider/model 用本机实际可用路由。
-- 既有配对设备无需重新扫码；dsh 凭据（如 token plan）留在开发机凭据服务。
+- 既有配对设备无需重新扫码。网页登录和手机 SSH 配对彼此独立。客户端不使用浏览器登录令牌。ACP 的 `agentInfo.version` 代表协议实现，开发机软件版本以 `dsh --version` 为准。
+- 已加载的会话可能不在服务端分页中，App 会合并本机活动会话并去重。恢复期间可编辑草稿，恢复成功后才允许发送、继续队列或修改设置。模型列表变更按整份 `configOptions` 刷新，选择从下一模型步骤生效，可能影响当前轮次。
 
-目前支持：平铺会话列表（服务端摘要仅 sessionId/cwd，标题由客户端从目录合成，无时间字段，不显示时间）、手输绝对路径新建会话（附最近路径）、发送并实时查看流式输出、工具一行折叠、本地串行排队（dsh 每会话仅一个在途 prompt；同会话严格 FIFO，排队项可移出/提前，跨会话互不阻塞）、打断（JSON-RPC `$/cancel_request`，服务端无 `session/cancel` 方法）、模型与推理档位按会话切换并断言服务端生效、权限请求应答（仅 allow-once/reject-once，cancelled 不视为拒绝）。
+目前支持：平铺会话列表（服务端摘要仅 sessionId/cwd，标题由客户端从目录合成，无时间字段，不显示时间）、手输绝对路径新建会话（附最近路径）、发送并实时查看流式输出、工具一行折叠、本地串行排队（dsh 每会话仅一个在途 prompt；同会话严格 FIFO，排队项可移出/提前，跨会话互不阻塞）、打断（使用 `$/cancel_request` 精确取消本机发出的在途请求，避免迟到的会话级取消影响新任务）、模型与推理档位按会话切换并断言服务端生效、权限请求应答（仅 allow-once/reject-once，cancelled 不视为拒绝）。
 
 边界：
 
-- **历史不回放**：dsh ACP 不提供回放，打开既有会话仅显示本次连接后的新活动；返回列表再进入时已见内容保留在内存投影中，断连不丢失（重启 App 后仅新活动可见）。
+- **历史不回放**：dsh ACP 不提供回放，应用恢复本机已结算的近期内容，并标明断线期间可能存在缺口。未派发和待确认的内容不会被合入历史，不能由缓存触发发送。
 - **无会话删除/重命名**：dsh 未实现 ACP delete；close 仅从进程卸载会话（磁盘保留，重连后列表可见）。真机测试的 `[测试]` 会话因此残留，属已知引擎限制。
-- 发送回执语义：断连或结果未知时进入「结果待确认」，绝不自动重发；dsh 无命令查询面，只能手动核对后解除。`end_turn` 零输出按「已结束，无输出」防御显示（服务端会把 blocked/error 压平为 end_turn）。
+- 断线时已派发的请求进入「结果待确认」，未派发的本机队列转为发送失败。即使 `session/prompt` 返回内部错误，输入仍可能留在服务端；客户端保留核对保护，暂停队列，不自动重发。无命令查询接口，只能手动核对后解除。`end_turn` 零输出按「已结束，无输出」防御显示（服务端会把 blocked/error 压平为 end_turn）。
 - 图片发送二期（能力协商值仅记录不显示入口）；额度展示、目录浏览器、usage 明细未接入。
 - ACP 面等同开发账号全权（与 Codex YOLO 同级），forced-command 路由是唯一入口约束。
 
-测试：`python3 -m unittest discover -s scripts/dsh`；协议/链路探针 `python3 scripts/dsh/probe.py`（支持 `--run-turn`、`--page-size`、`--forced-command`、`--via-jump`）。真机 `DshDeviceIntegrationTest` 覆盖配对连接、`[测试]` 会话全流程（真实回合、排队、打断、续发、切换、close 重现、投影保留）。任务记录见 `docs/tasks/2026-11-11-dsh-acp-engine.md`。
+测试：`python3 -m unittest discover -s scripts/dsh`；协议/链路探针 `python3 scripts/dsh/probe.py`（默认使用独立目录，不提交提示词。加 `--via-jump` 仅验证连接和列表，只有显式指定 `--run-turn` 才运行模型测试，事先须核实费用）。真机 `DshDeviceIntegrationTest` 覆盖配对连接、`[测试]` 会话全流程（真实回合、排队、打断、续发、切换、close 重现、投影保留）。任务记录见 `docs/tasks/2026-11-11-dsh-acp-engine.md`。

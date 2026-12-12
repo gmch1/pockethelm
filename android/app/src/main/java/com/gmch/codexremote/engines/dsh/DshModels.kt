@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Wire-facing models for the dsh ACP profile (locked: dsh 0.2.2-rc.1, ACP v1).
+ * Wire-facing models for the dsh ACP profile (dsh 0.3.0-rc.1, ACP v1).
  * The session/list summary carries only sessionId/cwd — the title is synthesized
  * client-side and there is no time field to derive, so updatedAt stays 0 and the
  * UI must not imply a last-activity time (task 2026-11-11 acceptance).
@@ -58,9 +58,12 @@ public object DshConfigOptions {
         DshConfigOption(id, option.string("currentValue"), groups)
     }
 
-    /** config_option_update payload is shaped like one option entry; unknown shapes are ignored. */
-    fun parseOne(update: JSONObject): DshConfigOption? =
-        if (update.has("id")) parse(JSONArray().put(update)).singleOrNull() else null
+    /** dsh sends the whole catalog, including removals. An empty catalog is valid. */
+    fun snapshot(update: JSONObject): List<DshConfigOption>? {
+        if (update.string("sessionUpdate") != "config_option_update") return null
+        val options = update.optJSONArray("configOptions") ?: return null
+        return parse(options).takeIf { it.size == options.length() && it.distinctBy { o -> o.id }.size == it.size }
+    }
 }
 
 /** initialize result — the only capability surface dsh ACP advertises. */

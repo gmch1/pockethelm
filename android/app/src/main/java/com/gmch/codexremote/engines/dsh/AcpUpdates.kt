@@ -86,6 +86,13 @@ internal class AcpProjection {
         else -> status.take(24)
     }
 
+    /** Initial reading history cannot contribute output to a newly running prompt. */
+    fun restore(history: List<TimelineItem>) {
+        if (items.isNotEmpty()) return
+        history.forEach { items[it.id] = it }
+        unknownSequence = items.size
+    }
+
     fun snapshot(): List<TimelineItem> = items.values.toList()
     fun clear() { items.clear(); sawOutput = false }
 }

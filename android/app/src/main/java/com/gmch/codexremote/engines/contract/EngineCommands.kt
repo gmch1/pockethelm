@@ -14,7 +14,7 @@ internal data class EngineMessage(val session: EngineSessionRef, val commandId: 
 internal data class EngineAttachment(val session: EngineSessionRef, val reference: String,
     val fileName: String, val mime: String, val bytes: Long)
 internal data class EngineReceipt(val commandId: String, val delivery: ReceiptDelivery,
-    val session: EngineSessionRef, val runId: String = "")
+    val session: EngineSessionRef, val runId: String = "", val queued: EngineQueuedMessage? = null)
 internal interface EngineCreatedSession { val session: EngineSession }
 internal data class EngineSessionSnapshot(val session: EngineSessionRef, val title: String,
     val history: HistoryPage, val running: Boolean?, val runId: String = "", val canInterrupt: Boolean = false,

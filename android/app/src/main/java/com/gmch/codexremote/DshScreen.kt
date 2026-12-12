@@ -57,8 +57,14 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                 Column(Modifier.fillMaxSize()) {
                     ChatRunHeader(dshAgentRun(state.connected, state.promptInFlight, state.permission?.sessionId == state.selected?.id),
                         if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
-                    if (state.historyHint)
-                        Text("该引擎不回放历史：仅显示本次连接后的新活动。点击关闭", fontSize = 11.sp,
+                    if (state.connected && !state.sessionReady) {
+                        if (state.selectedPhase == DshSessionPhase.Failed)
+                            TextButton(vm::retryAttach) { Text("重试恢复会话") }
+                        else Text("正在恢复会话，可先编辑草稿", fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                    if (state.historyHint && state.sessionReady)
+                        Text("仅显示本机已收到的内容，离线期间可能有缺失。点击关闭", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier
                                 .padding(horizontal = 16.dp)
                                 .clickable { vm.dismissHistoryHint() })
@@ -79,28 +85,46 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         hasMore = false, loading = false, error = null, connected = state.connected, busy = state.busy,
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },
-                        removeQueued = vm::removeQueued, promoteQueued = vm::promoteQueued,
+                        foldProcesses = true, queueLabel = "本机等待", removeQueued = vm::removeQueued,
+                        promoteQueued = if (state.sessionReady) vm::promoteQueued else null,
                         dismissFailed = vm::dismissFailed, acknowledge = vm::acknowledgeUncertain)
+                    val settings = dshComposerSettings(state.config,
+                        state.sessionReady && !state.busy && !state.configBusy) { id, value -> vm.setConfig(id, value) }
+                    if (settings.isNotEmpty()) ComposerSettingsChip(settings)
+                    val commandId = state.runningCommands[state.selected!!.id]
                     ChatComposer(state.draft, vm::draft, state.sending,
-                        state.connected && !state.busy && !state.sending && state.draft.isNotBlank() && state.outgoing.none { it.state == OutgoingState.UNCERTAIN },
+                        state.sessionReady && !state.busy && !state.sending && state.draft.isNotBlank() && state.outgoing.none { it.state == OutgoingState.UNCERTAIN },
                         vm::send,
                         inFlight = state.promptInFlight,
-                        stop = if (state.connected && !state.busy && state.promptInFlight) ({ vm.stop() }) else null,
-                        host = vm.hostLabel,
-                        settings = dshComposerSettings(state.config,
-                            state.connected && !state.busy && !state.configBusy) { id, value -> vm.setConfig(id, value) })
+                        stop = if (state.connected && !state.sending && commandId != null) ({ vm.stop(commandId) }) else null,
+                        stopping = commandId != null && commandId in state.stoppingCommands,
+                        connected = state.connected, loading = state.connected && !state.sessionReady,
+                        pending = state.outgoing.any { it.state == OutgoingState.UNCERTAIN },
+                        queueHint = "补充内容在本机等待")
                 }
             }
         }
         else -> pages.SaveableStateProvider("tab:0") {
+            val directory = state.visibleSessions
             WorkspaceListPage(engine = "dsh", onEngine = app::selectEngine,
-                sessions = state.sessions.map {
-                    WorkspaceSession(it.id, it.title, it.cwd, it.title,
-                        if (it.id in state.queuedSessions) "有本地排队" else "", 0, it.cwd)
+                sessions = directory.map { row ->
+                    val status = when {
+                        state.permissions.any { it.sessionId == row.id } -> "等待应答"
+                        row.id in state.runningSessions -> "执行中"
+                        row.id in state.queuedSessions -> "有本地排队"
+                        else -> ""
+                    }
+                    WorkspaceSession(row.id, row.title, row.cwd, row.cwd, status, 0, row.cwd,
+                        running = row.id in state.runningSessions, priority = when (status) {
+                            "等待应答" -> 3
+                            "执行中" -> 2
+                            "有本地排队" -> 1
+                            else -> 0
+                        })
                 },
                 connected = state.connected, busy = state.busy,
                 canCreate = state.connected && !state.busy, canOpen = state.connected && !state.busy,
-                open = { id -> tab = 0; state.sessions.find { it.id == id }?.let(vm::open) },
+                open = { id -> tab = 0; directory.find { it.id == id }?.let(vm::open) },
                 create = { newSession = true },
                 reconnect = vm::connect, refresh = vm::refresh, addProject = null,
                 error = state.error, dismissError = vm::dismissError,
@@ -157,8 +181,8 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
     if (showVersion) AlertDialog(onDismissRequest = { showVersion = false }, title = { Text("引擎信息") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("dsh ACP" + if (state.agentVersion.isBlank()) "" else " · ${state.agentVersion}")
-                Text("协议版本 1 · 每会话单在途任务 · 历史不回放", fontSize = 12.sp)
+                Text("DeepSeek Harness · ACP v1")
+                Text("每会话单在途任务 · 历史不回放", fontSize = 12.sp)
                 Text("图片输入能力：${if (state.imagePrompt) "已通告（发送为二期）" else "未通告"}", fontSize = 12.sp)
             }
         },

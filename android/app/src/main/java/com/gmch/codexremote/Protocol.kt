@@ -90,7 +90,12 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
 data class QueuedMessage(val id: String, val clientId: String, val text: String) {
     companion object {
         fun parse(j: JSONObject) = QueuedMessage(j.string("id"), j.string("clientUserMessageId"),
-            j.optJSONArray("input").objects().joinToString("\n") { it.string("text") })
+            j.optJSONArray("input").objects().joinToString("\n") {
+                when (it.string("type")) {
+                    "image", "localImage" -> "[图片]"
+                    else -> it.string("text").ifBlank { "[附件]" }
+                }
+            })
     }
 }
 
@@ -244,16 +249,32 @@ class RpcClient(
         val writeState = Any()
         var abandoned = false
         var writer: Deferred<Unit>? = null
-        fun abandonWrite() {
+        fun retireIncompleteWrite() {
+            if (closed || written.get()) return
+            val error = java.io.IOException("连接写入未完成，结果待确认，请重连核对")
+            fail(error)
+            onClosed(error)
+        }
+        fun abandonWrite(graceMs: Long = 0) {
             val incomplete = synchronized(writeState) {
                 abandoned = true
                 writing.get() && !written.get()
             }
-            writer?.cancel()
-            if (incomplete && !closed) {
-                val error = java.io.IOException("连接写入未完成，结果待确认，请重连核对")
-                fail(error)
-                onClosed(error)
+            val task = writer
+            if (incomplete && task != null && graceMs > 0 && !closed) {
+                // Navigation cancels a read, not its connection. A frame already in write()
+                // still owns the output mutex. Drain that one frame, never retry it or
+                // deliver its response. A blocked or failed drain must retire the channel.
+                scope.launch {
+                    withTimeoutOrNull(graceMs) { task.join() }
+                    if (!written.get()) {
+                        task.cancel()
+                        retireIncompleteWrite()
+                    }
+                }
+            } else {
+                task?.cancel()
+                if (incomplete) retireIncompleteWrite()
             }
         }
         try {
@@ -262,23 +283,20 @@ class RpcClient(
                     writer = scope.async {
                         writes.withLock {
                             withContext(Dispatchers.IO) {
+                                val frame = (obj("jsonrpc" to "2.0", "id" to id, "method" to method,
+                                    "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8)
                                 ensureActive()
                                 synchronized(writeState) {
                                     if (abandoned) throw CancellationException("请求已取消")
+                                    check(!closed) { "连接已关闭" }
                                     writing.set(true)
                                 }
-                            check(!closed) { "连接已关闭" }
-                            // jsonrpc member is mandatory in 2.0: the ACP SDK (dsh) rejects frames
-                                // without it with -32600 and an uncorrelatable null id.
-                                output.write((obj("jsonrpc" to "2.0", "id" to id, "method" to method, "params" to params).toString() + "\n").toByteArray(Charsets.UTF_8))
-                            output.flush()
-                            // Paired with abandonWrite's snapshot under the same lock: after
-                            // this point a failure is "outcome unknown", never "not sent".
-                            // The callback must stay non-blocking — it only completes latches.
-                            synchronized(writeState) {
-                                written.set(true)
-                                onDispatched?.invoke(id)
-                            }
+                                output.write(frame)
+                                output.flush()
+                                synchronized(writeState) {
+                                    written.set(true)
+                                    onDispatched?.invoke(id)
+                                }
                             }
                         }
                     }
@@ -290,7 +308,8 @@ class RpcClient(
                 if (!currentCoroutineContext().isActive) throw e
                 throw java.io.IOException("请求超时，请检查开发机连接；结果未确认的操作不会自动重试")
             } catch (e: CancellationException) {
-                abandonWrite()
+                val deadline = currentCoroutineContext()[RecoveryDeadline]
+                abandonWrite(minOf(1000L, deadline?.remainingMillis() ?: 0L))
                 throw e
             } catch (e: Exception) {
                 abandonWrite()

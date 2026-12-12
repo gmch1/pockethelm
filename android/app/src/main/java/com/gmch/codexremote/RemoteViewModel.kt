@@ -2,6 +2,12 @@ package com.gmch.codexremote
 
 import android.app.Application
 import com.gmch.codexremote.application.OutgoingLedger
+import com.gmch.codexremote.application.CodexWorkspace
+import com.gmch.codexremote.application.CodexSubmission
+import com.gmch.codexremote.application.CodexDispatch
+import com.gmch.codexremote.application.CodexThreadSync
+import com.gmch.codexremote.data.CodexEditorStore
+import com.gmch.codexremote.data.ConversationCache
 import android.net.Uri
 import com.gmch.codexremote.app.EnvironmentStore
 import com.gmch.codexremote.app.EnvironmentController
@@ -11,8 +17,6 @@ import com.gmch.codexremote.engines.codex.CodexAttachment
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.contract.EngineOrigin
 import com.gmch.codexremote.engines.contract.SessionQuery
-import com.gmch.codexremote.engines.contract.HistoryCursor
-import com.gmch.codexremote.engines.presentationItem
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -48,6 +52,10 @@ data class UiState(
     val modelSettings: ModelSettings? = null, val settingsNotice: String? = null,
     val quota: AccountQuota? = null, val quotaLoading: Boolean = false, val quotaError: String? = null,
     val approvals: List<PendingApproval> = emptyList(),
+    val draftRevision: String = "", val editorLoading: Boolean = false,
+    val queueError: String? = null, val stopping: Boolean = false,
+    val pendingSessions: Set<String> = emptySet(),
+    val previousDiffs: Map<String, String> = emptyMap(),
     val attachments: List<ChatAttachment> = emptyList(), val attachmentsBusy: Boolean = false
 )
 
@@ -76,7 +84,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val settingsRevisions = mutableMapOf<String, Long>()
     private var epoch = 0
     private var selectionVersion = 0
-    private val timeline = LinkedHashMap<String, TimelineItem>()
+    private val workspace = CodexWorkspace()
+    private val timeline get() = workspace.thread(checkNotNull(mutable.value.selected).id).items
+    private val editors = CodexEditorStore(vault)
+    private val windows = ConversationCache(app, vault)
+    private var editorRead: Job? = null
+    private val submitting = mutableMapOf<OutgoingKey, String>()
+    private val answering = mutableSetOf<Pair<Int, String>>()
+    private fun address(id: String) = CodexEditorStore.Address(localKey("draft", id), localKey("pending", id))
     private val imageProcessor by lazy { ImageProcessor(app) }
     private val attachmentSerial = java.util.concurrent.atomic.AtomicLong(0)
     // attachmentId -> dev-machine path written this scope. A retried batch reuses its path.
@@ -84,19 +99,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // Ids whose message may already reference the file (dispatch started, outcome known or
     // unknown): never fs/remove'd. Once a send settles, entries leave writtenFiles instead.
     private val protectedIds = HashSet<String>()
-    private val statusRevisions = mutableMapOf<String, Long>()
-    private val turnRevisions = mutableMapOf<String, Long>()
     // Locally-sent messages awaiting reconciliation, keyed by environment identity + session
     // so a profile switch or a conversation switch never leaks records across.
     private val outgoingLedger = OutgoingLedger(::publishOutgoing)
     private val outgoingBySession = outgoingLedger.records
-    private var paintJob: Job? = null
     private val cache = ResumeCache(app, "codex")
     private val restoreJob: Job
     private var backgroundJob: Job? = null
     private var statusJob: Job? = null
     private var listVersion = 0
     internal val recovery = SessionRecovery(viewModelScope)
+    private val sync = CodexThreadSync(viewModelScope, mutable, workspace, recovery, outgoingLedger,
+        { rpc }, ::sessionClient, { epoch }, { selectionVersion }, ::acceptSettings, ::reconcilePending)
     private var manuallyDisconnected = false
     private val pausedAux = mutableSetOf<String>()
     private var backgroundAt = 0L
@@ -122,12 +136,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 openThread(session)
                 timeline.clear(); restored.items.forEach { timeline[it.id] = it }
                 mutable.update { it.copy(items = restored.items, tab = restored.tab, historyCached = true, historyError = null) }
+                editorRead?.join()
             }
         }
         viewModelScope.launch {
             restoreJob.join()
             state.map { if (it.saved) ResumeSnapshot.codex(it) else null }.distinctUntilChanged().conflate().collect { snapshot ->
-                if (snapshot != null) try { cache.write(snapshot) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                if (snapshot != null) try {
+                    cache.write(snapshot)
+                    windows.save(snapshot)
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                 delay(500) // Bound disk writes while still checkpointing a continuous response stream.
             }
         }
@@ -183,9 +201,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** One current detail target; list refreshes cannot swallow a selected-session read. */
-    private fun recoverCurrent(): Job? {
+    private var detailDirty = false
+    private fun recoverCurrent(afterWrite: Boolean = false): Job? {
         if (!mutable.value.connected) return null
         val session = mutable.value.selected
+        if (afterWrite && session != null) detailDirty = true
         val target = RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
             session?.id ?: "list", selectionVersion)
         fun current() = epoch == target.generation && selectionVersion == target.selection &&
@@ -198,7 +218,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 error = e.message) } },
             finished = { mutable.update { it.copy(historyLoading = false,
                 recoveryPhase = if (it.recoveryPhase == RecoveryPhase.Failed) it.recoveryPhase else RecoveryPhase.Ready) } }) {
-            if (session != null) loadThreadGuarded(session.id)
+            if (session != null) {
+                editorRead?.join()
+                // A write ACK may race an earlier refresh. Coalesce invalidations without
+                // cancelling a frame that has already started writing on the shared RPC.
+                while (current()) {
+                    detailDirty = false
+                    sync.loadThreadGuarded(session.id)
+                    if (!detailDirty) break
+                }
+            }
             else {
                 loadSessions(false)
                 if (mutable.value.projects.isEmpty() || System.currentTimeMillis() - projectsSyncedAt > 60_000) loadProjects()
@@ -208,6 +237,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pauseRecovery(all: Boolean = false) {
         recovery.cancel("receipt")
+        recovery.cancel("queue")
+        recovery.cancel("older")
         if (all) {
             pausedAux += recovery.activeLanes().filter { it == "aux:refreshModels" || it == "aux:refreshQuota" || it == "aux:session-status" }
             recovery.cancelAll()
@@ -242,6 +273,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun disconnect(reason: String = "已断开 · 执行保留在开发机") {
         epoch++
+        workspace.disconnect()
+        sync.reset()
+        submitting.clear()
+        answering.clear()
         attachmentSerial.incrementAndGet()
         backgroundJob?.cancel(); backgroundJob = null; statusJob?.cancel()
         connectionJob?.cancel(); connectionJob = null; refreshJob?.cancel()
@@ -255,7 +290,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // A request still in flight loses its channel: the outcome is unknown, never a failure.
         outgoingBySession.keys.toList().forEach { markOutgoingUncertain(it) }
         mutable.update {
-            it.copy(connected = false, busy = false, sending = false, historyLoading = false, recoveryPhase = RecoveryPhase.Cached,
+            it.copy(connected = false, busy = false, sending = false, stopping = false, queue = emptyList(),
+                queueError = null, historyLoading = false, recoveryPhase = RecoveryPhase.Cached,
                 selected = it.selected?.copy(runtime = "notLoaded", activeTurnId = "", lastTurnStatus = ""),
                 // A session opened but never loaded must not fall back to the new-thread empty state.
                 historyError = if (it.selected != null && it.items.isEmpty() && it.historyLoading)
@@ -282,9 +318,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             disconnect()
             appliedEnvironmentRevision = next.revision
             if (profileChanged) {
-                selectionVersion++; timeline.clear(); outgoingBySession.clear()
+                selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
                 mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
                     projects = emptyList(), cursor = null, draft = "", uncertain = null, diff = "",
+                    previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
                     modelSettings = null, settingsNotice = null, quota = null, quotaError = null) }
             }
@@ -521,8 +558,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         listSyncedAt = System.currentTimeMillis()
         // Publish the first RPC immediately. Slow per-session status queries never block navigation.
-        mutable.update { state -> state.copy(sessions = (if (more) state.sessions + base else base).distinctBy { it.id },
-            sessionsCached = false, cursor = page.next?.token, lastSync = listSyncedAt) }
+        mutable.update { state ->
+            val protected = state.approvals.mapTo(mutableSetOf()) { it.threadId } + state.pendingSessions
+            val keep = state.sessions.filter { it.runtime == "active" || it.id in protected }
+            val merged = if (more) state.sessions + base else base + keep
+            state.copy(sessions = merged.distinctBy { it.id }, sessionsCached = false, cursor = page.next?.token,
+                lastSync = listSyncedAt)
+        }
         refreshSessionStatuses(base, connection, generation, request)
     }
 
@@ -536,11 +578,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             coroutineScope {
             base.filter { it.lastTurnStatus.isBlank() || it.runtime == "active" }.map { session -> launch {
                 semaphore.withPermit {
-                    val revision = turnRevisions[session.id] ?: 0L
+                    val revision = sync.turnRevision(session.id)
                     try {
                         val reader = sessionClient(connection)
                         val last = reader.latestTurn(reader.session(session.id), timeout = 10_000)
-                        if (generation == epoch && request == listVersion && revision == (turnRevisions[session.id] ?: 0L))
+                        if (generation == epoch && request == listVersion && revision == (sync.turnRevision(session.id)))
                             mutable.update { state -> state.copy(sessions = state.sessions.map { current ->
                                 if (current.id == session.id && current.updatedAt == session.updatedAt) current.copy(
                                     lastTurnStatus = last?.status.orEmpty(),
@@ -565,160 +607,93 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openThread(session: SessionInfo) {
         pauseRecovery()
-        selectionVersion++
-        timeline.clear()
+        editorRead?.cancel()
+        val selection = ++selectionVersion
         discardAttachmentDraft("切换会话")
-        val outKey = OutgoingKey(mutable.value.profile.identity, session.id)
-        // Re-entering a thread with a request still in flight must show 发送中 again —
-        // otherwise the settled-protection banner would appear for an unsettled send.
-        val inFlight = outgoingBySession[outKey]?.any { it.state == OutgoingState.SENDING } == true
-        // Offline there is no request in flight, so never fake a loading spinner.
-        mutable.update { it.copy(selected = session, tab = 0, historyCached = false, items = emptyList(), historyCursor = null, queue = emptyList(), diff = "", modelSettings = null, settingsNotice = null,
-            historyLoading = mutable.value.connected && !inFlight,
-            historyError = if (mutable.value.connected) null else "离线缓存 · 重连后加载会话内容",
-            sending = inFlight,
-            draft = vault.get(localKey("draft", session.id)).orEmpty(),
-            uncertain = vault.get(localKey("pending", session.id))?.let(::JSONObject),
-            outgoing = (outgoingBySession[outKey] ?: emptyList()).toList()) }
-        // A persisted pending receipt restores its 待确认 bubble after a restart/return —
-        // but never over an existing record: an in-flight SENDING, or a settled
-        // ACCEPTED/FAILED receipt, must not be downgraded by replaying the old receipt.
-        mutable.value.uncertain?.let { receipt ->
-            val clientId = receipt.string("clientId")
-            if (clientId.isNotBlank()) {
-                val key = OutgoingKey(mutable.value.profile.identity, session.id)
-                // Restore only when no record with this id exists (fresh map after restart);
-                // an in-flight SENDING or a settled receipt must never be downgraded.
-                if (outgoingBySession[key]?.any { it.clientId == clientId } != true)
-                    addOutgoing(key, OutgoingMessage(session.id, clientId,
-                        receipt.string("text"), OutgoingState.UNCERTAIN, createdAt = messageTimestamp(receipt.opt("submittedAtMs"))))
+        val id = session.id
+        val profile = mutable.value.profile
+        val key = OutgoingKey(profile.identity, id)
+        val buffer = workspace.thread(id)
+        val protected = mutable.value.approvals.mapTo(mutableSetOf()) { it.threadId }
+        workspace.trim(id, protected)
+        val inFlight = key in submitting
+        mutable.update { it.copy(selected = session, tab = 0, items = buffer.items.values.toList(),
+            historyCached = buffer.items.isNotEmpty(), historyCursor = buffer.cursor, queue = buffer.queue,
+            queueError = null, diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
+            modelSettings = null, settingsNotice = null, historyLoading = it.connected,
+            historyError = if (it.connected) null else "离线缓存 · 重连后加载会话内容",
+            draft = "", draftRevision = "", editorLoading = true, uncertain = null, sending = inFlight,
+            outgoing = outgoingBySession[key].orEmpty().toList()) }
+        fun current() = selectionVersion == selection && mutable.value.profile == profile
+        val location = address(id)
+        editorRead = viewModelScope.launch {
+            try {
+                val editor = editors.load(location)
+                if (!current()) return@launch
+                mutable.update { state -> state.copy(
+                    draft = if (state.draftRevision.isBlank()) editor.text else state.draft,
+                    draftRevision = state.draftRevision.ifBlank { editor.revision },
+                    editorLoading = false, uncertain = editor.pending,
+                    pendingSessions = if (editor.pending != null) state.pendingSessions + id else state.pendingSessions - id) }
+                editor.pending?.let {
+                    val restored = CodexSubmission.restore(it)
+                    if (restored.clientId.isNotBlank() && outgoingBySession[key].orEmpty().none { row -> row.clientId == restored.clientId }) {
+                        val label = listOf(restored.text, List(restored.attachmentIds.size) { "[图片]" }.joinToString(" "))
+                            .filter(String::isNotBlank).joinToString(" ")
+                        addOutgoing(key, OutgoingMessage(id, restored.clientId, label, OutgoingState.UNCERTAIN,
+                            createdAt = restored.submittedAt))
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (current()) mutable.update { it.copy(error = "读取本地草稿和回执失败，重新打开会话后再发送") }
             }
+        }
+        if (mutable.value.saved && buffer.items.isEmpty()) viewModelScope.launch {
+            val cached = runCatching { windows.read(profile.resumeIdentity, id) }.getOrNull() ?: return@launch
+            if (!current() || buffer.items.isNotEmpty() || (!mutable.value.historyLoading && mutable.value.connected)) return@launch
+            cached.items.forEach { buffer.items[it.id] = it }
+            mutable.update { it.copy(items = cached.items, historyCached = true) }
         }
         if (mutable.value.connected) recoverCurrent()
     }
     fun retryHistory() { recoverCurrent() }
-    // Only the first history of an empty session reports inline loading; refreshing an
-    // already-loaded session keeps its messages visible instead of flashing a spinner.
-    private suspend fun loadThreadGuarded(id: String) {
-        val scope = RequestScope(epoch, selectionVersion, id)
-        if (mutable.value.selected?.id == id && mutable.value.items.isEmpty())
-            mutable.update { it.copy(historyLoading = true, historyError = null) }
-        try {
-            loadThread(id)
-        } catch (e: CancellationException) { throw e } catch (t: Throwable) {
-            if (scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) && mutable.value.items.isEmpty())
-                mutable.update { it.copy(historyLoading = false, historyError = t.message ?: "加载会话内容失败") }
-            throw t
-        }
-    }
-    fun back() { pauseRecovery(); selectionVersion++; discardAttachmentDraft("返回列表"); mutable.update { it.copy(selected = null, items = emptyList(), queue = emptyList(), draft = "", uncertain = null, diff = "", historyLoading = false, historyError = null, sending = false, outgoing = emptyList(), attachments = emptyList(), attachmentsBusy = false) }; timeline.clear() }
-
-    private suspend fun loadThread(id: String) {
-        val version = selectionVersion
-        val generation = epoch
-        val baseline = timeline.toMap()
-        val statusRevision = statusRevisions[id] ?: 0L
-        val turnRevision = turnRevisions[id] ?: 0L
-        val connection = client()
-        val metadata = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false)).getJSONObject("thread")
-        val session = SessionInfo.parse(metadata)
-        // Subscribe to a thread already owned by this daemon. Merely viewing a disk-only thread never starts another engine.
-        val attachment = if (session.runtime != "notLoaded") resumeSettings(id, connection) else null
-        if (attachment?.unmaterialized == true) {
-            if (generation != epoch || version != selectionVersion || mutable.value.selected?.id != id) return
-            val live = mutable.value.selected!!
-            val empty = SessionInfo.parse(attachment.response.getJSONObject("thread"))
-            val updated = if ((statusRevisions[id] ?: 0L) == statusRevision) empty else empty.copy(
-                runtime = live.runtime, lastTurnStatus = live.lastTurnStatus, activeTurnId = live.activeTurnId)
-            mutable.update { it.copy(selected = updated, items = timeline.values.toList(), historyCursor = null,
-                historyLoading = false, historyError = null, historyCached = false,
-                modelSettings = it.modelSettings ?: ModelSettings.metadata(metadata), lastSync = System.currentTimeMillis()) }
-            reconcilePending(id); reconcileOutgoing(id)
-            return
-        }
-        if (session.runtime == "notLoaded" && generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
-            mutable.update { it.copy(modelSettings = ModelSettings.metadata(metadata)) }
-        val reader = sessionClient(connection)
-        val ref = reader.session(id)
-        val latest = reader.latestTurn(ref)
-        reader.history(ref, onPage = { snapshot ->
-            withContext(Dispatchers.Main) {
-                if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
-                    applyHistorySnapshot(timeline, snapshot.items.map { it.presentationItem() }, baseline)
-                    mutable.update { it.copy(items = timeline.values.toList(), historyCursor = snapshot.next?.token) }
-                }
-            }
-        })
-        if (generation != epoch || mutable.value.selected?.id != id || version != selectionVersion) return
-        var updated = session.copy(model = mutable.value.modelSettings?.model ?: session.model, lastTurnStatus = latest?.status.orEmpty(),
-            activeTurnId = if (session.runtime == "active" && latest?.status == "inProgress") latest.id else "")
-        if ((statusRevisions[id] ?: 0L) != statusRevision) {
-            // A completion/next-turn event may arrive while history is being paged in.
-            mutable.value.selected?.let { liveStatus ->
-                updated = updated.copy(runtime = liveStatus.runtime)
-                if ((turnRevisions[id] ?: 0L) != turnRevision) updated = updated.copy(
-                    lastTurnStatus = liveStatus.lastTurnStatus, activeTurnId = liveStatus.activeTurnId)
-                else if (liveStatus.runtime != "active") updated = updated.copy(activeTurnId = "")
-            }
-        }
-        mutable.update { it.copy(selected = updated, items = timeline.values.toList(),
-            historyLoading = false, historyError = null, historyCached = false,
-            sessions = it.sessions.map { old -> if (old.id == id) updated else old }, lastSync = System.currentTimeMillis()) }
-        if (session.runtime != "notLoaded") loadQueue(id)
-        reconcilePending(id)
-        reconcileOutgoing(id)
-        recoverReceiptsForTurn(id, latest?.id.orEmpty())
+    fun back() {
+        pauseRecovery()
+        selectionVersion++
+        editorRead?.cancel()
+        discardAttachmentDraft("返回列表")
+        mutable.update { it.copy(selected = null, items = emptyList(), queue = emptyList(), queueError = null,
+            draft = "", draftRevision = "", editorLoading = false, uncertain = null, diff = "", previousDiffs = emptyMap(),
+            stopping = false, historyLoading = false, historyError = null, sending = false, outgoing = emptyList()) }
     }
 
-    fun moreHistory() = action {
-        val id = mutable.value.selected?.id ?: return@action
-        val cursor = mutable.value.historyCursor ?: return@action
-        val scope = RequestScope(epoch, selectionVersion, id)
-        mutable.update { it.copy(historyLoading = true) }
-        try {
-            val reader = sessionClient()
-            val ref = reader.session(id)
-            val result = reader.history(ref, HistoryCursor(ref, cursor))
-            // A late success from a superseded selection must not splice into the new session.
-            if (!scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)) return@action
-            val old = timeline.toMap(); timeline.clear()
-            result.items.map { it.presentationItem() }.forEach { timeline[it.id] = it }
-            old.forEach { (id, item) -> timeline[id] = item.copy(timestampMs = item.timestampMs.takeIf { it > 0 } ?: timeline[id]?.timestampMs ?: 0) }
-            mutable.update { it.copy(items = timeline.values.toList(), historyCursor = result.next?.token) }
-            reconcilePending(id)
-            reconcileOutgoing(id)
-        } finally {
-            // Never clear the loading state of a session opened while this page was in flight.
-            if (scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id))
-                mutable.update { it.copy(historyLoading = false) }
-        }
-    }
-
-    private suspend fun loadQueue(id: String) {
-        val result = client().call("thread/queue/list", obj("threadId" to id, "limit" to 100))
-        if (mutable.value.selected?.id == id) mutable.update { it.copy(queue = result.optJSONArray("data").objects().map(QueuedMessage::parse)) }
-        reconcileOutgoing(id)
-    }
+    fun moreHistory() = sync.moreHistory()
+    fun retryQueue() = sync.retryQueue()
 
     fun createThread(cwd: String, name: String) = action {
         val created = sessionClient().create(EngineCreateRequest(UUID.randomUUID().toString(), cwd, name))
         val session = created.session.native
-        pauseRecovery(); selectionVersion++; timeline.clear()
-        mutable.update { it.copy(recoveryPhase = RecoveryPhase.Ready, selected = session, items = emptyList(), queue = emptyList(),
-            historyCursor = null, draft = "", uncertain = null, diff = "", tab = 0, modelSettings = created.settings, settingsNotice = null,
+        pauseRecovery(); editorRead?.cancel(); selectionVersion++
+        discardAttachmentDraft("新建会话")
+        workspace.thread(session.id)
+        mutable.update { it.copy(recoveryPhase = RecoveryPhase.Ready, selected = session,
+            sessions = (listOf(session) + it.sessions).distinctBy { row -> row.id }, items = emptyList(), queue = emptyList(),
+            historyCursor = null, draft = "", draftRevision = "", editorLoading = false, uncertain = null,
+            diff = "", previousDiffs = emptyMap(), stopping = false, queueError = null, tab = 0, modelSettings = created.settings, settingsNotice = null,
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
         loadSessions(false)
     }
-    private fun assertYolo(result: JSONObject) {
-        check(result.string("approvalPolicy") == "never" && result.optJSONObject("sandbox")?.string("type") == "dangerFullAccess") {
-            "服务器未启用 YOLO，未发送任务。请检查服务器策略。"
-        }
-    }
-
     fun draft(text: String) {
         val id = mutable.value.selected?.id ?: return
-        mutable.update { it.copy(draft = text) }
-        runCatching { vault.put(localKey("draft", id), text) }.onFailure(::fail)
+        val revision = UUID.randomUUID().toString()
+        val key = address(id)
+        mutable.update { it.copy(draft = text, draftRevision = revision) }
+        viewModelScope.launch {
+            try { editors.edit(key, text, revision) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (mutable.value.draftRevision == revision) fail(e) }
+        }
     }
 
     /** Picks one image, decodes/normalizes it off the main thread, appends to the batch.
@@ -759,6 +734,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
      *  batches may already be referenced by the server and are never deleted; unsent
      *  written files are removed exactly. */
     fun removeAttachment(id: String) = action {
+        if (mutable.value.sending) return@action
         mutable.value.attachments.firstOrNull { it.id == id } ?: return@action
         mutable.update { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }, error = null) }
         if (id in protectedIds) return@action
@@ -803,18 +779,34 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** UI entry (2026-11-15): the 排队/插入 toggle is gone and callers send(false);
-     * the steer parameter stays as the contract/test channel only. */
+    /** Commands capture the selection at the tap. A slow read/write in another thread never
+     * owns the interrupt/approval path. Only the transport serializes individual frames. */
+    private fun command(block: suspend () -> Unit): Job {
+        val generation = epoch
+        val selection = selectionVersion
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (generation == epoch && selection == selectionVersion) fail(e) }
+            finally { actionJobs.remove(job) }
+        }
+        actionJobs.add(job)
+        job.start()
+        return job
+    }
+
     fun send() = send(false)
 
-    fun send(steer: Boolean) = action {
-        val selected = mutable.value.selected ?: return@action
+    fun send(steer: Boolean) = command {
+        val selected = mutable.value.selected ?: return@command
         val selection = selectionVersion
         val generation = epoch
         val env = mutable.value.profile.identity
         val key = OutgoingKey(env, selected.id)
-        val pendingKey = localKey("pending", selected.id)
-        val draftKey = localKey("draft", selected.id)
+        val location = address(selected.id)
+        if (key in submitting || mutable.value.sending) return@command
+        check(mutable.value.connected && !mutable.value.editorLoading) { "连接或草稿尚未恢复" }
         val text = mutable.value.draft.trim()
         val attachments = mutable.value.attachments
         require(text.isNotBlank() || attachments.isNotEmpty()) { "请先输入消息或添加图片" }
@@ -826,55 +818,31 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         check(mutable.value.outgoing.none { it.state == OutgoingState.SENDING }) { "上一条消息仍在发送中，请稍候" }
         val clientId = UUID.randomUUID().toString()
         val submittedAt = System.currentTimeMillis()
-        val receipt = obj("clientId" to clientId, "text" to text, "submittedAtMs" to submittedAt)
-        // The bubble appears before any RPC: resumeSettings, the dispatch, and the first
-        // streamed output all happen after the user already sees the message with 发送中.
-        addOutgoing(key, OutgoingMessage(selected.id, clientId,
-            listOf(text, attachments.joinToString(" ") { "[图片]" }).filter { it.isNotBlank() }.joinToString(" "),
-            OutgoingState.SENDING, createdAt = submittedAt, precedingItemIds = mutable.value.items.takeLast(32).map { it.id }))
-        mutable.update { it.copy(sending = true, attachmentsBusy = attachments.isNotEmpty()) }
-        var dispatched = false
-        var ackAccepted = false
+        val submission = CodexSubmission(clientId, text, mutable.value.draftRevision,
+            attachments.mapTo(linkedSetOf()) { it.id }, submittedAt)
+        val buffer = workspace.thread(selected.id)
+        val request = CodexDispatch(submission, selected, attachments, steer, editors, location)
+        submitting[key] = clientId
+        addOutgoing(key, request.bubble(mutable.value.items))
+        mutable.update { it.copy(sending = true, error = null, attachmentsBusy = attachments.isNotEmpty()) }
         try {
-            val attachment = resumeSettings(selected.id, yoloMode = true)
-            val result = attachment.response
-            if (!attachment.unmaterialized) assertYolo(result)
-            check(generation == epoch && selection == selectionVersion) { "会话已切换，消息尚未发送" }
-            val resumed = SessionInfo.parse(result.getJSONObject("thread"))
-            // The first turn carries explicit YOLO overrides below. A thread already
-            // starting elsewhere must settle before we choose queue/steer semantics.
-            if (attachment.unmaterialized) check(resumed.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
-            if (steer) check(resumed.runtime == "active" && selected.activeTurnId.isNotBlank()) { "当前没有可介入的执行，请刷新后重试" }
-            // Images upload to fixed dev-machine paths first; a failed write keeps the whole
-            // batch for retry, and a retried batch reuses its already-written paths.
-            // Captured connection + scope: every suspension re-checks before touching
-            // shared registries, so a switch/reconnect mid-upload can never carry the old
-            // batch (or its writes) into the new connection.
             val connection = client()
-            val imagePaths = attachments.map { item ->
-                check(generation == epoch && selection == selectionVersion) { "会话已切换，图片未发送" }
-                writtenFiles[item.id] ?: ImagePolicy.codexPath(item.id).also { path ->
-                    connection.call("fs/writeFile", obj("path" to path,
-                        "dataBase64" to java.util.Base64.getEncoder().encodeToString(item.data)))
-                    check(generation == epoch && selection == selectionVersion) { "会话已切换，图片未发送" }
-                    writtenFiles[item.id] = path
+            val sender = sessionClient(connection)
+            val attachment = resumeSettings(selected.id, connection, yoloMode = true)
+            val turnStamp = buffer.revision
+            val sent = request.send(sender, attachment,
+                { generation == epoch && selection == selectionVersion && rpc === connection }, writtenFiles) {
+                mutable.update { it.copy(uncertain = submission.receipt(), pendingSessions = it.pendingSessions + selected.id) }
+                protectedIds.addAll(submission.attachmentIds)
+            }
+            if (generation == epoch && submitting[key] == clientId) {
+                if (sent.runId.isNotBlank() && buffer.revision == turnStamp)
+                    sync.acceptTurn(selected.id, sent.runId, "inProgress")
+                sent.queued?.let { row ->
+                    buffer.queued(QueuedMessage(row.id, row.clientId, row.text))
+                    if (mutable.value.selected?.id == selected.id) mutable.update { it.copy(queue = buffer.queue) }
                 }
             }
-            if (imagePaths.isNotEmpty()) receipt.put("imagePaths", JSONArray(imagePaths))
-            val sender = sessionClient(connection)
-            val ref = sender.session(selected.id)
-            val sent = sender.sendAttached(EngineMessage(ref, clientId, text,
-                if (steer) MessageDelivery.Steer else MessageDelivery.Auto, selected.activeTurnId,
-                attachments = attachments.zip(imagePaths).map { (item, path) ->
-                    EngineAttachment(ref, path, item.fileName, item.mime, item.bytes.toLong())
-                }), attachment) {
-                check(generation == epoch && selection == selectionVersion) { "会话已切换，消息尚未发送" }
-                vault.put(pendingKey, receipt.toString())
-                mutable.update { it.copy(uncertain = receipt) }
-                protectedIds.addAll(attachments.map { it.id })
-                dispatched = true
-            }
-            ackAccepted = true
             // The receipt states what the server did with the submission, not that the model
             // has read it; the bubble stays until history or the queue reconciles it by id.
             val (settled, ack) = when (sent.delivery) {
@@ -883,57 +851,47 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 ReceiptDelivery.Accepted -> OutgoingState.ACCEPTED to "已接收"
             }
             updateOutgoing(key, clientId) { it.copy(state = settled, receipt = ack) }
-            vault.put(pendingKey, null)
-            val clearDraft = vault.get(draftKey)?.trim() == text
-            if (clearDraft) vault.put(draftKey, "")
-            // Dispatched batches keep their dev-machine files (history restores by path);
-            // they leave the removable-registry so later cleanup can never touch them.
-            writtenFiles.keys.removeAll { it in protectedIds }
-            if (generation == epoch && mutable.value.selected?.id == selected.id)
-                mutable.update { it.copy(draft = if (clearDraft) "" else it.draft, uncertain = null,
-                    attachments = it.attachments.filterNot { a -> a.id in attachments.map { b -> b.id } },
-                    attachmentsBusy = if (selection == selectionVersion) false else it.attachmentsBusy) }
-        } catch (e: EngineRejectedException) {
-            vault.put(pendingKey, null)
-            updateOutgoing(key, clientId) { it.copy(state = OutgoingState.FAILED) }
-            if (generation == epoch && mutable.value.selected?.id == selected.id) mutable.update { it.copy(uncertain = null) }
-            throw e
-        } catch (e: RpcException) {
-            // An explicit server rejection is authoritative: 发送失败, draft kept. Before the
-            // write this also means nothing was sent; afterwards the server answered for the write.
-            vault.put(pendingKey, null)
-            updateOutgoing(key, clientId) { it.copy(state = OutgoingState.FAILED) }
-            if (generation == epoch && mutable.value.selected?.id == selected.id) mutable.update { it.copy(uncertain = null) }
-            throw e
-        } catch (e: CancellationException) {
-            // RpcClient.call surfaces timeouts as cancellation: a dispatched write may still
-            // land → 结果待确认 with pending kept. Before dispatch, nothing was sent → 发送失败.
-            if (dispatched) markOutgoingUncertain(key, clientId)
-            else updateOutgoing(key, clientId) { it.copy(state = OutgoingState.FAILED) }
-            throw e
+            resolveSubmission(key, location, submission, delivered = true)
+            writtenFiles.keys.removeAll(submission.attachmentIds)
         } catch (e: Exception) {
-            if (dispatched) {
-                // The channel settled without a definitive answer: 结果待确认; the persisted
-                // pending receipt drives the same protection. Never auto-replayed.
-                markOutgoingUncertain(key, clientId)
-            } else {
-                vault.put(pendingKey, null)
+            if (request.definitelyUnsent(e)) {
+                if (request.phase != CodexDispatch.Phase.Preparing) withContext(NonCancellable) {
+                    resolveSubmission(key, location, submission, delivered = false)
+                }
                 updateOutgoing(key, clientId) { it.copy(state = OutgoingState.FAILED) }
-                if (generation == epoch && mutable.value.selected?.id == selected.id) mutable.update { it.copy(uncertain = null) }
-            }
-            throw e
+            } else if (request.phase == CodexDispatch.Phase.Dispatched) markOutgoingUncertain(key, clientId)
+            if (submitting[key] == clientId || e is CancellationException) throw e
         } finally {
-            // Clear the in-flight marker for exactly this environment+session on the current
-            // connection. Re-entering the same session (selectionVersion moved on) must still
-            // see the settled state; a different session's flag is untouched.
-            if (epoch == generation && mutable.value.profile.identity == env &&
-                mutable.value.selected?.id == selected.id)
-                mutable.update { it.copy(sending = false, attachmentsBusy = if (selection == selectionVersion) false else it.attachmentsBusy) }
+            if (generation == epoch && submitting.remove(key, clientId)) {
+                if (mutable.value.selected?.id == selected.id)
+                    mutable.update { it.copy(sending = false,
+                        attachmentsBusy = if (selection == selectionVersion) false else it.attachmentsBusy) }
+            }
         }
-        // Refresh boundary: after the ack was accepted, a failing history read must never
-        // turn the already-accepted message into 发送失败/待确认 — it surfaces as historyError.
-        if (ackAccepted && generation == epoch && mutable.value.selected?.id == selected.id)
-            loadThreadGuarded(selected.id)
+        if (generation == epoch && mutable.value.selected?.id == selected.id && mutable.value.foreground) {
+            recoverCurrent(afterWrite = true)
+        }
+    }
+
+    private suspend fun resolveSubmission(key: OutgoingKey, location: CodexEditorStore.Address,
+        submission: CodexSubmission, delivered: Boolean) {
+        editors.resolve(location, submission, delivered)
+        if (mutable.value.selected?.id == key.sessionId && mutable.value.editorLoading) editorRead?.join()
+        val released = delivered && submitting.remove(key, submission.clientId)
+        mutable.update { state ->
+            if (state.profile.identity != key.env) return@update state
+            if (state.selected?.id != key.sessionId) return@update if (key in submitting) state
+                else state.copy(pendingSessions = state.pendingSessions - key.sessionId)
+            if (state.uncertain?.string("clientId") != submission.clientId)
+                return@update if (released) state.copy(sending = false) else state
+            val clear = delivered && submission.ownsDraft(state.draft, state.draftRevision)
+            state.copy(uncertain = null, pendingSessions = state.pendingSessions - key.sessionId,
+                sending = if (released) false else state.sending,
+                attachmentsBusy = if (released && submission.attachmentIds.isNotEmpty()) false else state.attachmentsBusy,
+                draft = if (clear) "" else state.draft,
+                draftRevision = if (clear) "" else state.draftRevision,
+                attachments = if (delivered) submission.remaining(state.attachments) else state.attachments)
+        }
     }
 
     private fun publishOutgoing(key: OutgoingKey) {
@@ -955,118 +913,83 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun removeOutgoing(key: OutgoingKey, clientId: String?) = outgoingLedger.remove(key, clientId)
     private fun markOutgoingUncertain(key: OutgoingKey, clientId: String? = null) = outgoingLedger.uncertain(key, clientId)
 
-    /** Drops bubbles whose real userMessage (or queue entry) has arrived under the same id. */
-    private fun reconcileOutgoing(id: String) {
-        if (mutable.value.selected?.id != id) return
-        val key = OutgoingKey(mutable.value.profile.identity, id)
-        val list = outgoingBySession[key] ?: return
-        if (list.isEmpty()) return
-        val itemIds = timeline.values.filter { it.kind == "userMessage" }
-            .map { it.clientId }.filter { it.isNotBlank() }.toSet()
-        val queueIds = mutable.value.queue.map { it.clientId }.filter { it.isNotBlank() }.toSet()
-        val formalIds = timeline.values.filter { it.kind == "userMessage" }.map { it.id }.toSet()
-        list.filter { it.confirmedItem?.id in formalIds }.map { it.clientId }.forEach { removeOutgoing(key, it) }
-        outgoingLedger.reconcile(key, itemIds, queueIds)
+    private fun recoverReceipts(id: String) = sync.recoverReceipts(id)
+
+    private suspend fun reconcilePending(id: String, confirmedIds: Set<String> = emptySet()) {
+        val state = mutable.value
+        if (state.selected?.id != id) return
+        val submission = state.uncertain?.let(CodexSubmission::restore) ?: return
+        if (submission.confirmed(timeline.values, state.queue, confirmedIds))
+            resolveSubmission(OutgoingKey(state.profile.identity, id), address(id), submission, delivered = true)
     }
 
-    private fun recoverReceipts(id: String) = recoverReceiptsForTurn(id, mutable.value.selected?.activeTurnId.orEmpty())
-
-    private fun recoverReceiptsForTurn(id: String, turnId: String) {
-        if (!mutable.value.connected || !mutable.value.foreground || mutable.value.selected?.id != id) return
-        val key = OutgoingKey(mutable.value.profile.identity, id)
-        val ids = outgoingBySession[key].orEmpty().filter {
-            it.confirmedItem == null && it.state in setOf(OutgoingState.ACCEPTED, OutgoingState.UNCERTAIN, OutgoingState.QUEUED)
-        }.map { it.clientId }.filter { it.isNotBlank() }.toSet()
-        if (ids.isEmpty()) return
-        val connection = client()
-        val scope = RequestScope(epoch, selectionVersion, id)
-        val target = RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
-            "receipt:$id:$turnId:${ids.sorted().joinToString()}", selectionVersion)
-        recovery.launch("receipt", target,
-            { scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) && rpc === connection },
-            failed = { /* Keep the honest receipt on read failure; no send/retry side effect. */ }) {
-            val reader = sessionClient(connection)
-            val found = withTimeoutOrNull(20_000) {
-                withContext(RecoveryDeadline(System.nanoTime() + 20_000_000_000L)) {
-                    reader.findUserMessages(reader.session(id), ids, turnId)
-                }
-            } ?: return@launch
-            if (!scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) || rpc !== connection) return@launch
-            // Persist reconciliation before marking the in-memory overlay confirmed;
-            // a storage failure must remain eligible for a later retry.
-            reconcilePending(id, found.map { it.item.clientId }.toSet())
-            found.forEach { evidence ->
-                val item = evidence.item
-                timeline[item.id]?.takeIf { it.kind == "userMessage" }?.let { current ->
-                    timeline[item.id] = current.copy(clientId = item.clientId,
-                        timestampMs = current.timestampMs.takeIf { it > 0 } ?: item.timestampMs)
-                }
-                val keys = timeline.keys.toList()
-                val newer = evidence.followingIds.toSet()
-                val next = keys.indexOfFirst { it in newer }
-                val before = evidence.precedingIds.filter { it in timeline }
-                updateOutgoing(key, item.clientId) { record -> record.copy(state = OutgoingState.ACCEPTED, confirmedItem = item,
-                    precedingItemIds = when { next >= 0 -> keys.take(next).takeLast(32)
-                        before.isNotEmpty() -> before.takeLast(32)
-                        keys.isEmpty() -> emptyList()
-                        else -> record.precedingItemIds }) }
-            }
-            if (found.isNotEmpty()) mutable.update { it.copy(items = timeline.values.toList()) }
-            reconcileOutgoing(id)
-        }
+    fun clearUncertain(expected: String? = mutable.value.uncertain?.string("clientId")) = command {
+        val state = mutable.value
+        val id = state.selected?.id ?: return@command
+        if (state.sending || expected != state.uncertain?.string("clientId")) return@command
+        val submission = state.uncertain?.let(CodexSubmission::restore) ?: return@command
+        val key = OutgoingKey(state.profile.identity, id)
+        resolveSubmission(key, address(id), submission, delivered = false)
+        removeOutgoing(key, submission.clientId)
     }
 
-    private fun reconcilePending(id: String, confirmedIds: Set<String> = emptySet()) {
-        if (mutable.value.selected?.id != id) return
-        val pending = mutable.value.uncertain ?: return
-        val clientId = pending.string("clientId")
-        // Only a real userMessage (or the matching queue entry) proves the sent message
-        // landed; a tool/assistant row sharing the id must never lift the protection,
-        // and equal text alone never counts.
-        if (clientId in confirmedIds || timeline.values.any { it.kind == "userMessage" && it.clientId == clientId } ||
-            mutable.value.queue.any { it.clientId == clientId }) {
-            vault.put(localKey("pending", id), null)
-            if (mutable.value.draft.trim() == pending.string("text")) { vault.put(localKey("draft", id), ""); mutable.update { it.copy(draft = "") } }
-            mutable.update { it.copy(uncertain = null) }
-        }
-    }
-    fun clearUncertain() {
-        val id = mutable.value.selected?.id ?: return
-        val clientId = mutable.value.uncertain?.string("clientId")
-        vault.put(localKey("pending", id), null)
-        mutable.update { it.copy(uncertain = null) }
-        clientId?.let { removeOutgoing(OutgoingKey(mutable.value.profile.identity, id), it) }
-    }
-    fun interrupt() = action {
-        val session = mutable.value.selected ?: return@action
-        require(session.activeTurnId.isNotBlank()) { "执行轮次尚未同步，请刷新后重试" }
+    fun interrupt(expected: SessionInfo? = mutable.value.selected) = command {
+        val session = mutable.value.selected ?: return@command
+        val id = session.id
+        val turn = session.activeTurnId
+        if (expected?.id != id || expected.activeTurnId != turn || !mutable.value.connected) return@command
         val adapter = sessionClient()
-        adapter.interrupt(adapter.session(session.id), session.activeTurnId, UUID.randomUUID().toString())
+        val buffer = workspace.thread(id)
+        if (!buffer.beginStop(turn)) return@command
+        mutable.update { it.copy(stopping = true) }
+        try {
+            adapter.interrupt(adapter.session(id), turn, UUID.randomUUID().toString())
+            // Keep the latch through ACK until a terminal event or fresh authoritative read.
+        } catch (e: Exception) {
+            buffer.stopFailed(turn)
+            if (mutable.value.selected?.id == id && workspace.known(id) === buffer)
+                mutable.update { it.copy(stopping = buffer.stopping != null) }
+            throw e
+        }
     }
-    fun deleteQueued(message: QueuedMessage) = action {
-        val id = mutable.value.selected?.id ?: return@action
-        client().call("thread/queue/delete", obj("threadId" to id, "queuedSubmissionId" to message.id)); loadQueue(id)
+
+    fun deleteQueued(message: QueuedMessage) = command {
+        val id = mutable.value.selected?.id ?: return@command
+        if (message !in mutable.value.queue) return@command
+        val connection = client()
+        val result = connection.call("thread/queue/delete", obj("threadId" to id, "queuedSubmissionId" to message.id))
+        if (rpc !== connection) return@command
+        if (result.optBoolean("deleted")) {
+            val buffer = workspace.thread(id)
+            buffer.removeQueued(message.id)
+            if (mutable.value.selected?.id == id) mutable.update { it.copy(queue = buffer.queue) }
+        }
+        sync.refreshQueue(id)
     }
+
     fun rename(name: String) = action {
         val id = mutable.value.selected?.id ?: return@action
         require(name.isNotBlank())
         val adapter = sessionClient()
         adapter.rename(adapter.session(id), name)
-        loadThreadGuarded(id); loadSessions(false)
+        if (mutable.value.selected?.id == id) {
+            recoverCurrent(afterWrite = true)
+        }
     }
     /** Answer a pending approval on the connection it arrived on. */
-    fun decide(approval: PendingApproval, decision: String) = action {
-        // Captured under the action mutex: the connection object and the request must both
-        // still be the ones the card was rendered from.
+    fun decide(approval: PendingApproval, decision: String) = command {
         val generation = epoch
-        if (approval.generation != generation) return@action
+        if (approval.generation != generation) return@command
         val current = mutable.value.approvals.firstOrNull { it == approval }
-            ?: return@action // Resolved elsewhere or the connection changed: card is already gone.
+            ?: return@command // Resolved elsewhere or the connection changed: card is already gone.
         check(!current.sent) { "该审批已应答，等待服务器确认" }
         check(current.threadId == mutable.value.selected?.id) { "会话已切换，请重新确认" }
         check(decision in current.decisions) { "该审批不支持此决策" }
         val connection = client()
-        connection.respond(current.rawId, obj("decision" to decision))
+        val token = generation to current.key
+        if (!answering.add(token)) return@command
+        try { connection.respond(current.rawId, obj("decision" to decision)) }
+        finally { answering.remove(token) }
         // A write succeeding only means the answer left this device. Flip to sent only while
         // the same generation still owns the card — a resolved notification processed during
         // the write must not resurrect it.
@@ -1107,72 +1030,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             mutable.update { it.copy(models = emptyList(), quota = null, modelsError = null, quotaError = null, modelsLoading = false, quotaLoading = false) }
             refreshModels(); refreshQuota()
         }
-        if (method == "thread/status/changed") {
-            statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1L
-            val runtime = p.optJSONObject("status")?.string("type") ?: return
-            mutable.update { it.copy(sessions = it.sessions.map { s -> if (s.id == threadId) s.copy(runtime = runtime) else s },
-                selected = it.selected?.let { s -> if (s.id == threadId) s.copy(runtime = runtime) else s }) }
-        }
-        if (method == "turn/started" || method == "turn/completed") {
-            statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1L
-            turnRevisions[threadId] = (turnRevisions[threadId] ?: 0L) + 1L
-            val turn = p.optJSONObject("turn") ?: return
-            val status = turn.string("status")
-            fun update(s: SessionInfo) = if (s.id != threadId) s else s.copy(runtime = if (status == "inProgress") "active" else "idle",
-                lastTurnStatus = status, activeTurnId = if (status == "inProgress") turn.string("id") else "")
-            mutable.update { it.copy(sessions = it.sessions.map(::update), selected = it.selected?.let(::update)) }
-            if (status != "inProgress") {
-                // The turn ended: its approvals can no longer be answered meaningfully.
-                val endedTurn = turn.string("id")
-                mutable.update { it.copy(approvals = it.approvals.filterNot { it.threadId == threadId && it.turnId == endedTurn }) }
-            }
-            if (threadId == mutable.value.selected?.id && turn.optJSONObject("error") != null) {
-                mutable.update { it.copy(error = turn.optJSONObject("error")?.string("message")) }
-            }
-        }
-        if (threadId != mutable.value.selected?.id) return
-        if (method == "turn/completed") recoverReceiptsForTurn(threadId, p.optJSONObject("turn")?.string("id").orEmpty())
-        when (method) {
-            "item/started", "item/completed" -> p.optJSONObject("item")?.let {
-                val parsed = TimelineItem.parse(it)
-                val item = parsed.copy(clientId = parsed.clientId.ifBlank { timeline[parsed.id]?.takeIf { old -> old.kind == "userMessage" && parsed.kind == "userMessage" }?.clientId.orEmpty() },
-                    timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { time -> time > 0 } ?: parsed.timestampMs.takeIf { time -> time > 0 } ?: timeline[parsed.id]?.timestampMs ?: 0)
-                val receipt = outgoingBySession[OutgoingKey(mutable.value.profile.identity, threadId)]?.find {
-                    it.clientId == item.clientId && it.state != OutgoingState.QUEUED }
-                if (item.kind == "userMessage" && item.id !in timeline && receipt?.precedingItemIds != null) {
-                    val old = timeline.values.toList()
-                    val anchors = receipt.precedingItemIds.toSet()
-                    val position = old.indexOfLast { it.id in anchors }
-                    timeline.clear()
-                    old.take(position + 1).forEach { timeline[it.id] = it }
-                    timeline[item.id] = item
-                    old.drop(position + 1).forEach { timeline[it.id] = it }
-                } else timeline[item.id] = item
-                paint()
-            }
-            "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/plan/delta" -> {
-                val id = p.string("itemId")
-                val kind = if (method.contains("commandExecution")) "commandExecution" else if (method.contains("plan")) "plan" else "agentMessage"
-                val old = timeline[id] ?: TimelineItem(id, kind, "")
-                timeline[id] = old.copy(text = (old.text + p.string("delta")).takeLast(120_000)); paint()
-            }
-            "turn/diff/updated" -> mutable.update { it.copy(diff = p.string("diff")) }
-            "thread/queue/changed" -> action { loadQueue(threadId); reconcilePending(threadId); reconcileOutgoing(threadId) }
-        }
-    }
-    private fun paint() {
-        if (paintJob?.isActive == true) return
-        paintJob = viewModelScope.launch {
-            delay(70)
-            mutable.update { it.copy(items = timeline.values.toList()) }
-            mutable.value.selected?.id?.let { id ->
-                // Both reconciliations run only after the new items are published: dropping
-                // the local bubble (or the pending protection) earlier would leave a window
-                // where neither the bubble nor the formal row shows.
-                reconcileOutgoing(id)
-                reconcilePending(id)
-            }
-        }
+        sync.event(method, threadId, p)
     }
     override fun onCleared() { rpc?.close(); transport?.close(); super.onCleared() }
 }

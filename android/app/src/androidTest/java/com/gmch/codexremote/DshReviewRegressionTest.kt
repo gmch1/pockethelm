@@ -24,6 +24,9 @@ class DshReviewRegressionTest {
     private val profile = ConnectionProfile(useJump = false, host = "review.invalid", user = "test", root = "/review", useDeviceKey = false)
     private val origin = EngineOrigin("review", "dsh", "one")
     @Suppress("UNCHECKED_CAST") private fun state(vm: DshViewModel) = field(vm,"mutable").get(vm) as MutableStateFlow<DshState>
+    private fun attached(vararg ids: String) = ids.associateWith {
+        DshSessionLink(DshOpenSession(it, "/review"), DshSessionPhase.Ready)
+    }
     private fun pending(id: String) = "dsh:pending:${profile.identity}:$id"
     private fun select(vm: DshViewModel, id: String) = vm.javaClass.getDeclaredMethod("select", DshOpenSession::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }.invoke(vm,DshOpenSession(id,"/review"),true)
     private suspend fun fixture(block: suspend (DshViewModel, Vault, CoroutineScope) -> Unit) {
@@ -58,7 +61,7 @@ class DshReviewRegressionTest {
         fixture { vm,_,_ ->
             val box=field(vm,"outbox").get(vm) as DshOutbox
             box.offer("a",DshQueuedItem("ca","a",1));box.offer("b",DshQueuedItem("cb","b",2))
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("b","/review"),promptInFlight=true)
+            state(vm).value=DshState(connected=true,selected=DshOpenSession("b","/review"),runningCommands=mapOf("a" to "ca", "b" to "cb"))
             val method=vm.javaClass.getDeclaredMethod("onTurnOutcome",EngineSessionRef::class.java,String::class.java,DshTurnResult::class.java).apply { isAccessible=true }
             method.invoke(vm,EngineSessionRef(origin,"a","/review"),"ca",DshTurnResult.Responded("end_turn"))
             assertNotNull(box.inFlight("b"))
@@ -69,12 +72,10 @@ class DshReviewRegressionTest {
         fixture { vm,_,_ ->
             val box=field(vm,"outbox").get(vm) as DshOutbox
             box.offer("a",DshQueuedItem("ca","a",1))
-            @Suppress("UNCHECKED_CAST") val ids=field(vm,"activeIds").get(vm) as MutableSet<String>
-            ids.add("a")
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),promptInFlight=true,
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),runningCommands=mapOf("a" to "ca"),
                 config=listOf(DshConfigOption("model","cheap",emptyList())))
             vm.back();vm.open(DshSessionRow("a","/review"))
-            assertTrue(ids.contains("a")); assertTrue(vm.state.value.promptInFlight)
+            assertTrue(vm.state.value.sessionReady); assertTrue(vm.state.value.promptInFlight)
             assertEquals("cheap",vm.state.value.config.single().currentValue)
         }
     }
@@ -121,7 +122,7 @@ class DshReviewRegressionTest {
                 override suspend fun writeNotification(method:String,params:JSONObject)=Unit
             }
             field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){_,_,_->})
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="new task",
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),draft="new task",
                 outgoing=listOf(OutgoingMessage("a","old","old task",OutgoingState.UNCERTAIN)))
             vault.put(pending("a"),obj("commandId" to "old","text" to "old task").toString())
             vm.send().join()
@@ -144,7 +145,7 @@ class DshReviewRegressionTest {
                 override suspend fun writeNotification(method:String,params:JSONObject)=Unit
             }
             field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){ ref,id,result -> outcome.invoke(vm,ref,id,result) })
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="first")
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),draft="first")
             vm.send().join()
             val firstId = JSONObject(vault.get(pending("a"))!!).string("commandId")
             vm.draft("second");vm.send().join()
@@ -183,9 +184,7 @@ class DshReviewRegressionTest {
                 override suspend fun writeNotification(method:String,params:JSONObject)=Unit
             }
             field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){_,_,_->})
-            @Suppress("UNCHECKED_CAST") val ids=field(vm,"activeIds").get(vm) as MutableSet<String>
-            ids.addAll(listOf("a","b"))
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),config=listOf(DshConfigOption("model","a-old",emptyList())))
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),config=listOf(DshConfigOption("model","a-old",emptyList())))
             val job=vm.setConfig("model","a-new");entered.await()
             vm.open(DshSessionRow("b","/review"))
             state(vm).value=vm.state.value.copy(config=listOf(DshConfigOption("model","b-model",emptyList())))
@@ -200,7 +199,7 @@ class DshReviewRegressionTest {
     }
     @Test fun corruptedPendingBlocksDispatchInsteadOfBeingOverwritten() = runBlocking {
         fixture { vm,vault,_ ->
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="new")
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),draft="new")
             vault.put(pending("a"),"invalid json")
             vm.send().join()
             assertEquals("invalid json",vault.get(pending("a")))
@@ -251,9 +250,7 @@ class DshReviewRegressionTest {
                 override suspend fun writeNotification(method:String,params:JSONObject)=Unit
             }
             field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){_,_,_->})
-            @Suppress("UNCHECKED_CAST") val ids=field(vm,"activeIds").get(vm) as MutableSet<String>
-            ids.addAll(listOf("a","b"))
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="first")
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),draft="first")
             val job=vm.send();entered.await();assertTrue(vm.state.value.sending)
             vm.back();write.complete(Unit);job.join()
             vm.open(DshSessionRow("b","/review"))
@@ -279,7 +276,7 @@ class DshReviewRegressionTest {
                 override suspend fun writeNotification(method:String,params:JSONObject)=Unit
             }
             field(vm,"engine").set(vm,DshEngineClient(origin,rpc,scope){ref,id,result -> outcome.invoke(vm,ref,id,result)})
-            state(vm).value=DshState(connected=true,selected=DshOpenSession("a","/review"),draft="new input")
+            state(vm).value=DshState(connected=true,links=attached("a","b"),selected=DshOpenSession("a","/review"),draft="new input")
             val box=field(vm,"outbox").get(vm) as DshOutbox
             box.offer("a",DshQueuedItem("old-turn","old",1))
             box.offer("a",DshQueuedItem("paused-head","queued first",2))
@@ -305,4 +302,176 @@ class DshReviewRegressionTest {
         }
     }
 
+    private class Acp03 : RpcEndpoint {
+        val first = CompletableDeferred<JSONObject>()
+        val resume = CompletableDeferred<JSONObject>()
+        val closing = CompletableDeferred<JSONObject>()
+        var prompts = 0
+        val cancelled = mutableListOf<String>()
+        var resumes = 0
+        var lists = 0
+        override suspend fun call(method: String, params: JSONObject, timeout: Long,
+            onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject = when (method) {
+            "session/new" -> obj("sessionId" to "a")
+            "session/list" -> {
+                lists++
+                obj("sessions" to JSONArray().put(obj("sessionId" to "b", "cwd" to "/b")))
+            }
+            "session/resume" -> { resumes++; resume.await() }
+            "session/close" -> closing.await()
+            "session/prompt" -> {
+                prompts++
+                onDispatched?.invoke("wire-$prompts")
+                if (prompts == 1) first.await() else awaitCancellation()
+            }
+            else -> error("Unexpected method $method")
+        }
+        override suspend fun writeNotification(method: String, params: JSONObject) {
+            check(method == "$/cancel_request")
+            cancelled.add(params.string("requestId"))
+        }
+    }
+
+    private fun scenario(test: suspend (DshViewModel, Acp03) -> Unit) = runBlocking {
+        fixture { vm, _, scope ->
+            val rpc = Acp03()
+            val outcome = vm.javaClass.getDeclaredMethod("onTurnOutcome", EngineSessionRef::class.java,
+                String::class.java, DshTurnResult::class.java).apply { isAccessible = true }
+            field(vm, "engine").set(vm, DshEngineClient(origin, rpc, scope) { ref, id, result ->
+                outcome.invoke(vm, ref, id, result)
+            })
+            field(vm, "connectionScope").set(vm, scope)
+            state(vm).value = DshState(connected = true)
+            try { withTimeout(10000) { test(vm, rpc) } }
+            finally { vm.disconnectManually() }
+        }
+    }
+
+    private fun update(vm: DshViewModel, update: JSONObject) {
+        val method = vm.javaClass.getDeclaredMethod("onAcpEvent", JSONObject::class.java,
+            Continuation::class.java).apply { isAccessible = true }
+        method.invoke(vm, obj("method" to "session/update", "params" to obj(
+            "sessionId" to "a", "update" to update)), null)
+    }
+
+    private suspend fun enqueue(vm: DshViewModel) {
+        vm.create("/review").join()
+        vm.draft("Q1"); vm.send().join()
+        vm.draft("Q2"); vm.send().join()
+        assertEquals(1, vm.state.value.queue.size)
+    }
+
+    private fun answer(vm: DshViewModel, rpc: Acp03) {
+        update(vm, obj("sessionUpdate" to "agent_message_chunk", "messageId" to "1",
+            "content" to obj("type" to "text", "text" to "A1")))
+        rpc.first.complete(obj("stopReason" to "end_turn"))
+    }
+
+    @Test fun activeSessionSurvivesListRefreshAndBackgroundCompletion() = scenario { vm, rpc ->
+        enqueue(vm)
+        vm.back(); vm.refresh()
+        assertEquals(listOf("a", "b"), vm.state.value.visibleSessions.map { it.id })
+        assertEquals(setOf("a"), vm.state.value.runningSessions)
+        answer(vm, rpc)
+        while (vm.state.value.runningSessions.isNotEmpty()) delay(10)
+        vm.refresh()
+        assertEquals(2, rpc.lists)
+        val row = vm.state.value.visibleSessions.single { it.id == "a" }
+        vm.open(row)
+        assertTrue(vm.state.value.sessionReady)
+        assertEquals(0, rpc.resumes)
+        assertEquals("Q2", vm.state.value.queue.single().text)
+        vm.promoteQueued(vm.state.value.queue.single())
+        while (rpc.prompts < 2) delay(10)
+        val s = vm.state.value
+        assertEquals(listOf("Q1", "A1", "Q2"), buildChatRows(s.items, s.outgoing, s.queue).map { it.text })
+    }
+
+    @Test fun repeatedStopTargetsOnlyTheDisplayedPrompt() = scenario { vm, rpc ->
+        enqueue(vm)
+        val id = vm.state.value.runningCommands.getValue("a")
+        vm.stop(id).join(); vm.stop(id).join()
+        assertEquals(listOf("wire-1"), rpc.cancelled)
+        rpc.first.complete(obj("stopReason" to "cancelled"))
+        while (vm.state.value.promptInFlight) delay(10)
+        vm.promoteQueued(vm.state.value.queue.single())
+        vm.stop(id).join()
+        assertEquals(2, rpc.prompts)
+        assertEquals(listOf("wire-1"), rpc.cancelled)
+    }
+
+    @Test fun encryptedDshWindowRestoresOnlySettledContentWithoutReplaying() = scenario { vm, rpc ->
+        enqueue(vm)
+        vm.back()
+        answer(vm, rpc)
+        val cache = com.gmch.codexremote.data.ConversationCache(vm.getApplication(), Vault(vm.getApplication()), "dsh")
+        while (cache.read(profile.resumeIdentity, "a") == null) delay(20)
+        val window = cache.read(profile.resumeIdentity, "a")!!
+        assertEquals(listOf("Q1", "A1"), window.items.map { it.text })
+        assertEquals(1, rpc.prompts)
+        assertNull(com.gmch.codexremote.data.ConversationCache(vm.getApplication(), Vault(vm.getApplication()))
+            .read(profile.resumeIdentity, "a"))
+    }
+
+    @Test fun autoDispatchPlacesQuestionAfterPreviousAnswer() = scenario { vm, rpc ->
+        enqueue(vm)
+        answer(vm, rpc)
+        while (rpc.prompts < 2) delay(10)
+        val s = vm.state.value
+        assertEquals(listOf("Q1", "A1", "Q2"), buildChatRows(s.items, s.outgoing, s.queue).map { it.text })
+    }
+
+    @Test fun disconnectShowsUndispatchedMessageAsFailed() = scenario { vm, rpc ->
+        enqueue(vm)
+        vm.disconnectManually()
+        val s = vm.state.value
+        assertTrue(s.queue.isEmpty() && s.queuedSessions.isEmpty() && s.runningSessions.isEmpty())
+        val rows = buildChatRows(s.items, s.outgoing, s.queue)
+        assertEquals(listOf(OutgoingState.UNCERTAIN, OutgoingState.FAILED), rows.map { it.outgoing?.state })
+        assertEquals(1, rpc.prompts)
+    }
+
+    @Test fun turnFailureDoesNotClearPendingOrStartNextPrompt() = scenario { vm, rpc ->
+        enqueue(vm)
+        rpc.first.completeExceptionally(RpcException(-32603, "Internal error: turn failed"))
+        while (vm.state.value.promptInFlight) delay(10)
+        assertEquals(OutgoingState.UNCERTAIN, vm.state.value.outgoing.first().state)
+        vm.promoteQueued(vm.state.value.queue.single())
+        assertEquals(1, rpc.prompts)
+        assertTrue(vm.state.value.error!!.contains("待确认"))
+    }
+
+    @Test fun reopenDuringCloseWaitsForResumeBeforeSending() = scenario { vm, rpc ->
+        vm.create("/review").join()
+        vm.back()
+        vm.open(vm.state.value.visibleSessions.single())
+        assertEquals(DshSessionPhase.Closing, vm.state.value.selectedPhase)
+        vm.draft("keep"); vm.send().join()
+        assertEquals(0, rpc.prompts)
+        rpc.closing.complete(obj())
+        while (rpc.resumes == 0) delay(10)
+        assertFalse(vm.state.value.sessionReady)
+        vm.send().join()
+        assertEquals(0, rpc.prompts)
+        assertEquals("keep", vm.state.value.draft)
+        rpc.resume.complete(obj("configOptions" to JSONArray()))
+        while (!vm.state.value.sessionReady) delay(10)
+        vm.send().join()
+        assertEquals(1, rpc.prompts)
+    }
+
+    @Test fun catalogNotificationReplacesEvenWhenAnotherSessionIsSelected() = scenario { vm, _ ->
+        vm.create("/review").join()
+        fun catalog(vararg names: String) = update(vm, obj("sessionUpdate" to "config_option_update",
+            "configOptions" to JSONArray(names.map { obj("id" to it, "currentValue" to "high") })))
+        catalog("model", "reasoning_effort")
+        assertEquals(2, vm.state.value.config.size)
+        vm.open(DshSessionRow("b", "/b"))
+        catalog("model")
+        assertTrue(vm.state.value.config.isEmpty())
+        vm.open(DshSessionRow("a", "/review"))
+        assertEquals("model", vm.state.value.config.single().id)
+        catalog()
+        assertTrue(vm.state.value.config.isEmpty())
+    }
 }

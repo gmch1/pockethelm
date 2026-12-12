@@ -4,16 +4,18 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val preview = providers.gradleProperty("pockethelmPreview").orNull == "true"
 android {
     namespace = "com.gmch.codexremote"
     compileSdk = 36
     testBuildType = providers.gradleProperty("pockethelmTestBuildType").orElse("debug").get()
     defaultConfig {
-        applicationId = "com.gmch.codexremote"
+        applicationId = if (preview) "com.gmch.codexremote.preview" else "com.gmch.codexremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.4.36"
+        versionCode = if (preview) 46 else 47
+        versionName = if (preview) "2.0.0-preview.1" else "2.0.0"
+        manifestPlaceholders["appLabel"] = if (preview) "PocketHelm 2" else "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -44,6 +46,8 @@ android {
     packaging { resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES") }
 }
 dependencies {
+    implementation("androidx.room:room-runtime:2.8.4")
+    annotationProcessor("androidx.room:room-compiler:2.8.4")
     implementation("org.commonmark:commonmark:0.32.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.32.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.32.0")

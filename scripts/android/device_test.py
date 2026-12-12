@@ -6,6 +6,7 @@ installation because Android/MIUI can remove UID permissions and wakepath rules
 when the instrumentation package is uninstalled. Never starts a model session.
 """
 import argparse
+import json
 from pathlib import Path
 import re
 import shlex
@@ -23,7 +24,10 @@ WAKE_DB = "/data/data/com.lbe.security.miui/databases/wake_path.db"
 
 
 class Device:
-    def __init__(self, serial=None):
+    def __init__(self, serial=None, *, preview=False):
+        self.app = APP + (".preview" if preview else "")
+        self.test_package = self.app + ".test"
+        self.runner = self.test_package + "/androidx.test.runner.AndroidJUnitRunner"
         self.adb = ["adb"] + (["-s", serial] if serial else [])
 
     def run(self, *args, timeout=60):
@@ -47,9 +51,9 @@ class Device:
             raise RuntimeError("This test device requires the configured root access")
         if self.run("shell", "am", "get-current-user") != "0":
             raise RuntimeError("This setup supports the administrator's owner-user test device")
-        if not self.installed(APP):
+        if not self.installed(self.app):
             raise RuntimeError("Install PocketHelm before configuring test permissions")
-        for package in (APP, TEST):
+        for package in (self.app, self.test_package):
             if not self.installed(package):
                 continue
             if self.run("shell", "getprop", "ro.miui.ui.version.name"):
@@ -64,16 +68,16 @@ class Device:
                         raise RuntimeError(f"Could not verify {package} AppOp {op}: {actual}")
         # CAMERA is PocketHelm's only dangerous permission (QR pairing). Grant both
         # runtime permission and the UID/package AppOps, which MIUI tracks separately.
-        self.root(f"pm grant --user 0 {APP} android.permission.CAMERA")
-        self.root(f"cmd appops set --uid {APP} CAMERA allow")
-        self.root(f"cmd appops set {APP} CAMERA allow")
-        permissions = self.run("shell", "dumpsys", "package", APP)
+        self.root(f"pm grant --user 0 {self.app} android.permission.CAMERA")
+        self.root(f"cmd appops set --uid {self.app} CAMERA allow")
+        self.root(f"cmd appops set {self.app} CAMERA allow")
+        permissions = self.run("shell", "dumpsys", "package", self.app)
         if "android.permission.CAMERA: granted=true" not in permissions:
             raise RuntimeError("Camera runtime permission was not granted")
         if self.run("shell", "getprop", "ro.miui.ui.version.name"):
             # The native provider inserts package-pair rules and refreshes system_server.
             # Its unique pair index makes repeats harmless. Do not edit the live DB.
-            for caller, callee in ((APP, TEST), (TEST, APP)):
+            for caller, callee in ((self.app, self.test_package), (self.test_package, self.app)):
                 result = self.root(f"content insert --user 0 --uri {WAKE_URI} "
                                    f"--bind callerPkgName:s:{caller} --bind calleePkgName:s:{callee} "
                                    "--bind userSettings:i:0")
@@ -82,7 +86,7 @@ class Device:
             raw = subprocess.check_output(self.adb + ["exec-out", "su -c " + shlex.quote("cat " + WAKE_DB)], timeout=30)
             with sqlite3.connect(":memory:") as db:
                 db.deserialize(raw)
-                for caller, callee in ((APP, TEST), (TEST, APP)):
+                for caller, callee in ((self.app, self.test_package), (self.test_package, self.app)):
                     rule = db.execute("SELECT userSettings FROM StartActivityRuleList "
                                       "WHERE callerPkgName=? AND calleePkgName=?", (caller, callee)).fetchone()
                     if rule != (0,):
@@ -94,11 +98,16 @@ class Device:
                 ROOT / "android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk")
         if not all(path.is_file() for path in apks):
             raise RuntimeError("Build the signed release and release androidTest APKs first")
+        packages = (self.app, self.test_package)
+        for package, apk in zip(packages, apks):
+            metadata = json.loads((apk.parent / "output-metadata.json").read_text())
+            if metadata["applicationId"] != package:
+                raise RuntimeError(f"Expected {package}. Check --preview and -PpockethelmPreview.")
         for index, apk in enumerate(apks):
             remote = f"/data/local/tmp/pockethelm-device-test-{index}.apk"
             try:
                 self.run("push", str(apk), remote)
-                if "Success" not in self.root("pm install -r -g -t " + remote):
+                if "Success" not in self.root(f"pm install -r -g -t --pkg {packages[index]} {remote}"):
                     raise RuntimeError("Root package installation failed")
             finally:
                 self.root("rm -f " + remote)
@@ -115,7 +124,7 @@ class Device:
             raw = self.root("cat " + path)
             tree = ET.fromstring(raw)
             text = " ".join(node.get("text", "") for node in tree.iter("node"))
-            if APP not in text:
+            if self.app not in text:
                 raise RuntimeError("A launch dialog outside the PocketHelm test scope appeared")
             for node in tree.iter("node"):
                 if node.get("text") not in ("始终允许", "允许", "Always allow", "Allow"):
@@ -131,12 +140,12 @@ class Device:
             self.root("rm -f " + path)
 
     def test(self, classes, output, timeout):
-        if not self.installed(TEST):
+        if not self.installed(self.test_package):
             raise RuntimeError("Install the release androidTest APK first, or use --install")
         output.parent.mkdir(parents=True, exist_ok=True)
         dialogs = 0
         with output.open("w") as log:
-            process = subprocess.Popen(self.adb + ["shell", "am", "instrument", "-w", "-r", "-e", "class", classes, RUNNER],
+            process = subprocess.Popen(self.adb + ["shell", "am", "instrument", "-w", "-r", "-e", "class", classes, self.runner],
                                        stdout=log, stderr=subprocess.STDOUT)
             deadline = time.monotonic() + timeout
             try:
@@ -149,8 +158,8 @@ class Device:
                     raise RuntimeError("Instrumentation transport failed")
             finally:
                 if process.poll() is None:
-                    self.root(f"am force-stop {APP}")
-                    self.root(f"am force-stop {TEST}")
+                    self.root(f"am force-stop {self.app}")
+                    self.root(f"am force-stop {self.test_package}")
                     process.kill()
                     process.wait(timeout=10)
         result = output.read_text()
@@ -163,12 +172,13 @@ class Device:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="Administrator-configured adb device serial")
+    parser.add_argument("--preview", action="store_true", help="Target only the PocketHelm 2 preview package")
     parser.add_argument("--install", action="store_true", help="Root-install the existing signed release/test APKs")
     parser.add_argument("--class", dest="classes", help="Instrumentation classes or Class#method, comma-separated")
     parser.add_argument("--out", type=Path, default=Path.home() / ".local/state/pockethelm/device-test/instrument.txt")
     parser.add_argument("--timeout", type=int, default=360)
     args = parser.parse_args()
-    device = Device(args.serial)
+    device = Device(args.serial, preview=args.preview)
     try:
         if args.install:
             device.install()
@@ -176,8 +186,8 @@ def main():
         if args.classes:
             device.test(args.classes, args.out, args.timeout)
     finally:
-        if args.classes and device.installed(TEST):
-            device.root(f"pm uninstall {TEST}")
+        if args.classes and device.installed(device.test_package):
+            device.root(f"pm uninstall {device.test_package}")
             # The OEM removes pair rules at uninstall; retain the baseline and reapply
             # after the next installation as well. Do not restore background ops to ignore.
             device.setup()

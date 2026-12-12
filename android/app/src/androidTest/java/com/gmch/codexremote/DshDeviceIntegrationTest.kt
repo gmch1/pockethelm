@@ -71,22 +71,24 @@ class DshDeviceIntegrationTest {
             onMain { vm.promoteQueued(vm.state.value.queue.first()) }
             awaitState("resumed-complete") { !it.busy && it.outgoing.any { row -> row.state == OutgoingState.ACCEPTED && row.receipt == "已完成" && row.text == "回复 ok" } }
             // Config switching is per-session and reflects the server state.
-            onMain { vm.setConfig("reasoning_effort", "high") }
-            awaitState("effort-high") { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue == "high" }
-            onMain { vm.setConfig("reasoning_effort", "") }
-            awaitState("effort-default") { !it.configBusy && it.config.first { c -> c.id == "reasoning_effort" }.currentValue.isEmpty() }
+            val effort = vm.state.value.config.first { it.id == "reasoning_effort" }
+            val alternative = effort.groups.flatMap { it.choices }.first { it.value != effort.currentValue }
+            for (value in listOf(alternative.value, effort.currentValue)) {
+                onMain { vm.setConfig(effort.id, value) }
+                awaitState("effort-switch") { !it.configBusy && it.config.first { c -> c.id == effort.id }.currentValue == value }
+            }
             // close-on-back: the session reappears in the list and the transcript survives.
             onMain { vm.back() }
             awaitState("back") { it.selected == null }
             awaitState("relisted") { it.sessionsFresh && it.sessions.any { row -> row.id == created.id } }
             onMain { vm.open(vm.state.value.sessions.first { row -> row.id == created.id }) }
-            awaitState("reopen") { it.selected?.id == created.id && it.config.isNotEmpty() && it.historyHint }
+            awaitState("reopen") { it.sessionReady && it.selected?.id == created.id && it.config.isNotEmpty() && it.historyHint }
             assertTrue("transcript lost after back+reopen (D10)",
                 vm.state.value.items.any { row -> row.kind == "agentMessage" && row.text.contains("POCKETHELM_DSH_OK") } )
             // Honest cleanup boundary: unload only; the [测试] session stays on disk.
             onMain { vm.back() }
             awaitState("final-back") { it.selected == null }
-        } finally { onMain { vm.leave() } }
+        } finally { onMain { vm.disconnectManually(); vm.leave() } }
     }
 }
 

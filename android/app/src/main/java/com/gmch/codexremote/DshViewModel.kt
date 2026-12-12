@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gmch.codexremote.app.EnvironmentStore
 import com.gmch.codexremote.application.OutgoingLedger
+import com.gmch.codexremote.data.ConversationCache
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.dsh.DshConfigOption
 import com.gmch.codexremote.engines.dsh.DshConfigOptions
@@ -31,6 +32,10 @@ data class DshSessionRow(val id: String, val cwd: String) {
     val title get() = dshTitle(cwd, id)
 }
 
+enum class DshSessionPhase { Restoring, Ready, Closing, Failed }
+
+data class DshSessionLink(val session: DshOpenSession, val phase: DshSessionPhase)
+
 data class DshState(
     val recoveryPhase: RecoveryPhase = RecoveryPhase.Cached,
     val challenge: HostChallenge? = null,
@@ -38,11 +43,14 @@ data class DshState(
     // The list cursor stays an opaque server token (base64url keyset) — never decoded.
     val sessions: List<DshSessionRow> = emptyList(), val sessionCursor: String? = null,
     val sessionsFresh: Boolean = false,
+    val links: Map<String, DshSessionLink> = emptyMap(),
+    val runningCommands: Map<String, String> = emptyMap(),
+    val stoppingCommands: Set<String> = emptySet(),
     val selected: DshOpenSession? = null,
     val items: List<TimelineItem> = emptyList(),
     // dsh never replays history: this orientation hint shows on resumed sessions until dismissed.
     val historyHint: Boolean = false,
-    val sending: Boolean = false, val promptInFlight: Boolean = false,
+    val sending: Boolean = false,
     val outgoing: List<OutgoingMessage> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(),
     val config: List<DshConfigOption> = emptyList(), val configBusy: Boolean = false,
@@ -54,7 +62,16 @@ data class DshState(
     val agentVersion: String = "",
     // Recorded from initialize only; the composer entry stays hidden in P1 (send is phase 2).
     val imagePrompt: Boolean = false,
-)
+) {
+    val runningSessions get() = runningCommands.keys
+    val promptInFlight get() = selected?.id in runningSessions
+    val selectedPhase get() = links[selected?.id]?.phase
+    val sessionReady get() = connected && selectedPhase == DshSessionPhase.Ready
+
+    // ACP omits sessions owned by this process. A remote page is never the entire directory.
+    val visibleSessions get() = (links.values.map { DshSessionRow(it.session.id, it.session.cwd) } + sessions)
+        .distinctBy { it.id }
+}
 
 /**
  * dsh (DeepSeek Harness, ACP profile) engine ViewModel: no polling (updates are pushed), no quota, no rename,
@@ -64,6 +81,7 @@ data class DshState(
 class DshViewModel(app: Application) : AndroidViewModel(app) {
     private val environmentStore = EnvironmentStore.forApp(app)
     private val vault = environmentStore.vault
+    private val windows = ConversationCache(app, vault, "dsh")
     private var appliedEnvironmentRevision = -1L
     internal val environmentRevision get() = appliedEnvironmentRevision
     internal val connectionRevision get() = generation.toLong()
@@ -83,9 +101,6 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     private var generation = 0
     private var profile: ConnectionProfile? = null
     private var manuallyDisconnected = false
-    // Sessions attached in this dsh process; the server hides them from session/list.
-    private val activeIds = LinkedHashSet<String>()
-    private val resuming = mutableSetOf<String>()
     // Connection-owned state; all reads, events and outcomes are serialized on Main.
     private val sessionConfigs = mutableMapOf<String, List<DshConfigOption>>()
     private val pendingPermissions = linkedMapOf<String, DshPermissionRequest>()
@@ -147,7 +162,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     private fun resetForEnvironment() {
         cancelWork()
         disconnect()
-        activeIds.clear(); projections.clear(); outbox.reset(); outgoingBySession.clear(); resuming.clear()
+        projections.clear(); outbox.reset(); outgoingBySession.clear()
         mutable.value = DshState()
     }
     private fun cancelWork() { job?.cancel(); job = null; listJob?.cancel(); listJob = null }
@@ -185,11 +200,12 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(state = OutgoingState.FAILED, receipt = "连接断开，未发送") }
         }
         outbox.reset()
-        activeIds.clear(); resuming.clear(); sessionConfigs.clear(); pendingPermissions.clear(); permissionWrites.clear()
+        sessionConfigs.clear(); pendingPermissions.clear(); permissionWrites.clear()
         mutable.update {
             it.copy(challenge = null, connected = false, busy = false, sending = false,
-                sessionsFresh = false, promptInFlight = false, permission = null, permissions = emptyList(), config = emptyList(), configBusy = false,
-                queuedSessions = emptySet(), recoveryPhase = RecoveryPhase.Cached)
+                sessionsFresh = false, permission = null, permissions = emptyList(), config = emptyList(), configBusy = false,
+                sessions = it.visibleSessions, links = emptyMap(), runningCommands = emptyMap(), stoppingCommands = emptySet(),
+                queue = emptyList(), queuedSessions = emptySet(), recoveryPhase = RecoveryPhase.Cached)
         }
     }
 
@@ -237,7 +253,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                     val hello = withContext(RecoveryDeadline(connectionDeadline)) { adapter.handshake() }
                     mutable.update { it.copy(connected = true, agentVersion = hello.agentVersion, imagePrompt = hello.imagePrompt) }
                     loadSessions()
-                    mutable.value.selected?.let { open -> if (open.id !in activeIds) reattach(open) }
+                    mutable.value.selected?.let(::reattach)
                 } finally {
                     if (!mutable.value.connected || epoch != generation) {
                         ssh.close()
@@ -256,7 +272,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         if (!mutable.value.connected) { connect(); return }
         loadSessions()
-        mutable.value.selected?.let { open -> if (open.id !in activeIds) reattach(open) }
+        mutable.value.selected?.let(::reattach)
     }
 
     private fun loadSessions() {
@@ -298,29 +314,51 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val target = DshOpenSession(session.id, session.cwd)
         if (mutable.value.selected == target) return
         select(target, resumed = true)
-        if (mutable.value.connected && target.id !in activeIds) reattach(target)
+        reattach(target)
     }
 
     fun retryAttach() { mutable.value.selected?.let { reattach(it) } }
 
-    /** resume is deduplicated per session: a double open never fires it twice (review R8). */
+    private fun setPhase(open: DshOpenSession, phase: DshSessionPhase) {
+        mutable.update { it.copy(links = it.links + (open.id to DshSessionLink(open, phase))) }
+    }
+
     private fun reattach(open: DshOpenSession) {
-        if (!mutable.value.connected || open.id in activeIds || !resuming.add(open.id)) return
+        if (!mutable.value.connected) return
+        when (mutable.value.links[open.id]?.phase) {
+            null, DshSessionPhase.Failed -> setPhase(open, DshSessionPhase.Restoring)
+            else -> return // Reopening during close waits for that close to settle.
+        }
         val epoch = generation
         viewModelScope.launch {
             try {
                 val adapter = client()
+                val environment = profile?.resumeIdentity
+                if (environment != null && open.id !in projections) {
+                    val history = try { windows.read(environment, open.id) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                    if (epoch != generation) return@launch
+                    if (history?.selected?.cwd == open.cwd) {
+                        projectionFor(open.id)?.restore(history.items)
+                        if (mutable.value.selected?.id == open.id)
+                            mutable.update { it.copy(items = projections[open.id]?.snapshot().orEmpty()) }
+                    }
+                }
                 val options = adapter.resume(EngineSessionRef(adapter.origin, open.id, open.cwd))
                 if (epoch != generation) return@launch
-                activeIds.add(open.id)
                 sessionConfigs[open.id] = options
+                setPhase(open, DshSessionPhase.Ready)
                 if (mutable.value.selected?.id == open.id) mutable.update { it.copy(config = options, error = null,
                     items = projections[open.id]?.snapshot() ?: emptyList(), historyHint = true) }
+                else closeIfIdle(open)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (epoch == generation && mutable.value.selected?.id == open.id)
+                if (epoch != generation) return@launch
+                setPhase(open, DshSessionPhase.Failed)
+                if (mutable.value.selected?.id == open.id)
                     mutable.update { it.copy(error = "恢复会话失败：${e.message ?: "请刷新重试"}") }
-            } finally { if (epoch == generation) resuming.remove(open.id) }
+            }
         }
     }
 
@@ -345,8 +383,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 outgoing = (outgoingBySession[ledgerKey] ?: emptyList()).toList(),
                 queue = queuedRows(target.id),
                 draft = if (sameSession) state.draft else vault.get(key("draft", target.id)).orEmpty(),
-                notice = "", config = if (sameSession) state.config else sessionConfigs[target.id].orEmpty(),
-                promptInFlight = outbox.inFlight(target.id) != null)
+                notice = "", config = if (sameSession) state.config else sessionConfigs[target.id].orEmpty())
         }
         publishPermissions()
     }
@@ -355,27 +392,41 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val open = mutable.value.selected ?: return
         vault.put(key("draft", open.id), mutable.value.draft)
         sessionConfigs[open.id] = mutable.value.config
-        if (mutable.value.connected && outbox.inFlight(open.id) == null) {
-            // Unload so the session reappears in the list; a running turn keeps its attach.
-            val epoch = generation
-            val scope = connectionScope
-            val adapter = engine
-            if (scope != null && adapter != null) scope.launch {
-                try { adapter.closeSession(EngineSessionRef(adapter.origin, open.id, open.cwd)) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { } // Close failure only keeps the session hidden until reconnect.
-                if (epoch == generation) activeIds.remove(open.id)
-                // D10: the projection is the only copy of this conversation (dsh never
-                // replays); closing unloads the server session, never the local transcript.
-                // Refresh strictly AFTER the unload — the server hides active sessions, so
-                // a list read racing ahead of close would drop this session until the next
-                // manual refresh (P3 device finding, relisted flake).
-                if (epoch == generation) loadSessions()
-            }
-        }
         mutable.update { it.copy(selected = null, sending = false, items = emptyList(), outgoing = emptyList(), queue = emptyList(),
-            draft = "", historyHint = false, notice = "", config = emptyList(), promptInFlight = false) }
+            draft = "", historyHint = false, notice = "", config = emptyList()) }
         publishPermissions()
+        closeIfIdle(open)
+    }
+
+    private fun closeIfIdle(open: DshOpenSession) {
+        val s = mutable.value
+        if (!s.connected || s.links[open.id]?.phase != DshSessionPhase.Ready ||
+            open.id in s.runningSessions || open.id in s.queuedSessions ||
+            s.permissions.any { it.sessionId == open.id }) return
+        val scope = connectionScope ?: return
+        val adapter = engine ?: return
+        val epoch = generation
+        setPhase(open, DshSessionPhase.Closing)
+        scope.launch {
+            try {
+                adapter.closeSession(EngineSessionRef(adapter.origin, open.id, open.cwd))
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (epoch == generation) {
+                    setPhase(open, DshSessionPhase.Failed)
+                    mutable.update { it.copy(error = "会话关闭结果未确认，请重连核对") }
+                }
+                return@launch
+            }
+            if (epoch != generation) return@launch
+            // Preserve the directory entry until the server can list the unloaded session.
+            mutable.update { state -> state.copy(links = state.links - open.id,
+                sessions = (listOf(DshSessionRow(open.id, open.cwd)) + state.sessions).distinctBy { it.id }) }
+            if (mutable.value.selected?.id == open.id) reattach(open)
+            listJob?.cancel()
+            listJob = null
+            loadSessions()
+        }
     }
 
     fun create(path: String) = action {
@@ -386,9 +437,10 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val created = adapter.create(EngineCreateRequest(UUID.randomUUID().toString(), trimmed))
         if (epoch != generation) return@action
         sessionConfigs[created.session.ref.nativeId] = created.configOptions
-        activeIds.add(created.session.ref.nativeId)
+        val open = DshOpenSession(created.session.ref.nativeId, trimmed)
+        setPhase(open, DshSessionPhase.Ready)
         rememberRecentPath(trimmed)
-        select(DshOpenSession(created.session.ref.nativeId, trimmed), resumed = false)
+        select(open, resumed = false)
         mutable.update { it.copy(config = created.configOptions, items = emptyList(), error = null) }
     }
 
@@ -415,6 +467,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     fun send() = action {
         check(mutable.value.connected) { "请先连接 DeepSeek 引擎" }
         val open = mutable.value.selected ?: error("请先选择会话")
+        check(mutable.value.sessionReady) { "会话尚未恢复，草稿已保留" }
         val text = mutable.value.draft.trim()
         check(text.isNotBlank()) { "请输入消息" }
         if (outbox.inFlight(open.id) == null) requireNoPending(open.id)
@@ -429,7 +482,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(state = OutgoingState.QUEUED, receipt = "本地排队，等待当前任务完成") }
             publishQueueState(open.id)
             if (vault.get(key("draft", open.id))?.trim() == text) vault.put(key("draft", open.id), "")
-            mutable.update { it.copy(draft = "", queue = queuedRows(open.id)) }
+            mutable.update { it.copy(draft = "") }
         } else {
             // offer may resume an older paused head. The new input remains queued;
             // dispatch exactly the item that owns the outbox's in-flight slot.
@@ -438,15 +491,14 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(state = OutgoingState.QUEUED, receipt = "本地排队，等待当前任务完成") }
                 if (vault.get(key("draft", open.id))?.trim() == text) vault.put(key("draft", open.id), "")
                 mutable.update { it.copy(draft = "") }
-                publishQueueState(open.id)
             }
-            mutable.update { it.copy(queue = queuedRows(open.id), promptInFlight = true, sending = true) }
+            publishQueueState(open.id)
+            mutable.update { it.copy(sending = true) }
             try {
                 dispatchPrompt(open, dispatch.item.commandId, dispatch.item.text, clearSubmittedDraft = dispatch.item.commandId == commandId)
             } finally {
                 if (epoch == generation && mutable.value.selected?.id == open.id)
-                    mutable.update { it.copy(sending = false, promptInFlight = outbox.inFlight(open.id) != null,
-                        queue = queuedRows(open.id)) }
+                    mutable.update { it.copy(sending = false) }
             }
         }
     }
@@ -457,7 +509,11 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val adapter = client()
         val ref = EngineSessionRef(adapter.origin, open.id, open.cwd)
         val epoch = generation
-        outgoingLedger.update(ledgerKey, commandId) { it.copy(state = OutgoingState.SENDING, receipt = "") }
+        // Anchor at dispatch, after the previous answer, even for a promoted or paused head.
+        val anchors = projections[open.id]?.snapshot().orEmpty().takeLast(32).map { it.id }
+        outgoingLedger.update(ledgerKey, commandId) {
+            it.copy(state = OutgoingState.SENDING, receipt = "", precedingItemIds = anchors)
+        }
         try {
             requireNoPending(open.id)
             adapter.send(EngineMessage(ref, commandId, text)) {
@@ -496,12 +552,11 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     /** Terminal callback from the adapter; one settlement per commandId. */
     private fun onTurnOutcome(session: EngineSessionRef, commandId: String, result: DshTurnResult) {
         val epoch = generation
-        if (epoch != generation) return
         val sessionId = session.nativeId
         val ledgerKey = outgoingKey(sessionId)
         val sawOutput = projections[sessionId]?.sawOutput ?: false
         // The queue only auto-continues while the connection is live and the session is open.
-        val canContinue = mutable.value.connected && mutable.value.selected?.id == sessionId
+        val canContinue = mutable.value.sessionReady && mutable.value.selected?.id == sessionId
         val effect = outbox.settle(sessionId, commandId, result, sawOutput, canContinue) ?: return
         if (epoch != generation) return
         val bubble = when (effect.settlement.state) {
@@ -511,15 +566,40 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         }
         outgoingLedger.update(ledgerKey, commandId) { it.copy(state = bubble, receipt = effect.settlement.receipt) }
         if (effect.settlement.state != DshTurnState.UNCERTAIN) clearOwnedPending(sessionId, commandId)
-        mutable.update { state ->
-            state.copy(
-                promptInFlight = state.selected?.id?.let { outbox.inFlight(it) != null } ?: false,
-                queue = if (state.selected?.id == sessionId) queuedRows(sessionId) else state.queue)
-        }
+        mutable.update { it.copy(stoppingCommands = it.stoppingCommands - commandId) }
         publishQueueState(sessionId)
+        if (bubble == OutgoingState.ACCEPTED) saveSettledWindow(session)
         val next = effect.nextDispatch
         if (next != null && epoch == generation && mutable.value.selected?.id == sessionId && mutable.value.connected)
             dispatchNext(DshOpenSession(sessionId, session.workspacePath), next.item)
+    }
+
+    /** ACP does not replay old updates. Save only display data from completed work.
+     * Local queued / failed / unconfirmed messages never become synthetic history. */
+    private fun saveSettledWindow(session: EngineSessionRef) {
+        val environment = profile?.resumeIdentity ?: return
+        val id = session.nativeId
+        val items = projections[id]?.snapshot().orEmpty()
+        val accepted = outgoingBySession[outgoingKey(id)].orEmpty().filter { it.state == OutgoingState.ACCEPTED }
+        val summary = SessionInfo(id, dshTitle(session.workspacePath, id), session.workspacePath, "", "notLoaded", 0)
+        val observed = System.currentTimeMillis()
+        viewModelScope.launch {
+            try {
+                val window = withContext(Dispatchers.Default) {
+                    buildChatRows(items, accepted).mapNotNull { row ->
+                        row.item ?: row.outgoing?.let {
+                            TimelineItem("local:${it.clientId}", "userMessage", it.text,
+                                clientId = it.clientId, timestampMs = it.createdAt)
+                        }
+                    }
+                }
+                windows.save(ResumeSnapshot(environment, selected = summary, items = window), observed)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (profile?.resumeIdentity == environment && mutable.value.selected?.id == id)
+                    mutable.update { it.copy(notice = "本机历史保存失败，当前回复仍可查看") }
+            }
+        }
     }
 
     private fun dispatchNext(open: DshOpenSession, item: DshQueuedItem) {
@@ -535,35 +615,41 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val selected = mutable.value.selected ?: return
         val removed = outbox.removeQueued(selected.id, item.id) ?: return
         outgoingLedger.remove(outgoingKey(selected.id), removed.commandId)
-        mutable.update { it.copy(queue = queuedRows(selected.id)) }
         publishQueueState(selected.id)
     }
 
     fun promoteQueued(item: QueuedMessage) {
         val selected = mutable.value.selected ?: return
-        if (!outbox.promoteQueued(selected.id, item.id)) return
-        mutable.update { it.copy(queue = queuedRows(selected.id)) }
+        if (!mutable.value.sessionReady || !outbox.promoteQueued(selected.id, item.id)) return
+        publishQueueState(selected.id)
         continueQueueIfIdle(selected)
     }
 
     /** A paused queue resumes explicitly: 立即发送 on the head dispatches it (D16). */
     private fun continueQueueIfIdle(open: DshOpenSession) {
-        if (!mutable.value.connected || outbox.inFlight(open.id) != null) return
+        if (!mutable.value.sessionReady || outbox.inFlight(open.id) != null) return
         try { requireNoPending(open.id) }
         catch (e: Exception) { mutable.update { it.copy(error = e.message) }; return }
         val head = outbox.dispatchHead(open.id) ?: return
-        mutable.update { it.copy(queue = queuedRows(open.id), promptInFlight = true) }
+        publishQueueState(open.id)
         dispatchNext(open, head)
     }
 
     /** The no-replay hint is initial orientation, not a permanent state (D12). */
     fun dismissHistoryHint() { mutable.update { it.copy(historyHint = false) } }
 
-    fun stop() = action {
+    fun stop(expected: String? = mutable.value.selected?.let { mutable.value.runningCommands[it.id] }) = action {
         val open = mutable.value.selected ?: return@action
-        check(outbox.inFlight(open.id) != null) { "当前没有可停止的任务" }
+        val current = outbox.inFlight(open.id) ?: return@action
+        if (current.commandId != expected || expected in mutable.value.stoppingCommands) return@action
         val adapter = client()
-        adapter.interrupt(EngineSessionRef(adapter.origin, open.id, open.cwd), "", "")
+        mutable.update { it.copy(stoppingCommands = it.stoppingCommands + current.commandId) }
+        try {
+            adapter.interrupt(EngineSessionRef(adapter.origin, open.id, open.cwd), "", current.commandId)
+        } catch (e: Exception) {
+            mutable.update { it.copy(stoppingCommands = it.stoppingCommands - current.commandId) }
+            throw e
+        }
     }
 
     private fun requireNoPending(sessionId: String) {
@@ -614,8 +700,10 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 val sessionId = params.string("sessionId")
                 val update = params.optJSONObject("update") ?: return
                 if (update.string("sessionUpdate") == "config_option_update") {
-                    val option = DshConfigOptions.parseOne(update) ?: return
-                    mergeConfig(sessionId, option)
+                    if (mutable.value.links[sessionId]?.phase != DshSessionPhase.Ready) return
+                    val options = DshConfigOptions.snapshot(update) ?: return
+                    sessionConfigs[sessionId] = options
+                    if (mutable.value.selected?.id == sessionId) mutable.update { it.copy(config = options) }
                     return
                 }
                 val projection = projectionFor(sessionId) ?: return
@@ -629,7 +717,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     /** Only sessions this connection knows about get a buffer; the map stays bounded. */
     private fun projectionFor(sessionId: String): com.gmch.codexremote.engines.dsh.AcpProjection? {
         projections[sessionId]?.let { return it }
-        if (sessionId in activeIds || sessionId == mutable.value.selected?.id) {
+        if (sessionId in mutable.value.links || sessionId == mutable.value.selected?.id) {
             val projection = com.gmch.codexremote.engines.dsh.AcpProjection()
             if (projections.size >= 8) projections.keys.firstOrNull { it != mutable.value.selected?.id }
                 ?.let { projections.remove(it) }
@@ -637,14 +725,6 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             return projection
         }
         return null
-    }
-
-    private fun mergeConfig(sessionId: String, option: DshConfigOption) {
-        if (sessionId !in activeIds && mutable.value.selected?.id != sessionId) return
-        val old = sessionConfigs[sessionId] ?: mutable.value.config.takeIf { mutable.value.selected?.id == sessionId }.orEmpty()
-        val options = (old.filterNot { it.id == option.id } + option).sortedBy { it.id }
-        sessionConfigs[sessionId] = options
-        if (mutable.value.selected?.id == sessionId) mutable.update { it.copy(config = options) }
     }
 
     private fun publishPermissions() {
@@ -698,13 +778,15 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     fun setConfig(configId: String, value: String) = action {
         val open = mutable.value.selected ?: return@action
         val epoch = generation
+        check(mutable.value.sessionReady) { "请等待会话恢复后再修改设置" }
+        val link = mutable.value.links[open.id]
         mutable.update { it.copy(configBusy = true) }
         try {
             val adapter = client()
             val options = adapter.setConfigOption(EngineSessionRef(adapter.origin, open.id, open.cwd), configId, value)
-            if (epoch != generation) return@action
+            if (epoch != generation || mutable.value.links[open.id] !== link) return@action
             sessionConfigs[open.id] = options
-            if (mutable.value.selected?.id == open.id) mutable.update { it.copy(config = options, notice = "已切换，下次发送生效") }
+            if (mutable.value.selected?.id == open.id) mutable.update { it.copy(config = options, notice = "已切换，下一个模型步骤生效") }
         } finally {
             if (epoch == generation) mutable.update { it.copy(configBusy = false) }
         }
@@ -716,13 +798,16 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     private fun queuedRows(sessionId: String): List<QueuedMessage> =
         outbox.queued(sessionId).map { QueuedMessage(it.commandId, it.commandId, it.text) }
 
-    /** List-row hint: sessions holding never-dispatched local queue items (R21). */
+    /** Derive the directory and the open conversation from the same outbox change. */
     private fun publishQueueState(sessionId: String) {
-        val hasQueued = outbox.queued(sessionId).isNotEmpty()
+        val rows = queuedRows(sessionId)
+        val running = outbox.inFlight(sessionId)?.commandId
         mutable.update { state ->
-            val marked = sessionId in state.queuedSessions
-            if (marked == hasQueued) state
-            else state.copy(queuedSessions = if (hasQueued) state.queuedSessions + sessionId else state.queuedSessions - sessionId)
+            state.copy(
+                queue = if (state.selected?.id == sessionId) rows else state.queue,
+                runningCommands = if (running == null) state.runningCommands - sessionId
+                    else state.runningCommands + (sessionId to running),
+                queuedSessions = if (rows.isNotEmpty()) state.queuedSessions + sessionId else state.queuedSessions - sessionId)
         }
     }
 

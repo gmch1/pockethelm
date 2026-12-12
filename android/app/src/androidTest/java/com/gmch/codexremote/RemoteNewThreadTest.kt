@@ -91,7 +91,16 @@ class RemoteNewThreadTest {
     }
 
     private suspend fun settled() = withTimeout(15_000) {
-        do { delay(30) } while (state.value.busy)
+        // Acknowledgement and history have separate lifetimes. For the scripted server,
+        // wait for each accepted ID to actually reach the timeline.
+        do {
+            delay(20)
+            val snapshot = state.value
+            val syncing = snapshot.busy || snapshot.sending || snapshot.historyLoading || snapshot.editorLoading
+            val waitingForHistory = messages.any { raw ->
+                snapshot.items.none { it.clientId == raw.string("clientId") && it.kind == "userMessage" }
+            }
+        } while (syncing || waitingForHistory)
     }
 
     private fun calls(method: String) = requests.filter { it.string("method") == method }

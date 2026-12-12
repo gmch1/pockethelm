@@ -60,9 +60,23 @@ import kotlinx.coroutines.flow.first
 
 /** Both engines adapt data and actions into these components; layout never depends on engine. */
 internal data class WorkspaceSession(val id: String, val title: String, val path: String, val project: String,
-    val status: String, val updatedAt: Long, val group: String = path)
+    val status: String, val updatedAt: Long, val group: String = path, val preview: String = "",
+    val running: Boolean = status == "执行中", val priority: Int = 0)
 internal fun SessionInfo.workspace(cached: Boolean = false) = WorkspaceSession(id, title, cwd, project,
-    if (cached) "" else status, updatedAt * 1000)
+    if (cached) "" else status, updatedAt * 1000, preview = preview.take(180).trim())
+
+internal fun UiState.directory(): List<WorkspaceSession> {
+    val waiting = approvals.filterNot { it.sent }.mapTo(hashSetOf()) { it.threadId }
+    return sessions.map { info ->
+        val row = info.workspace(sessionsCached || !connected)
+        when {
+            info.id in waiting -> row.copy(status = "待应答", priority = 3)
+            info.id in pendingSessions -> row.copy(status = "待核对", priority = 3)
+            row.running -> row.copy(priority = 2)
+            else -> row
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -312,7 +326,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         }
                     }
                     items(filtered, key = { it.id }) { row ->
-                        SessionRow(row.title, row.project, row.status, row.updatedAt, enabled = canOpen) { open(row.id) }
+                        ConversationRow(row, canOpen) { open(row.id) }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
                     if (more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy) { Text("加载更多会话") } }
@@ -451,85 +465,8 @@ private fun composerSettingsSummary(settings: List<ComposerSetting>) =
     settings.filter { it.current }.map { it.label }.distinct().joinToString(" · ")
         .ifBlank { "设置" }
 
-/** In-black used by the composer's send/stop circle (Codex composer 原型色). */
-private val ComposerInk = Color(0xff141414)
-
-/**
- * One context action: stop an active turn with an empty composer; send a follow-up
- * when text or attachments exist. Sending keeps its progress indicator until settled.
- */
 @Composable
-internal fun ChatComposer(draft: String, change: (String) -> Unit, sending: Boolean, canSend: Boolean,
-    send: () -> Unit,
-    attachments: List<ChatAttachment> = emptyList(), attachmentsBusy: Boolean = false,
-    canAttach: Boolean = false, attach: () -> Unit = {}, removeAttachment: (String) -> Unit = {},
-    inFlight: Boolean = false, stop: (() -> Unit)? = null, host: String = "",
-    settings: List<ComposerSetting> = emptyList()) {
-    val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
-    var editing by remember { mutableStateOf(false) }
-    Surface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = androidx.compose.foundation.BorderStroke(1.dp,
-            if (editing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outlineVariant)) {
-        Column {
-            if (attachments.isNotEmpty() || attachmentsBusy) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
-                    .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    attachments.forEach { attachment ->
-                        InputChip(selected = false, onClick = {},
-                            label = { Text(attachment.summary(), fontSize = 11.sp, maxLines = 1) },
-                            trailingIcon = {
-                                Icon(Icons.Outlined.Close, "移除图片", Modifier.size(14.dp).clickable(
-                                    role = Role.Button, onClickLabel = "移除图片") { removeAttachment(attachment.id) })
-                            })
-                    }
-                    if (attachmentsBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                // 2026-11-15: the 排队/插入 toggle is gone — sending always takes the engine's
-                // default delivery; "send it now" lives on the queued message's own actions.
-                IconButton(attach, enabled = canAttach, modifier = Modifier.size(40.dp)
-                    .semantics { contentDescription = "添加图片" }) {
-                    if (attachmentsBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.Add, "添加图片", Modifier.size(22.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                TextField(draft, change, Modifier.weight(1f).onFocusChanged { editing = it.isFocused }
-                    .heightIn(max = if (compact) 88.dp else 160.dp),
-                    placeholder = { Text(if (host.isNotBlank()) "在 $host 上工作" else "描述任务，或补充要求…", fontSize = 13.sp) },
-                    maxLines = if (compact) 2 else 5,
-                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-                val showStop = inFlight && draft.isBlank() && attachments.isEmpty() && !attachmentsBusy && !sending
-                if (showStop) {
-                    Surface(onClick = { stop?.invoke() }, enabled = stop != null, shape = CircleShape,
-                        color = if (stop != null) ComposerInk else ComposerInk.copy(alpha = 0.35f),
-                        modifier = Modifier.size(40.dp).semantics { contentDescription = "停止执行" }) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(13.dp).background(Color.White, RoundedCornerShape(3.dp)))
-                        }
-                    }
-                } else {
-                    Surface(onClick = send, enabled = canSend, shape = CircleShape,
-                        color = if (canSend) ComposerInk else ComposerInk.copy(alpha = 0.35f),
-                        modifier = Modifier.size(40.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                            else Icon(Icons.Outlined.ArrowUpward, "发送消息", Modifier.size(20.dp), tint = Color.White)
-                        }
-                    }
-                }
-            }
-            if (settings.isNotEmpty()) ComposerSettingsChip(settings)
-        }
-    }
-}
-
-@Composable
-private fun ComposerSettingsChip(settings: List<ComposerSetting>) {
+internal fun ComposerSettingsChip(settings: List<ComposerSetting>) {
     var expanded by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center) {
@@ -543,10 +480,8 @@ private fun ComposerSettingsChip(settings: List<ComposerSetting>) {
             }
         }
         DropdownMenu(expanded, { expanded = false }) {
-            var lastGroup by remember { mutableStateOf<String?>(null) }
-            settings.forEach { entry ->
-                if (entry.group != lastGroup) {
-                    lastGroup = entry.group
+            settings.forEachIndexed { index, entry ->
+                if (entry.group != settings.getOrNull(index - 1)?.group) {
                     Text(entry.group, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
@@ -611,11 +546,19 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     diff: String = "", removeQueued: ((QueuedMessage) -> Unit)? = null,
     promoteQueued: ((QueuedMessage) -> Unit)? = null,
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
-    acknowledge: ((OutgoingMessage) -> Unit)? = null) {
+    acknowledge: ((OutgoingMessage) -> Unit)? = null,
+    queueLabel: String = "已排队", foldProcesses: Boolean = false) {
     val list = rememberLazyListState()
     var follow by rememberSaveable { mutableStateOf(true) }
     var jump by remember { mutableStateOf<String?>(null) }
-    val rows = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
+    val all = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
+    val groups = remember(all, foldProcesses) { if (foldProcesses) processGroups(all) else emptyMap() }
+    val rows = remember(all, groups) {
+        if (groups.isEmpty()) all else {
+            val hidden = groups.values.flatMap { it.drop(1) }.mapTo(hashSetOf()) { it.key }
+            all.filterNot { it.key in hidden }
+        }
+    }
     val questions = remember(rows) { rows.filter { it.isUserRow } }
     val ime = WindowInsets.ime.getBottom(LocalDensity.current)
     val compact = ime > 0 || LocalConfiguration.current.screenHeightDp < 480
@@ -635,7 +578,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
         if (jump != null && index >= 0) { list.scrollToItem(index + if (hasMore) 1 else 0); jump = null }
     }
     Column(modifier) {
-        if (questions.isNotEmpty() || hasMore) UserMessageBar(questions, hasMore, loading, connected, compact,
+        if (hasMore || questions.isNotEmpty() && (!foldProcesses || questions.size > 1 || rows.size > 3)) UserMessageBar(questions, hasMore, loading, connected, compact,
             { follow = false; history() }, { follow = false; jump = it })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 4.dp else 16.dp),
@@ -661,10 +604,10 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                             actions = outgoingBubbleActions(row.outgoing, dismissFailed, acknowledge),
                             truncated = row.outgoing.text.length > 24_000, detail = detail)
                         row.queued != null -> UserBubble(row.queued.text,
-                            receipt = "已排队",
+                            receipt = queueLabel,
                             receiptFailed = false,
                             actions = queuedBubbleActions(row.queued, connected && !busy, promoteQueued, removeQueued),
-                            truncated = false, detail = detail)
+                            truncated = row.queued.text.length > 24_000, detail = detail)
                         // Server history userMessage: same bubble, no per-message actions (R28).
                         else -> UserBubble(row.item!!.text,
                             receipt = "", receiptFailed = false, actions = emptyList(),
@@ -673,7 +616,10 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
                     "agentParagraph" -> AgentParagraph(row.item!!,
                         agent = if (row.item.kind == "plan") "计划" else agent, detail = detail)
-                    "processRow" -> ProcessRow(row.item!!, detail)
+                    "processRow" -> {
+                        val group = groups[row.key]
+                        if (group == null) ProcessRow(row.item!!, detail) else ProcessGroup(group, detail)
+                    }
                     else -> {}
                 }
             }

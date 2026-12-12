@@ -1,0 +1,182 @@
+package com.gmch.codexremote
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** A single visible thread. Stop/approval readiness does not depend on the composer or on reads. */
+@Composable
+internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, detail: (String, String) -> Unit) {
+    val session = state.selected ?: return
+    val approvals = state.approvals.filter { it.threadId == session.id }
+    val colors = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    var approvalSheet by remember { mutableStateOf(false) }
+    var confirmId by remember { mutableStateOf<String?>(null) }
+    val status = when {
+        !state.connected -> "离线"
+        state.stopping -> "停止中"
+        approvals.isNotEmpty() -> "待应答"
+        else -> session.status
+    }
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircleIconButton(vm::back, Icons.AutoMirrored.Outlined.ArrowBack, "返回会话")
+            Column(Modifier.weight(1f)) {
+                Text(session.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Codex  /  ${session.project}", color = colors.onSurfaceVariant, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Surface(shape = CircleShape, color = if (state.connected) colors.primaryContainer else colors.surfaceVariant) {
+                Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 12.sp,
+                    color = if (state.connected) colors.onPrimaryContainer else colors.onSurfaceVariant)
+            }
+            Box {
+                IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "更多") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
+                    DropdownMenuItem({ Text("重命名会话") }, { menu = false; rename() }, enabled = state.connected)
+                    if (state.previousDiffs.isNotEmpty()) DropdownMenuItem({ Text("查看历史修改") }, {
+                        menu = false
+                        detail("历史修改", state.previousDiffs.entries.reversed().joinToString("\n\n") { (id, text) ->
+                            "轮次 ${id.takeLast(8)}\n$text"
+                        })
+                    })
+                }
+            }
+        }
+        if (state.historyLoading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp)) else HorizontalDivider()
+        WorkspaceError(state.error, vm::dismissError, detail)
+        if (!state.connected || state.historyCached) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (!state.connected) "离线 · 草稿保存在本机" else "上次内容 · 正在同步",
+                    Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
+                if (!state.connected) TextButton(vm::connect, enabled = !state.busy) { Text("重新连接") }
+            }
+        }
+        if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
+        val pending = state.uncertain?.string("clientId")
+        if (pending != null && !state.sending) {
+            Surface(color = colors.tertiaryContainer) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("发送结果待核对，不会自动重发", Modifier.weight(1f), fontSize = 12.sp)
+                    TextButton(vm::refresh, enabled = state.connected) { Text("刷新核对") }
+                    TextButton({ confirmId = pending }) { Text("手动核对") }
+                }
+            }
+            if (confirmId == pending) AlertDialog(onDismissRequest = { confirmId = null },
+                title = { Text("解除待核对状态") }, text = { Text("请先核对历史和队列。解除后保留草稿，不会自动发送。") },
+                confirmButton = { TextButton({ vm.clearUncertain(pending); confirmId = null }) { Text("已核对，解除") } },
+                dismissButton = { TextButton({ confirmId = null }) { Text("返回") } })
+        }
+        state.queueError?.let { error ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("队列待同步", Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
+                TextButton({ detail("队列读取失败", error) }) { Text("详情") }
+                TextButton(vm::retryQueue, enabled = state.connected) { Text("重试") }
+            }
+        }
+        ChatTimeline("Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
+            state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
+            history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
+            removeQueued = vm::deleteQueued, dismissFailed = vm::dismissFailed, foldProcesses = true)
+        ExecutionControls(state, vm)
+        CodexEditor(state, vm, session)
+    }
+    if (approvalSheet && approvals.isNotEmpty())
+        CodexApprovalSheet(approvals, state.items, state.connected, vm::decide) { approvalSheet = false }
+}
+
+@Composable
+private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
+    val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
+    ChatComposer(state.draft, vm::draft, state.sending,
+        canSend = !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
+            (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
+        send = vm::send, attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
+        canAttach = state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
+        removeAttachment = vm::removeAttachment, inFlight = session.runtime == "active",
+        stop = if (state.connected && session.activeTurnId.isNotBlank()) ({ vm.interrupt(session) }) else null,
+        stopping = state.stopping, connected = state.connected, loading = state.editorLoading,
+        pending = state.uncertain != null, queueHint = "补充内容将排队")
+}
+
+@Composable
+internal fun ConversationRow(row: WorkspaceSession, enabled: Boolean, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = open, enabled = enabled, color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(row.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (row.status.isNotEmpty()) {
+                    val active = row.running || row.priority > 0
+                    Surface(color = when {
+                        row.status == "失败" -> colors.errorContainer
+                        row.priority == 3 -> colors.tertiaryContainer
+                        active -> colors.primaryContainer
+                        else -> colors.surfaceVariant
+                    }, shape = CircleShape) {
+                        Text(row.status, Modifier.padding(horizontal = 9.dp, vertical = 3.dp), fontSize = 12.sp,
+                            color = if (active) colors.onPrimaryContainer else colors.onSurface)
+                    }
+                }
+            }
+            if (row.preview.isNotBlank() && row.preview != row.title)
+                Text(row.preview, fontSize = 13.sp, color = colors.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(row.project.ifBlank { "未归类项目" }, Modifier.weight(1f),
+                    fontSize = 12.sp, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (row.updatedAt > 0) Text("更新于 ${messageTime(row.updatedAt)}",
+                    fontSize = 11.sp, color = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+internal fun processGroups(rows: List<ChatRow>): Map<String, List<ChatRow>> = buildMap {
+    var first = 0
+    while (first < rows.size) {
+        if (chatRowRenderKind(rows[first]) != "processRow") { first++; continue }
+        var end = first + 1
+        while (end < rows.size && end - first < 20 && chatRowRenderKind(rows[end]) == "processRow") end++
+        if (end > first + 1) put(rows[first].key, rows.subList(first, end))
+        first = end
+    }
+}
+
+@Composable
+internal fun ProcessGroup(rows: List<ChatRow>, detail: (String, String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val failed = rows.count { processStatusFailed(it.item!!.status) }
+    val colors = MaterialTheme.colorScheme
+    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant)) {
+        TextButton({ expanded = !expanded }, Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.Terminal, null, Modifier.size(17.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("执行过程 · ${rows.size} 项", Modifier.weight(1f), fontSize = 13.sp)
+            if (failed > 0) Text("$failed 项失败", fontSize = 12.sp, color = colors.error)
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) "收起过程" else "查看过程")
+        }
+        if (expanded) Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
+            rows.forEach { ProcessRow(it.item!!, detail) }
+        }
+    }
+}

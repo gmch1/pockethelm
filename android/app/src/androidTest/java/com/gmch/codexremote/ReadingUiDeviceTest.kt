@@ -1,6 +1,9 @@
 package com.gmch.codexremote
 
 import android.view.accessibility.AccessibilityNodeInfo
+import com.gmch.codexremote.app.AppViewModel
+import com.gmch.codexremote.engines.dsh.DshOpenSession
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.gmch.codexremote.app.LocalEngineDescriptors
 import com.gmch.codexremote.engines.contract.EngineDescriptor
 import androidx.lifecycle.viewModelScope
@@ -156,6 +159,48 @@ class ReadingUiDeviceTest {
             await { matching("定位用户问题").size == 1 && matching("这是第 40 行回答内容").isNotEmpty() }
         }
     }
+    @Test fun dshHiddenActiveRowOpensFromListAndDraftSurvivesNavigation() {
+        val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
+        lateinit var vm: DshViewModel
+        lateinit var app: AppViewModel
+        val session = DshOpenSession("a", "/work/本地活动会话")
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    app = AppViewModel(fixture)
+                    vm = DshViewModel(fixture)
+                    @Suppress("UNCHECKED_CAST")
+                    val state = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }
+                        .get(vm) as MutableStateFlow<DshState>
+                    state.value = DshState(connected = true, sessionsFresh = true,
+                        sessions = listOf(DshSessionRow("b", "/work/其他会话")),
+                        links = mapOf("a" to DshSessionLink(session, DshSessionPhase.Ready)))
+                    activity.setContent {
+                        PocketHelmTheme {
+                            CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("dsh", "DeepSeek · 实验"))) {
+                                Column(Modifier.fillMaxSize().safeDrawingPadding()) { DshScreen(vm, app) }
+                            }
+                        }
+                    }
+                }
+                click("本地活动会话")
+                await { matching("发送消息").isNotEmpty() }
+                instrumentation.runOnMainSync { vm.draft("验证恢复草稿") }
+                await { matching("验证恢复草稿").isNotEmpty() }
+                click("返回会话")
+                await { matching("其他会话").isNotEmpty() }
+                click("本地活动会话")
+                await { matching("验证恢复草稿").isNotEmpty() }
+                assertTrue(vm.state.value.sessionReady)
+                assertEquals("a", vm.state.value.selected?.id)
+            }
+        } finally {
+            instrumentation.runOnMainSync { vm.viewModelScope.cancel(); app.viewModelScope.cancel() }
+            fixture.noBackupFilesDir.deleteRecursively()
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${fixture.namespace}-vault")
+        }
+    }
+
     @Test fun retiredEngineSelectionOpensCodexAndCanSwitchToDeepSeek() {
         val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
         val vault = Vault(fixture)

@@ -185,6 +185,24 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         catch (e: Exception) { throw EngineCreationUnconfirmed(ref, e) }
         return CodexCreated(CodexSession(ref, native.copy(title = title)), ModelSettings.parse(data))
     }
+    suspend fun queue(ref: EngineSessionRef): List<QueuedMessage> {
+        validateTarget(ref, null)
+        val seen = mutableSetOf<String>()
+        val rows = linkedMapOf<String, QueuedMessage>()
+        var cursor: String? = null
+        do {
+            val result = rpc.call("thread/queue/list",
+                obj("threadId" to ref.nativeId, "cursor" to cursor, "limit" to 100))
+            result.getJSONArray("data").objects().map(QueuedMessage::parse).forEach {
+                check(it.id.isNotBlank() && it.clientId.isNotBlank()) { "队列条目缺少标识" }
+                rows[it.id] = it
+            }
+            cursor = result.string("nextCursor").ifBlank { null }
+            check(cursor == null || seen.add(cursor)) { "队列分页游标重复" }
+        } while (cursor != null)
+        return rows.values.toList()
+    }
+
     override suspend fun inspect(session: EngineSessionRef): EngineSessionSnapshot {
         validateTarget(session, null)
         val attached = attach(session)
@@ -195,7 +213,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val running = when (metadata.runtime) { "active" -> true; "idle" -> false; else -> null }
         val runId = if (running == true && turn?.status == "inProgress") turn.id else ""
         val queue = if (metadata.runtime == "notLoaded" || empty) emptyList() else
-            rpc.call("thread/queue/list", obj("threadId" to session.nativeId, "limit" to 100)).optJSONArray("data").objects().map(QueuedMessage::parse)
+            queue(session)
                 .map { EngineQueuedMessage(it.id, it.clientId, it.text) }
         val settings = ModelSettings.parse(attached.response)
         val choice = settings.model?.takeIf { it.isNotBlank() }?.let { EngineChoice(origin, model = it, level = settings.effort.orEmpty()) }
@@ -206,6 +224,15 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val attached = attach(message.session, fullAccess = true)
         return sendAttached(message, attached, beforeDispatch)
     }
+    suspend fun upload(image: ChatAttachment): String {
+        val path = ImagePolicy.codexPath(image.id)
+        val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            java.util.Base64.getEncoder().encodeToString(image.data)
+        }
+        rpc.call("fs/writeFile", obj("path" to path, "dataBase64" to encoded))
+        return path
+    }
+
     suspend fun sendAttached(message: EngineMessage, attached: CodexAttachment, beforeDispatch: suspend () -> Unit): EngineReceipt {
         validateTarget(message.session, null); checkChoice(message.choice)
         require(attached.owner === rpc && attached.session == message.session) { "会话连接已变化，请重新准备发送" }
@@ -229,7 +256,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             "input" to messageInput(message.text, paths))
         val delivery = when { steering -> ReceiptDelivery.Steered; metadata.runtime == "active" -> ReceiptDelivery.Queued; else -> ReceiptDelivery.Accepted }
         beforeDispatch()
-        try {
+        val response = try {
             when (delivery) {
                 ReceiptDelivery.Steered -> rpc.call("turn/steer", params.put("expectedTurnId", message.expectedRunId))
                 ReceiptDelivery.Queued -> rpc.call("thread/queue/add", params)
@@ -238,7 +265,11 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                 })
             }
         } catch (e: RpcException) { throw EngineRejectedException(e.code.toString(), e.message.orEmpty()) }
-        return EngineReceipt(message.commandId, delivery, message.session)
+        val turn = response.optJSONObject("turn")?.takeIf { it.string("status") == "inProgress" }
+        val queued = response.optJSONObject("queuedSubmission")?.let(QueuedMessage::parse)
+            ?.takeIf { it.id.isNotBlank() && it.clientId == message.commandId }
+            ?.let { EngineQueuedMessage(it.id, it.clientId, it.text) }
+        return EngineReceipt(message.commandId, delivery, message.session, turn?.string("id").orEmpty(), queued)
     }
     override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {
         validateTarget(session, null); require(runId.isNotBlank()) { "执行轮次尚未同步，请刷新后重试" }

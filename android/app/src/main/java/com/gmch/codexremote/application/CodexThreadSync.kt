@@ -1,0 +1,324 @@
+package com.gmch.codexremote.application
+
+import com.gmch.codexremote.*
+import com.gmch.codexremote.engines.codex.CodexEngineClient
+import com.gmch.codexremote.engines.contract.HistoryCursor
+import com.gmch.codexremote.engines.presentationItem
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+
+/** One read path for open, reconnect, manual refresh and post-ACK refresh. Network
+ * waits run in cancellable lanes. The main dispatcher serializes mutations only. */
+internal class CodexThreadSync(
+    private val scope: CoroutineScope,
+    private val mutable: MutableStateFlow<UiState>,
+    private val workspace: CodexWorkspace,
+    private val recovery: SessionRecovery,
+    private val outgoingLedger: OutgoingLedger,
+    private val transport: () -> RpcClient?,
+    private val sessionClient: (RpcClient) -> CodexEngineClient,
+    private val generation: () -> Int,
+    private val selection: () -> Int,
+    private val acceptSettings: (String, ModelSettings) -> Unit,
+    private val reconcilePending: suspend (String, Set<String>) -> Unit,
+) {
+    private val epoch get() = generation()
+    private val selectionVersion get() = selection()
+    private fun client() = checkNotNull(transport()) { "请先连接开发机" }
+    private val outgoingBySession get() = outgoingLedger.records
+    private val timeline get() = workspace.thread(checkNotNull(mutable.value.selected).id).items
+    private var paintJob: Job? = null
+    private val statusRevisions = mutableMapOf<String, Long>()
+    private val turnRevisions = mutableMapOf<String, Long>()
+    fun turnRevision(id: String) = turnRevisions[id] ?: 0L
+    private fun fail(t: Throwable) { mutable.update { it.copy(error = t.message ?: "会话同步失败") } }
+    fun reset() {
+        paintJob?.cancel()
+        paintJob = null
+        statusRevisions.clear()
+        turnRevisions.clear()
+    }
+
+    // Only the first history of an empty session reports inline loading; refreshing an
+    // already-loaded session keeps its messages visible instead of flashing a spinner.
+    suspend fun loadThreadGuarded(id: String) {
+        val scope = RequestScope(epoch, selectionVersion, id)
+        if (mutable.value.selected?.id == id && mutable.value.items.isEmpty())
+            mutable.update { it.copy(historyLoading = true, historyError = null) }
+        try {
+            loadThread(id)
+        } catch (e: CancellationException) { throw e } catch (t: Throwable) {
+            if (scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) && mutable.value.items.isEmpty())
+                mutable.update { it.copy(historyLoading = false, historyError = t.message ?: "加载会话内容失败") }
+            throw t
+        }
+    }
+    private suspend fun loadThread(id: String) {
+        val version = selectionVersion
+        val generation = epoch
+        val buffer = workspace.thread(id)
+        val turnStamp = buffer.revision
+        val baseline = buffer.items.toMap()
+        val statusRevision = statusRevisions[id] ?: 0L
+        val turnRevision = turnRevisions[id] ?: 0L
+        val connection = client()
+        val metadata = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false)).getJSONObject("thread")
+        val session = SessionInfo.parse(metadata)
+        check(session.id == id) { "收到其他会话的历史信息" }
+        // Subscribe to a thread already owned by this daemon. Merely viewing a disk-only thread never starts another engine.
+        val reader = sessionClient(connection)
+        val ref = reader.session(id)
+        val attachment = if (session.runtime == "notLoaded") null else reader.attach(ref) { settings ->
+            withContext(Dispatchers.Main) {
+                if (generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
+                    acceptSettings(id, settings)
+            }
+        }
+        if (attachment?.unmaterialized == true) {
+            if (generation != epoch || version != selectionVersion || mutable.value.selected?.id != id) return
+            val live = mutable.value.selected!!
+            val empty = SessionInfo.parse(attachment.response.getJSONObject("thread"))
+            val updated = if ((statusRevisions[id] ?: 0L) == statusRevision) empty else empty.copy(
+                runtime = live.runtime, lastTurnStatus = live.lastTurnStatus, activeTurnId = live.activeTurnId)
+            mutable.update { it.copy(selected = updated, items = timeline.values.toList(), historyCursor = null,
+                historyLoading = false, historyError = null, historyCached = false,
+                modelSettings = it.modelSettings ?: ModelSettings.metadata(metadata), lastSync = System.currentTimeMillis()) }
+            reconcilePending(id, emptySet()); reconcileOutgoing(id)
+            return
+        }
+        if (session.runtime == "notLoaded" && generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
+            mutable.update { it.copy(modelSettings = ModelSettings.metadata(metadata)) }
+        if (session.runtime != "notLoaded") refreshQueue(id)
+        val latest = reader.latestTurn(ref)
+        reader.history(ref, onPage = { snapshot ->
+            withContext(Dispatchers.Main) {
+                if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
+                    buffer.latest(snapshot.items.map { it.presentationItem() }, snapshot.next?.token, baseline)
+                    mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
+                }
+            }
+        })
+        if (generation != epoch || mutable.value.selected?.id != id || version != selectionVersion) return
+        var updated = session.copy(model = mutable.value.modelSettings?.model ?: session.model, lastTurnStatus = latest?.status.orEmpty(),
+            activeTurnId = if (session.runtime == "active" && latest?.status == "inProgress") latest.id else "")
+        if ((statusRevisions[id] ?: 0L) != statusRevision) {
+            // A completion/next-turn event may arrive while history is being paged in.
+            mutable.value.selected?.let { liveStatus ->
+                updated = updated.copy(runtime = liveStatus.runtime)
+                if ((turnRevisions[id] ?: 0L) != turnRevision) updated = updated.copy(
+                    lastTurnStatus = liveStatus.lastTurnStatus, activeTurnId = liveStatus.activeTurnId)
+                else if (liveStatus.runtime != "active") updated = updated.copy(activeTurnId = "")
+            }
+        }
+        if (!buffer.restore(latest?.id.orEmpty(), updated.activeTurnId.isNotBlank(), turnStamp)) {
+            val live = mutable.value.selected ?: return
+            updated = updated.copy(runtime = live.runtime, activeTurnId = live.activeTurnId, lastTurnStatus = live.lastTurnStatus)
+        }
+        mutable.update { it.copy(selected = updated, items = buffer.items.values.toList(),
+            diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
+            historyLoading = false, historyError = null, historyCached = false,
+            sessions = it.sessions.map { old -> if (old.id == id) updated else old }, lastSync = System.currentTimeMillis()) }
+        // Queue reads are independently retryable. Exact history evidence stands on its own.
+        reconcilePending(id, emptySet())
+        if (generation != epoch || version != selectionVersion) return
+        reconcileOutgoing(id)
+        recoverReceiptsForTurn(id, latest?.id.orEmpty())
+    }
+
+    fun moreHistory(): Job? {
+        val id = mutable.value.selected?.id ?: return null
+        val cursor = mutable.value.historyCursor ?: return null
+        val scope = RequestScope(epoch, selectionVersion, id)
+        val buffer = workspace.thread(id)
+        fun current() = scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)
+        return recovery.launch("older", RecoveryTarget(mutable.value.profile.resumeIdentity, "codex",
+            epoch, "older:$id:$cursor", selectionVersion), ::current,
+            started = { mutable.update { it.copy(historyLoading = true) } },
+            failed = ::fail, finished = { mutable.update { it.copy(historyLoading = false) } }) {
+            val reader = sessionClient(client())
+            val ref = reader.session(id)
+            val result = reader.history(ref, HistoryCursor(ref, cursor))
+            if (!current() || mutable.value.historyCursor != cursor) return@launch
+            val old = buffer.items.toMap()
+            buffer.items.clear()
+            result.items.map { it.presentationItem() }.forEach { buffer.items[it.id] = it }
+            old.forEach { (_, item) -> buffer.item(item, null) }
+            buffer.hasOlderPages = true
+            buffer.cursor = result.next?.token
+            mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
+            reconcilePending(id, emptySet())
+            if (current()) reconcileOutgoing(id)
+        }
+    }
+
+    fun retryQueue() { mutable.value.selected?.id?.let(::refreshQueue) }
+
+    private var queueDirty = false
+
+    fun refreshQueue(id: String) {
+        if (!mutable.value.connected || mutable.value.selected?.id != id) return
+        val guard = RequestScope(epoch, selectionVersion, id)
+        val buffer = workspace.thread(id)
+        queueDirty = true
+        fun current() = guard.appliesTo(epoch, selectionVersion, mutable.value.selected?.id)
+        recovery.launch("queue", RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
+            "queue:$id", selectionVersion), ::current,
+            failed = { e -> mutable.update { it.copy(queueError = e.message ?: "队列读取失败") } }) {
+            val adapter = sessionClient(client())
+            while (current() && queueDirty) {
+                queueDirty = false
+                val stamp = buffer.beginQueueRead()
+                val rows = adapter.queue(adapter.session(id))
+                if (!current() || queueDirty || !buffer.applyQueue(stamp, rows)) continue
+                mutable.update { it.copy(queue = rows, queueError = null) }
+                reconcilePending(id, emptySet())
+                if (current()) reconcileOutgoing(id)
+            }
+        }
+    }
+
+    /** Drops bubbles whose real userMessage (or queue entry) has arrived under the same id. */
+    private fun reconcileOutgoing(id: String) {
+        if (mutable.value.selected?.id != id) return
+        val key = OutgoingKey(mutable.value.profile.identity, id)
+        val list = outgoingBySession[key] ?: return
+        if (list.isEmpty()) return
+        val itemIds = timeline.values.filter { it.kind == "userMessage" }
+            .map { it.clientId }.filter { it.isNotBlank() }.toSet()
+        val queueIds = mutable.value.queue.map { it.clientId }.filter { it.isNotBlank() }.toSet()
+        val formalIds = timeline.values.filter { it.kind == "userMessage" }.map { it.id }.toSet()
+        list.filter { it.confirmedItem?.id in formalIds }.map { it.clientId }.forEach { outgoingLedger.remove(key, it) }
+        outgoingLedger.reconcile(key, itemIds, queueIds)
+    }
+
+    fun recoverReceipts(id: String) = recoverReceiptsForTurn(id, mutable.value.selected?.activeTurnId.orEmpty())
+
+    private fun recoverReceiptsForTurn(id: String, turnId: String) {
+        if (!mutable.value.connected || !mutable.value.foreground || mutable.value.selected?.id != id) return
+        val key = OutgoingKey(mutable.value.profile.identity, id)
+        val ids = outgoingBySession[key].orEmpty().filter {
+            it.confirmedItem == null && (it.state in setOf(OutgoingState.ACCEPTED, OutgoingState.UNCERTAIN, OutgoingState.QUEUED) ||
+                (it.state == OutgoingState.SENDING && it.clientId == mutable.value.uncertain?.string("clientId")))
+        }.map { it.clientId }.filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty()) return
+        val connection = client()
+        val scope = RequestScope(epoch, selectionVersion, id)
+        val target = RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", epoch,
+            "receipt:$id:$turnId:${ids.sorted().joinToString()}", selectionVersion)
+        recovery.launch("receipt", target,
+            { scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) && transport() === connection },
+            failed = { /* Keep the honest receipt on read failure; no send/retry side effect. */ }) {
+            val reader = sessionClient(connection)
+            val found = withTimeoutOrNull(20_000) {
+                withContext(RecoveryDeadline(System.nanoTime() + 20_000_000_000L)) {
+                    reader.findUserMessages(reader.session(id), ids, turnId)
+                }
+            } ?: return@launch
+            if (!scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) || transport() !== connection) return@launch
+            // Persist reconciliation before marking the in-memory overlay confirmed;
+            // a storage failure must remain eligible for a later retry.
+            reconcilePending(id, found.map { it.item.clientId }.toSet())
+            if (!scope.appliesTo(epoch, selectionVersion, mutable.value.selected?.id) || transport() !== connection) return@launch
+            found.forEach { evidence ->
+                val item = evidence.item
+                timeline[item.id]?.takeIf { it.kind == "userMessage" }?.let { current ->
+                    timeline[item.id] = current.copy(clientId = item.clientId,
+                        timestampMs = current.timestampMs.takeIf { it > 0 } ?: item.timestampMs)
+                }
+                val keys = timeline.keys.toList()
+                val newer = evidence.followingIds.toSet()
+                val next = keys.indexOfFirst { it in newer }
+                val before = evidence.precedingIds.filter { it in timeline }
+                outgoingLedger.update(key, item.clientId) { record -> record.copy(state = OutgoingState.ACCEPTED, confirmedItem = item,
+                    precedingItemIds = when { next >= 0 -> keys.take(next).takeLast(32)
+                        before.isNotEmpty() -> before.takeLast(32)
+                        keys.isEmpty() -> emptyList()
+                        else -> record.precedingItemIds }) }
+            }
+            if (found.isNotEmpty()) mutable.update { it.copy(items = timeline.values.toList()) }
+            reconcileOutgoing(id)
+        }
+    }
+
+    fun event(method: String, threadId: String, p: JSONObject) {
+        if (method == "thread/status/changed") {
+            statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1L
+            val runtime = p.optJSONObject("status")?.string("type") ?: return
+            mutable.update { it.copy(sessions = it.sessions.map { s -> if (s.id == threadId) s.copy(runtime = runtime) else s },
+                selected = it.selected?.let { s -> if (s.id == threadId) s.copy(runtime = runtime) else s }) }
+        }
+        if (threadId.isBlank()) return
+        if (method == "turn/started" || method == "turn/completed") {
+            val turn = p.optJSONObject("turn") ?: return
+            val id = turn.string("id")
+            if (!acceptTurn(threadId, id, turn.string("status"))) return
+            if (threadId == mutable.value.selected?.id) {
+                turn.optJSONObject("error")?.let { error -> mutable.update { it.copy(error = error.string("message")) } }
+                if (method == "turn/completed") recoverReceiptsForTurn(threadId, id)
+            }
+            return
+        }
+        val selected = mutable.value.selected?.id == threadId
+        val buffer = if (selected) workspace.thread(threadId) else workspace.known(threadId) ?: return
+        when (method) {
+            "item/started", "item/completed" -> p.optJSONObject("item")?.let {
+                val raw = TimelineItem.parse(it)
+                val entry = raw.copy(timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { ts -> ts > 0 } ?: raw.timestampMs)
+                val key = OutgoingKey(mutable.value.profile.identity, threadId)
+                val receipt = outgoingBySession[key]?.find { row ->
+                    row.clientId == entry.clientId && row.state != OutgoingState.QUEUED
+                }
+                buffer.item(entry, receipt?.precedingItemIds)
+                if (selected) paint()
+            }
+            "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/plan/delta" -> {
+                val kind = if (method.contains("commandExecution")) "commandExecution"
+                    else if (method.contains("plan")) "plan" else "agentMessage"
+                buffer.delta(p.string("itemId"), kind, p.string("delta"))
+                if (selected) paint()
+            }
+            "turn/diff/updated" -> {
+                buffer.changed(p.string("turnId"), p.string("diff"))
+                if (selected) mutable.update { it.copy(diff = buffer.diff, previousDiffs = buffer.previousDiffs) }
+            }
+            "thread/queue/changed" -> if (selected) refreshQueue(threadId) else buffer.invalidateQueue()
+        }
+    }
+
+    fun acceptTurn(threadId: String, id: String, status: String): Boolean {
+        val buffer = workspace.thread(threadId)
+        val active = status == "inProgress"
+        if (!active) mutable.update { state -> state.copy(approvals = state.approvals.filterNot {
+            it.threadId == threadId && it.turnId == id
+        }) }
+        if (!(if (active) buffer.started(id) else buffer.finished(id))) return false
+        statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1
+        turnRevisions[threadId] = (turnRevisions[threadId] ?: 0L) + 1
+        fun updated(s: SessionInfo) = if (s.id != threadId) s else s.copy(
+            runtime = if (active) "active" else "idle", lastTurnStatus = status, activeTurnId = if (active) id else "")
+        mutable.update { state ->
+            val next = state.copy(sessions = state.sessions.map(::updated), selected = state.selected?.let(::updated))
+            if (state.selected?.id != threadId) next else next.copy(
+                stopping = buffer.stopping != null, diff = buffer.diff, previousDiffs = buffer.previousDiffs)
+        }
+        return true
+    }
+
+    private fun paint() {
+        if (paintJob?.isActive == true) return
+        paintJob = scope.launch {
+            delay(70)
+            // Let subsequent deltas schedule the next frame even during local receipt I/O.
+            paintJob = null
+            val id = mutable.value.selected?.id ?: return@launch
+            mutable.update { it.copy(items = workspace.thread(id).items.values.toList()) }
+            try {
+                reconcilePending(id, emptySet())
+                reconcileOutgoing(id)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (mutable.value.selected?.id == id) fail(e) }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P0 protocol probe for the DeepSeek dsh ACP profile (locked: dsh 0.2.2-rc.1).
+"""Protocol probe for DeepSeek Harness 0.3.0-rc.1 (ACP v1).
 
 Spawns `dsh --profile acp` against an isolated DSH_HOME and walks the ACP v1
 surface step by step, recording a line-delimited wire transcript plus a
@@ -14,7 +14,7 @@ Evidence layout (default ~/.local/state/pockethelm/dsh/probe-<timestamp>/):
   session-new-result.json full session/new result of the first session
   summary.json            machine-readable step results
 Exit status: 0 only when no step failed. Negative steps (invalid cursor,
-cwd mismatch, missing provider) encode their expectation inside the step
+cwd mismatch) encode their expectation inside the step
 function: the server rejecting the input is the passing path, so a ProbeFailure
 from their require() calls is always a real failure.
 """
@@ -176,7 +176,7 @@ class Probe:
         self.evidence = Path(args.evidence_dir)
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.home = Path(args.home)
-        self.workspace = self.evidence / "workspace"
+        self.workspace = self.evidence / "[测试]dsh-acp"
         self.other_workspace = self.evidence / "other-workspace"
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.other_workspace.mkdir(parents=True, exist_ok=True)
@@ -212,11 +212,13 @@ class Probe:
             self.step("boot")(self._boot)
             self.step("initialize")(self._initialize)
             self.step("list-first-page")(self._list_first_page)
-            self.step("session-new")(self._new_one)
-            self.step("model-cheapest-check")(self._model_check)
-            self.step("prompt-real-turn")(self._prompt_real)
-            self.step("prompt-cancel-turn")(self._prompt_cancel)
-            self.step("close-then-listed")(self._close_p3_listed)
+            if self.args.run_turn:
+                created = self.step("session-new")(self._new_one)
+                if created["status"] == "ok":
+                    if self.step("model-route-check")(self._model_check)["status"] == "ok":
+                        if self.step("prompt-real-turn")(self._prompt_real)["status"] == "ok":
+                            self.step("prompt-cancel-turn")(self._prompt_cancel)
+                    self.step("close-then-listed")(self._close_p3_listed)
             self.step("stdin-eof-exit")(self._eof_exit)
             failed = [r for r in self.results if r["status"] == "error"]
             summary = {"dsh": self.args.dsh, "viaJump": True, "deployment": str(self.args.deployment),
@@ -251,15 +253,13 @@ class Probe:
         self.step("list-hides-active")(self._list_hides_active)
         self.step("invalid-cursor-rejected")(self._invalid_cursor)
         self.step("set-config-option")(self._set_config)
-        self.step("close-then-listed")(self._close_p3_listed)
+        self.step("close-then-listed")(self._close_then_listed)
         self.step("list-item-shape")(self._list_item_shape)
         self.step("resume-no-replay")(self._resume_no_replay)
         self.step("resume-cwd-mismatch")(self._resume_cwd_mismatch)
         if self.args.run_turn:
             self.step("prompt-real-turn")(self._prompt_real)
             self.step("concurrent-prompt-observation")(self._concurrent_prompt)
-        else:
-            self.step("prompt-no-provider")(self._prompt_no_provider)
         self.step("close-all-then-listed")(self._close_all_listed)
         if self.args.page_size is not None:
             self.step("list-paging")(self._list_paging)
@@ -342,7 +342,7 @@ class Probe:
         return {"sessionId": session_id}
 
     def _model_check(self):
-        # Cost guard: the deployment default must stay the verified cheapest flash tier.
+        # Route sanity check only. Verify prices separately before opting into live prompts.
         options = self.config_options or []
         model = next((o for o in options if o.get("id") == "model"), None)
         require(model is not None, "no model config option in session/new result")
@@ -351,8 +351,7 @@ class Probe:
         return {"currentValue": current}
 
     def _prompt_cancel(self):
-        # dsh 0.2.2-rc.1 has no session/cancel method (live -32601 on 2026-11-15);
-        # cancellation is the JSON-RPC $/cancel_request notification with the prompt's id.
+        # Scope cancellation to the original prompt, even if its session moves on.
         s1 = self.sessions["s1"]
         message_id, box = self.client.request_async("session/prompt",
             {"sessionId": s1, "prompt": [{"type": "text", "text": "从一数到十，每数一个停顿一秒"}]})
@@ -386,11 +385,15 @@ class Probe:
         require(error is None, f"initialize rejected: {error}")
         require(result.get("protocolVersion") == PROTOCOL_VERSION,
             f"protocolVersion mismatch: {result.get('protocolVersion')}")
-        text = json.dumps(result)
-        hints = {key: (key in text) for key in ("session/delete", "session/fork", "session/list", "image", "authMethod")}
+        capabilities = result.get("agentCapabilities", {})
+        sessions = capabilities.get("sessionCapabilities", {})
+        require(all(isinstance(sessions.get(k), dict) for k in ("list", "resume", "close")),
+            "missing ACP session capabilities")
+        hints = {"sessionMethods": sorted(sessions),
+            "image": capabilities.get("promptCapabilities", {}).get("image") is True}
         (self.evidence / "initialize-result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
         return {"protocolVersion": result.get("protocolVersion"), "surfaceHints": hints,
-            "serverInfo": result.get("serverInfo")}
+            "agentInfo": result.get("agentInfo")}
 
     def _new_three(self):
         created = []
@@ -481,6 +484,16 @@ class Probe:
                 require(error is None, f"set_config_option(back to {current}) rejected: {error}")
         reasoning = next((o for o in options if o.get("id") == "reasoning_effort"), None)
         if reasoning is not None:
+            current_effort = reasoning["currentValue"]
+            other = next((c["value"] for c in reasoning.get("options", []) if c["value"] != current_effort), None)
+            if other is not None:
+                for value in (other, current_effort):
+                    result, error = result_payload(self.client.request("session/set_config_option",
+                        {"sessionId": s1, "configId": "reasoning_effort", "value": value}))
+                    require(error is None, f"effort change rejected: {error}")
+                    actual = next((o for o in self._options_list(result) if o.get("id") == "reasoning_effort"), {})
+                    require(actual.get("currentValue") == value, "effort change not reflected")
+                detail["effortRoundTrip"] = True
             detail["reasoningOption"] = {"currentValue": reasoning.get("currentValue"),
                 "values": [choice["value"] for choice in reasoning.get("options", [])]}
         try:
@@ -538,13 +551,6 @@ class Probe:
         response = self.client.request("session/prompt",
             {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}, timeout=timeout)
         return result_payload(response)
-
-    def _prompt_no_provider(self):
-        result, error = self._prompt_text(self.sessions["s1"], "回复 ok", PROMPT_TIMEOUT)
-        if error is None:
-            return {"note": "unexpectedly accepted; probe home appears to have usable credentials",
-                "result": result}
-        return error
 
     def _prompt_real(self):
         s1 = self.sessions["s1"]
@@ -609,6 +615,7 @@ class Probe:
     def _eof_exit(self):
         self.client.close_stdin()
         code = self.client.wait_exit(timeout=30)
+        require(code == 0, f"dsh exited with code {code}")
         return {"exitCode": code}
 
 
@@ -651,7 +658,7 @@ def main():
         parser.error("--model requires --provider and vice versa")
     if args.page_size is not None or args.provider is not None:
         # User-layer patch entries REPLACE the whole entry config, including the
-        # shipped provider/model defaults (verified against dsh 0.2.2-rc.1), so any
+        # shipped provider/model defaults (verified against dsh 0.3.0-rc.1), so any
         # acp config we set must be complete.
         page_size = args.page_size or 100
         provider = args.provider or "deepseek-official"

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>PocketHelm 2.0 · 会话交互预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff2ed;color:#172d2d;font:15px/1.6 system-ui,"Noto Sans CJK SC",sans-serif;--green:#006c5d;--grey:#5c706d;--rule:#e5eae8}
+button,input,textarea{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit}button:disabled{opacity:.48;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #47ac99;outline-offset:1px}
+main{display:grid;grid-template-columns:minmax(260px,350px) minmax(340px,408px);gap:clamp(42px,8vw,140px);justify-content:center;align-items:center;min-height:100dvh;padding:30px}
+h1,h2,h3,p{margin:0}h1{font-size:32px;font-weight:650;letter-spacing:-1px;line-height:1.4;margin:25px 0 10px}
+aside>p{color:#506864;max-width:315px}.logo{display:flex;gap:10px;align-items:center;font-weight:700;letter-spacing:-.3px;font-size:18px}.logo small{border:1px solid #c0cfca;border-radius:6px;padding:1px 6px;font:12px/1.6 monospace}
+nav{display:grid;gap:6px;margin:24px 0 16px}nav button{display:flex;align-items:center;gap:13px;border-radius:14px;padding:14px 15px;border:1px solid transparent}
+nav button[aria-pressed=true]{background:#fff;border-color:#d6e0db;box-shadow:0 2px 5px #273f3510}
+nav button span{font:13px monospace;color:var(--green)}nav button b{font-weight:600;flex:1}nav button:hover{background:#ffffff96}
+.meta,.small,small{color:var(--grey);font-size:12px}.meta{border-top:1px solid #cbd7d1;padding:15px 0;display:flex;align-items:center;justify-content:space-between}
+.phone{background:white;border:6px solid #173635;border-radius:36px;box-shadow:0 18px 60px #294c4126;overflow:hidden;height:min(800px,calc(100dvh - 60px));min-height:580px;display:flex;flex-direction:column}
+header,footer{padding:15px 17px}header{display:flex;gap:9px;align-items:center;border-bottom:1px solid var(--rule);min-height:75px}
+header h2{font-size:17px;line-height:1.45}.space{flex:1;min-width:0}.phone button{min-height:40px}.round{width:40px;flex:none;display:grid;place-items:center;border-radius:50%;background:#f1f5f2}
+svg{vertical-align:middle;flex:none}.green{color:var(--green)}.fill{background:var(--green);color:white}.link{color:var(--green);font-weight:600;font-size:13px}
+.badge{font-size:12px;background:#e1f4ed;color:#006252;border-radius:20px;padding:4px 10px;white-space:nowrap}.amber{color:#865019;background:#fff1d7}.gray{color:#54635f;background:#eff2ef}
+#app{display:flex;flex-direction:column;height:100%;min-height:0}.scroll{overflow:auto;flex:1;padding:16px 18px;min-height:0;scrollbar-width:thin}
+.row{display:block;width:100%;padding:16px 0;border-bottom:1px solid var(--rule)}.row:hover{background:#f8fbf9}.flex{display:flex;align-items:center;gap:9px}.row strong{font-size:15px;flex:1}.row p{color:var(--grey);font-size:13px;margin:6px 0;overflow-wrap:anywhere}
+.chips{display:flex;gap:5px;margin:0 0 23px}.chips button{padding:3px 14px;min-height:35px;border-radius:22px;background:#f2f5f3;font-size:13px}.chips button[aria-pressed=true]{background:#193c36;color:#fff}
+h3{font-size:12px;letter-spacing:1px;color:var(--grey)}.bubble{background:#ebf2ef;padding:11px 15px;border-radius:20px 20px 5px 20px;max-width:88%;width:fit-content;margin:4px 0 14px auto;overflow-wrap:anywhere;white-space:pre-wrap}.reply{margin:12px 0 22px;line-height:1.8;overflow-wrap:anywhere}.notice{font-size:13px;padding:10px 12px;border-radius:12px;background:#f2f5f2;margin:8px 0 14px;color:#3c5752}.notice.warn{background:#fff4e1;color:#815019}
+details{border:1px solid var(--rule);border-radius:13px;padding:10px 13px;margin-bottom:12px;font-size:13px}summary{cursor:pointer}details p{margin-top:9px;font:12px/1.7 monospace;overflow-wrap:anywhere}
+footer{padding-top:8px}.queue{border-left:3px solid #85b5a8;font-size:13px;padding:4px 10px;margin-bottom:10px;overflow-wrap:anywhere;max-height:100px;overflow:auto}.queue b{display:block}.queue .link{flex:none}
+.editor{padding:8px 11px 9px;border:1px solid #cddad4;border-radius:21px;box-shadow:0 3px 10px #21403708}.editor textarea{padding:4px 3px;resize:none;border:0;background:none;width:100%;min-height:39px;display:block}.editor textarea:focus{outline:none}.editor:focus-within{border-color:#398a79}
+.stop{background:#fbedeb;color:#ab382e;padding:6px 11px;border-radius:19px;font-size:13px;display:flex;align-items:center;gap:6px}.stop:before{content:"";height:10px;width:10px;background:currentColor;border-radius:2px}
+.action{border:1px dashed #b1c7bf;padding:9px 13px;border-radius:11px;color:#126854;background:#f8fbfa;font-size:13px;width:100%;text-align:center;margin-bottom:12px}
+#hint{font-size:14px;min-height:65px}.phone .footnote{font-size:12px;text-align:center;color:var(--grey);margin-top:10px}.sheet{background:#f5f8f6;font-size:13px;border-radius:12px;padding:12px 15px;margin-bottom:10px}
+@media(max-width:740px){main{display:flex;flex-direction:column;gap:10px;padding:12px;justify-content:flex-start}.phone,aside{width:min(100%,420px)}.phone{height:calc(100dvh - 130px);min-height:510px;border:1px solid #c4d2cc;border-radius:22px;box-shadow:none}h1,aside>p,#hint{display:none}.logo{font-size:15px}.logo svg{width:26px;height:26px}nav{display:flex;margin:10px 0 0;gap:4px}nav button{padding:8px 6px;font-size:12px;text-align:center;flex:1;border-radius:10px}nav button span,nav button svg{display:none}.meta{padding:0;border:0;position:absolute;right:18px;top:16px}.meta span{display:none}header{padding:10px 12px;min-height:66px}.scroll{padding:12px 14px}footer{padding:6px 12px 12px}.chips button{padding:3px 11px}.row{padding:12px 0}}
+</style>
+<main>
+<aside>
+<div class="logo"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#006c5d"/><circle cx="18" cy="18" r="11" fill="none" stroke="#b9e4d5" stroke-width="1.5"/><path d="M24 8 20 20 12 28 16 16Z" fill="white"/><circle cx="18" cy="18" r="2" fill="#006c5d"/></svg>PocketHelm <small>2.0</small></div>
+<h1>会话与任务控制</h1>
+<p>切换场景，试试在同步缓慢、网络中断或回执迟到时处理正在执行的任务。</p>
+<nav aria-label="预览场景"></nav>
+<div id="hint"></div>
+<div class="meta"><span>离线交互原型 · 不连接真实服务</span><button class="link" id="reset">重置示例 ↻</button></div>
+</aside>
+<section class="phone" aria-label="手机界面"><div id="app"></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s), app=$('#app');
+const svg=path=>'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
+const back=svg('M20 12H4m7-7-7 7 7 7'),up=svg('M12 20V4m-7 7 7-7 7 7'),next=svg('M9 6l6 6-6 6');
+const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const scenes=['会话列表','慢同步','断线恢复','图片回执'];
+const hints=['打开任一会话，再返回列表。运行中和待核对的会话始终有入口。','历史仍在读取。试着先输入补充要求，再停止执行。草稿会保留。','第一条已发出，第二条还在本机等待。模拟断线后，检查两条消息各自的状态。','输入区已经有新草稿。模拟旧图片的回执到达，查看新内容是否被保留。'];
+let data,page,filter;
+function reset(){
+ data=[null,
+ {title:'优化相册首屏加载',project:'gallery',engine:'Codex',question:'检查相册打开时的卡顿，先找出耗时最多的步骤。',run:true,sync:true},
+ {title:'梳理离线缓存策略',project:'reader',engine:'DeepSeek',question:'看一下断网时哪些内容可以继续阅读。',run:true,queue:['再补上弱网测试清单。']},
+ {title:'调整首页导航间距',project:'studio',engine:'Codex',question:'▧  首页截图.png\n帮我看一下这个布局。',pending:true,draft:'顺便看看深色主题。',photo:true}];
+ data.slice(1).forEach(x=>{x.draft??='';x.queue??=[];x.sent=[]});
+ filter='全部';go(0)
+}
+function status(s){return s.offline?'离线':s.restoring?'恢复中':s.pending?'待核对':s.run?'执行中':s.stopped?'已停止':'已接收'}
+function badge(s){return '<span class="badge '+(s.pending||s.offline?'amber':s.stopped?'gray':'')+'">'+status(s)+'</span>'}
+function go(n){page=n;render()}
+function render(){
+ $('nav').innerHTML=scenes.map((name,i)=>'<button data-go="'+i+'" aria-pressed="'+(page===i)+'"><span>0'+(i+1)+'</span><b>'+name+'</b>'+next+'</button>').join('');
+ $('#hint').textContent=hints[page];
+ if(!page){
+ let rows=[3,1,2].filter(i=>filter==='全部'||data[i].engine===filter);
+ rows.sort((a,b)=>Number(!!data[b].pending)-Number(!!data[a].pending));
+ app.innerHTML='<header><div class="space"><h2>会话</h2><div class="small">开发机 · 工作区</div></div><small>交互预览</small></header><div class="scroll"><div class="chips">'+['全部','Codex','DeepSeek'].map(t=>'<button data-filter="'+t+'" aria-pressed="'+(filter===t)+'">'+t+'</button>').join('')+'</div><h3>当前会话 · '+rows.length+'</h3>'+rows.map(i=>{
+ const s=data[i];return '<button class="row" data-go="'+i+'"><div class="flex"><strong>'+s.title+'</strong>'+badge(s)+'</div><p>'+(s.pending?'有一条消息需要核对':s.queue.length?'另有 '+s.queue.length+' 条'+(i===2?'本机等待':'服务端排队'):esc((s.sent.at(-1)||s.question).slice(0,35)))+'</p><small>'+s.project+'　/　'+s.engine+'</small></button>'
+ }).join('')+'</div><footer><div class="footnote">示例数据 · 打开会话体验操作</div></footer>';return
+ }
+ const s=data[page],locked=s.offline||s.pending||s.restoring||(!s.run&&s.queue.length>0);
+ const action=(k,t)=>'<button class="action" data-act="'+k+'">'+t+'</button>';
+ let body='<div class="bubble">'+esc(s.question)+'</div>';
+ if(page===1){
+ body+='<details><summary>已执行 2 条命令 · 查看过程</summary><p>✓ 读取首屏加载记录<br>✓ 统计缩略图解码耗时</p></details><div class="reply">耗时主要集中在缩略图解码。我会把图片读取移到后台，优先显示当前可见的照片。</div>';
+ body+='<details><summary>'+(s.stopped?'上一轮修改':'本轮修改')+' · 1 个文件</summary><p>Gallery.kt　+12　−5</p></details>';
+ if(s.sync)body+='<div class="notice">正在同步更早的消息…</div>'+action('sync','模拟历史读取完成')
+ }
+ if(page===2&&!s.offline&&!s.pending&&!s.restoring&&s.run&&!s.demoDone)body+='<div class="reply">正在检查本地缓存和文章索引…</div>'+action('disconnect','模拟网络中断')+action('finish','模拟本轮正常完成');
+ if(s.demoDone)body+='<div class="reply">已下载的文章可离线阅读，搜索需要本地索引。</div>';
+ if(s.stopped&&!s.run)body+='<div class="notice">上一轮已停止。草稿已保留。</div>';
+ if(s.pending)body+='<div class="notice warn">发送结果待核对。不会自动重发。</div>';
+ if(s.failed)body+='<div class="sheet"><b>未发送 · 已从本机队列移出</b><p>'+esc(s.failed)+'</p></div>';
+ if(s.offline)body+=action('connect','重新连接');
+ else if(s.restoring)body+=action('resume','模拟会话恢复完成');
+ else if(s.pending&&page===2)body+=s.confirm?action('ack','确认已核对，仅解除保护')+action('cancel','返回'):action('confirm','我已在开发机核对');
+ if(page===3)body+=s.pending?action('receipt','模拟收到图片回执与新轮次开始通知'):'<div class="notice">已确认收到首页截图。队列暂时无法读取，可继续发送。</div>';
+ if(!s.run&&s.queue.length)body+=action('continue','模拟继续队首任务');
+ if(s.released)body+='<div class="notice">已手动解除保护，原消息未重发。</div>';
+ body+=s.sent.map(x=>'<div class="bubble">'+esc(x)+'</div>').join('');
+ let queue=s.queue.map((q,i)=>'<div class="flex"><div class="space"><b>'+(page===2?'本机等待':'服务端已排队')+'</b>'+esc(q)+'</div><button class="link" data-remove="'+i+'">移出</button></div>').join('');
+ app.innerHTML='<header><button class="round" aria-label="返回会话" data-go="0">'+back+'</button><div class="space"><h2>'+s.title+'</h2><small>'+s.engine+'　/　'+s.project+'</small></div>'+badge(s)+'</header><div class="scroll">'+body+'</div><footer>'+(queue?'<div class="queue">'+queue+'</div>':'')+'<div class="editor">'+(s.photo?'<button class="link" data-act="photo">▧ 深色主题.png　×</button>':'')+'<textarea aria-label="草稿" rows="1" placeholder="输入消息…" maxlength="600"></textarea><div class="flex"><small class="space">'+(locked?'可编辑草稿':s.run?'补充内容将排队':'发送新消息')+'</small>'+(s.run?'<button class="stop" data-act="stop">停止</button>':'')+'<button class="round fill" id="send" aria-label="发送消息" data-act="send">'+up+'</button></div></div><div class="footnote">模拟会话 · 不会发起模型请求</div></footer>';
+ const input=$('textarea');input.value=s.draft;
+ const update=()=>{$('#send').disabled=!!locked||!(s.draft.trim()||s.photo)};
+ input.oninput=()=>{s.draft=input.value;update()};update();
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||b.disabled)return;
+ if(b.id==='reset')return reset();
+ const d=b.dataset;if(d.go!==undefined)return go(+d.go);
+ if(d.filter){filter=d.filter;return render()}
+ const s=data[page];if(!s)return;
+ if(d.remove!==undefined)s.queue.splice(+d.remove,1);
+ switch(d.act){
+ case 'sync':s.sync=false;break;
+ case 'disconnect':s.offline=s.pending=true;s.run=false;s.failed=s.queue.splice(0).join(' · ');break;
+ case 'connect':s.offline=false;s.restoring=true;break;
+ case 'resume':s.restoring=false;break;
+ case 'confirm':s.confirm=true;break;
+ case 'cancel':s.confirm=false;break;
+ case 'ack':s.pending=false;s.released=true;break;
+ case 'receipt':s.pending=false;s.run=true;break;
+ case 'photo':s.photo=false;break;
+ case 'stop':s.run=false;s.stopped=true;break;
+ case 'continue':s.sent.push(s.queue.shift());s.run=true;break;
+ case 'finish':s.demoDone=true;s.run=!!s.queue.length;if(s.run)s.sent.push(s.queue.shift());break;
+ case 'send':{
+ const text=[s.photo?'▧  深色主题.png':'',s.draft.trim()].filter(Boolean).join('\n');
+ if(s.run)s.queue.push(text);else{s.sent.push(text);s.run=true}
+ s.photo=false;s.draft='';break
+ }}
+ render();
+ if(['send','finish'].includes(d.act))$('.scroll').scrollTop=$('.scroll').scrollHeight;
+});
+reset()
+</script>
+</html>

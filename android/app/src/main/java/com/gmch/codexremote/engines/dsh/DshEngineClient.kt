@@ -28,7 +28,9 @@ internal class DshEngineClient(
     init { require(origin.engine == "dsh") }
     override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, false)
     override val operations = setOf(EngineOperation.Create, EngineOperation.Send, EngineOperation.Interrupt)
-    private class PromptHandle(val commandId: String, @Volatile var wireId: String? = null)
+    private class PromptHandle(val commandId: String) {
+        val wireId = CompletableDeferred<String>()
+    }
     private val prompts = ConcurrentHashMap<String, PromptHandle>() // sessionId -> in-flight prompt
 
     fun session(sessionId: String, cwd: String) = EngineSessionRef(origin, sessionId, cwd)
@@ -38,6 +40,11 @@ internal class DshEngineClient(
         val result = rpc.call("initialize", obj("protocolVersion" to 1, "clientCapabilities" to obj()), timeout = 45_000)
         val parsed = DshInitializeResult.parse(result)
         check(parsed.protocolVersion == 1) { "dsh 协议版本不兼容：${parsed.protocolVersion}（需 1）" }
+        // agentInfo.version identifies the ACP implementation (0.0.1), not the CLI release.
+        val sessions = result.optJSONObject("agentCapabilities")?.optJSONObject("sessionCapabilities")
+        check(listOf("list", "resume", "close").all { sessions?.optJSONObject(it) != null }) {
+            "DeepSeek ACP 缺少会话列表、恢复或关闭能力，请检查开发机的 dsh 配置"
+        }
         return parsed
     }
 
@@ -90,7 +97,7 @@ internal class DshEngineClient(
                 val response = rpc.call("session/prompt",
                     obj("sessionId" to sessionId, "prompt" to textArray(message.text)),
                     timeout = PROMPT_TIMEOUT, onDispatched = { wireId ->
-                        handle.wireId = wireId
+                        handle.wireId.complete(wireId)
                         written.complete(Unit)
                     })
                 prompts.remove(sessionId, handle)
@@ -100,11 +107,14 @@ internal class DshEngineClient(
                 // reached only for transport faults on a live connection (e.g. the prompt
                 // timeout); the disconnect path itself marks UNCERTAIN in the ViewModel.
                 val dispatched = written.isCompleted
+                handle.wireId.completeExceptionally(t)
                 written.completeExceptionally(t)
                 prompts.remove(sessionId, handle)
                 val result = when {
                     !dispatched -> DshTurnResult.WriteIncomplete(t.message ?: t.javaClass.simpleName)
-                    t is RpcException -> DshTurnResult.Rejected(t.code, t.message.orEmpty())
+                    // After admission, dsh 0.3 can fail a turn or output delivery with the
+                    // input still queued. Only invalid parameters prove rejection here.
+                    t is RpcException && t.code == -32602 -> DshTurnResult.Rejected(t.code, t.message.orEmpty())
                     else -> DshTurnResult.Lost(t.message ?: t.javaClass.simpleName)
                 }
                 onTurnOutcome(message.session, message.commandId, result)
@@ -114,15 +124,13 @@ internal class DshEngineClient(
         return EngineReceipt(message.commandId, ReceiptDelivery.Accepted, message.session)
     }
 
-    /**
-     * Cancel the in-flight prompt. dsh 0.2.2-rc.1 has no session/cancel method (live
-     * -32601, P3 2026-11-15): cancellation is the JSON-RPC `$/cancel_request`
-     * notification carrying the prompt's request id. With no in-flight prompt there is
-     * no cancel surface, so this is a no-op — the UI gates the button on local state.
-     */
+    // Both cancel notifications exist in dsh 0.3. Target the exact request: a late
+    // session/cancel could cancel a newer prompt or unrelated autonomous activity.
     override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {
         validate(session, null)
-        val wireId = prompts[session.nativeId]?.wireId ?: return
+        val handle = prompts[session.nativeId] ?: return
+        val wireId = handle.wireId.await()
+        if (prompts[session.nativeId] !== handle) return
         rpc.writeNotification("$/cancel_request", obj("requestId" to wireId))
     }
 

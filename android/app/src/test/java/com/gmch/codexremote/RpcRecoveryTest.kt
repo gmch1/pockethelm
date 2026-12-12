@@ -9,6 +9,68 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class RpcRecoveryTest {
+    @Test fun cancellingRecoveryDuringAFrameDoesNotBreakAnUnrelatedSend() = runBlocking {
+        val input = PipedInputStream()
+        val server = PipedOutputStream(input)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val output = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (String(bytes, offset, length).contains("thread/read")) {
+                    entered.countDown()
+                    check(release.await(3, TimeUnit.SECONDS))
+                }
+                super.write(bytes, offset, length)
+            }
+        }
+        var callbacks = 0
+        val closes = AtomicInteger()
+        val rpc = RpcClient(input, output, {}, { closes.incrementAndGet() })
+        try {
+            val send = async { rpc.call("turn/start", obj()) }
+            withTimeout(2000) { while (output.size() == 0) delay(5) }
+            val read = launch(RecoveryDeadline(System.nanoTime() + 5_000_000_000)) {
+                rpc.call("thread/read", obj(), onResult = { callbacks++ })
+            }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            read.cancelAndJoin()
+            assertEquals(0, closes.get())
+            release.countDown()
+            val next = async { rpc.call("thread/list", obj()) }
+            withTimeout(2000) { while (output.toString().lines().count { it.isNotBlank() } != 3) delay(5) }
+            server.write((listOf(2, 1, 3).joinToString("") { obj("id" to it.toString(), "result" to obj()).toString() + "\n" }).toByteArray())
+            withTimeout(2000) { send.await(); next.await() }
+            assertEquals(0, callbacks)
+            assertEquals(0, closes.get())
+        } finally {
+            release.countDown(); rpc.close(); server.close(); input.close()
+        }
+    }
+
+    @Test fun cancelledRecoveryCannotLeaveABlockedFrameOwningTheChannel() = runBlocking {
+        val input = PipedInputStream()
+        val server = PipedOutputStream(input)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val output = object : OutputStream() {
+            override fun write(b: Int) = Unit
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                entered.countDown()
+                release.await(3, TimeUnit.SECONDS)
+            }
+        }
+        val rpc = RpcClient(input, output, {}, { release.countDown() })
+        try {
+            val read = launch(RecoveryDeadline(System.nanoTime() + 5_000_000_000)) {
+                rpc.call("thread/read", obj())
+            }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            read.cancelAndJoin()
+            assertTrue(withContext(Dispatchers.IO) { release.await(2, TimeUnit.SECONDS) })
+            assertTrue(runCatching { rpc.call("thread/list", obj()) }.isFailure)
+        } finally { release.countDown(); rpc.close(); server.close(); input.close() }
+    }
+
     @Test fun blockedOutputTimesOutAndClosesTransportWithoutWaitingForWriter() = runBlocking {
         val input = PipedInputStream()
         val server = PipedOutputStream(input)
