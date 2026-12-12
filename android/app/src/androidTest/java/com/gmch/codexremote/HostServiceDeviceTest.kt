@@ -40,6 +40,12 @@ class HostServiceDeviceTest {
         assertTrue(label, node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
+    private suspend fun hold(label: String) {
+        var node = wait(label)
+        while (!node.isLongClickable && node.parent != null) node = node.parent
+        assertTrue("长按 $label", node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+    }
+
     @Test fun listOpenAndPromote(): Unit = runBlocking {
         val port = InstrumentationRegistry.getArguments().getString("fixturePort")?.toIntOrNull()
         org.junit.Assume.assumeTrue("Run scripts/android/host_test.py", port != null)
@@ -71,12 +77,21 @@ class HostServiceDeviceTest {
                 wait("待发送 1")
                 withTimeout(5000) { while (flow.value.editorLoading || flow.value.historyLoading) delay(50) }
                 withContext(Dispatchers.Main) { vm.draft("保留这份草稿") }
-                click("查看待发送消息")
-                wait("先检查内存")
+                hold("先检查内存")
                 stage("queue")
-                click("立即发送")
+                click("编辑")
+                val editor = wait("先检查内存")
+                assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "先检查图片缓存")
+                }))
+                click("保存")
+                withTimeout(8000) { while (flow.value.busy || flow.value.queue.singleOrNull()?.text != "先检查图片缓存") delay(60) }
+                assertEquals("保留这份草稿", flow.value.draft)
+                stage("edited")
+                wait("先检查图片缓存")
+                click("插入当前任务")
                 try {
-                    wait("已收到：先检查内存")
+                    wait("已收到：先检查图片缓存")
                 } catch (e: IllegalStateException) {
                     val state = flow.value
                     throw AssertionError("history=${state.items.map { it.text }} queue=${state.queue.map { it.hostState }} " +

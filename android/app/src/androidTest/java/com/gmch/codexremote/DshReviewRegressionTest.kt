@@ -448,7 +448,21 @@ class DshReviewRegressionTest {
         assertEquals(OutgoingState.UNCERTAIN, vm.state.value.outgoing.first().state)
         vm.promoteQueued(vm.state.value.queue.single())
         assertEquals(1, rpc.prompts)
-        assertTrue(vm.state.value.error!!.contains("待确认"))
+        assertTrue(vm.state.value.error!!.contains("请先查看聊天记录"))
+        assertEquals("Q2", vm.state.value.queue.single().text)
+    }
+
+    @Test fun editingAnUnsentMessageLeavesTheActiveTaskAndDraftAlone() = scenario { vm, rpc ->
+        enqueue(vm)
+        vm.draft("另一份草稿")
+        val original = vm.state.value.queue.single()
+        vm.editQueued(original, "改后的消息")
+        vm.editQueued(original, "过期修改")
+        val state = vm.state.value
+        assertEquals("另一份草稿", state.draft)
+        assertEquals("改后的消息", state.queue.single().text)
+        assertEquals("改后的消息", state.outgoing.single { it.clientId == original.id }.text)
+        assertEquals(1, rpc.prompts)
     }
 
     @Test fun busyInWebPreservesDraftAndRetryDoesNotSend() = scenario { vm, rpc ->

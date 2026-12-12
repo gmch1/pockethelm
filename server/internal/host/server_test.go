@@ -304,7 +304,7 @@ func TestPhoneFixture(t *testing.T) {
 	s.Serve(t.Context(), c)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if fmt.Sprint(f.calls) != "[turn/steer]" || fmt.Sprint(f.inputs) != "[先检查内存]" {
+	if fmt.Sprint(f.calls) != "[turn/steer]" || fmt.Sprint(f.inputs) != "[先检查图片缓存]" {
 		t.Fatal("unexpected dispatch", f.calls)
 	}
 }

@@ -634,6 +634,14 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Queue rows are purely local: removal and reorder need no server surface (D11). */
+    fun editQueued(item: QueuedMessage, text: String) {
+        val state = mutable.value
+        val id = state.selected?.id ?: return
+        if (!state.sessionReady || item !in state.queue || !outbox.editQueued(id, item.id, item.text, text)) return
+        outgoingLedger.update(outgoingKey(id), item.clientId) { it.copy(text = text) }
+        publishQueueState(id)
+    }
+
     fun removeQueued(item: QueuedMessage) {
         val selected = mutable.value.selected ?: return
         val removed = outbox.removeQueued(selected.id, item.id) ?: return

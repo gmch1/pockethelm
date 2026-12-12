@@ -204,7 +204,7 @@ internal class CodexThreadSync(
                 val stamp = buffer.beginQueueRead()
                 val rows = adapter.queue(adapter.session(id))
                 if (!current() || queueDirty || !buffer.applyQueue(stamp, rows)) continue
-                mutable.update { it.copy(queue = rows, queueError = null) }
+                mutable.update { it.withQueueSnapshot(rows) }
                 reconcilePending(id, emptySet())
                 if (current()) reconcileOutgoing(id)
             }
@@ -215,6 +215,11 @@ internal class CodexThreadSync(
     private fun reconcileOutgoing(id: String) {
         if (mutable.value.selected?.id != id) return
         val key = OutgoingKey(mutable.value.profile.identity, id)
+        mutable.update { state ->
+            val idToFind = state.queueHandoff?.clientId
+            if (idToFind != null && state.items.any { it.kind == "userMessage" && it.clientId == idToFind })
+                state.copy(queueHandoff = null) else state
+        }
         val list = outgoingBySession[key] ?: return
         if (list.isEmpty()) return
         val itemIds = timeline.values.filter { it.kind == "userMessage" }

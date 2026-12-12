@@ -7,6 +7,19 @@ import org.junit.Test
 class DshOutboxTest {
     private fun item(id: String) = DshQueuedItem(id, "text-$id", id.hashCode().toLong())
 
+    @Test fun onlyUnsentDshMessagesCanBeEditedAndOnlyOncePerVersion() {
+        val box = DshOutbox()
+        box.offer("s", item("A"))
+        box.offer("s", item("B"))
+        box.offer("s", item("C"))
+        assertFalse(box.editQueued("s","A","text-A","unsafe"))
+        assertFalse(box.editQueued("s","B","text-B","  "))
+        assertTrue(box.editQueued("s","B","text-B","edited"))
+        assertFalse(box.editQueued("s","B","text-B","stale"))
+        assertEquals(listOf("edited","text-C"),box.queued("s").map { it.text })
+        assertEquals("A",box.inFlight("s")?.commandId)
+    }
+
     @Test fun sameSessionIsSerialButCrossSessionRunsConcurrently() {
         // Review R2: guard against reintroducing a global single lock.
         val outbox = DshOutbox()

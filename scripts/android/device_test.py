@@ -53,19 +53,6 @@ class Device:
             raise RuntimeError("This setup supports the administrator's owner-user test device")
         if not self.installed(self.app):
             raise RuntimeError("Install PocketHelm before configuring test permissions")
-        for package in (self.app, self.test_package):
-            if not self.installed(package):
-                continue
-            if self.run("shell", "getprop", "ro.miui.ui.version.name"):
-                for op in ("10021", "10032"):
-                    for _ in range(3):
-                        self.root(f"cmd appops set {package} {op} allow")
-                        actual = self.root(f"cmd appops get {package} {op}")
-                        if ": allow" in actual:
-                            break
-                        time.sleep(0.3)
-                    else:
-                        raise RuntimeError(f"Could not verify {package} AppOp {op}: {actual}")
         # CAMERA is PocketHelm's only dangerous permission (QR pairing). Grant both
         # runtime permission and the UID/package AppOps, which MIUI tracks separately.
         self.root(f"pm grant --user 0 {self.app} android.permission.CAMERA")
@@ -91,6 +78,23 @@ class Device:
                                       "WHERE callerPkgName=? AND calleePkgName=?", (caller, callee)).fetchone()
                     if rule != (0,):
                         raise RuntimeError("Could not verify the MIUI test launch rule")
+        # MIUI's install observer can reset background launch after the first write.
+        # Set these last and verify the settled modes before starting any activity.
+        for package in (self.app, self.test_package):
+            if not self.installed(package):
+                continue
+            if self.run("shell", "getprop", "ro.miui.ui.version.name"):
+                for op in ("10021", "10032"):
+                    for _ in range(5):
+                        self.root(f"cmd appops set {package} {op} allow")
+                        time.sleep(0.2)
+                        actual = self.root(f"cmd appops get {package} {op}")
+                        modes = re.findall(r":\s*(allow|ignore|deny|default|foreground|ask)\b", actual)
+                        if modes and all(mode == "allow" for mode in modes):
+                            break
+                        time.sleep(0.3)
+                    else:
+                        raise RuntimeError(f"Could not verify {package} AppOp {op}: {actual}")
         print("Verified root, camera, background launch and test-package launch permissions", flush=True)
 
     def install(self):

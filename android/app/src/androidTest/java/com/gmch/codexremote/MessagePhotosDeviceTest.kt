@@ -210,7 +210,7 @@ class MessagePhotosDeviceTest {
         bridge.scripted["thread/resume"] = { obj("thread" to thread, "approvalPolicy" to "never",
             "sandbox" to obj("type" to "dangerFullAccess")) }
         bridge.scripted["fs/writeFile"] = { uploads.incrementAndGet(); obj() }
-        bridge.scripted["turn/start"] = { sent.set(it.getJSONObject("params")); obj() }
+        bridge.scripted["thread/queue/add"] = { sent.set(it.getJSONObject("params")); obj("queuedSubmissionId" to "photo") }
         bridge.scripted["thread/read"] = { obj("thread" to thread) }
         bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
         bridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }

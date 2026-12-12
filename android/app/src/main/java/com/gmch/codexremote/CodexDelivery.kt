@@ -25,12 +25,13 @@ internal data class CodexRows(val outgoing: List<OutgoingMessage>, val waiting: 
 internal fun codexRows(items: List<TimelineItem>, outgoing: List<OutgoingMessage>, queue: List<QueuedMessage>): CodexRows {
     val confirmed = items.asSequence().filter { it.kind == "userMessage" }
         .map { it.clientId }.filter { it.isNotBlank() }.toSet()
-    val waiting = queue.filterNot { it.clientId in confirmed }.distinctBy { it.id }
+    val waiting = queue.filterNot { it.clientId in confirmed }.distinctBy { it.clientId.ifBlank { it.id } }
     val queuedIds = waiting.map { it.clientId }.filter { it.isNotBlank() }.toSet()
     val (local, body) = outgoing.filterNot { it.clientId in queuedIds || it.clientId in confirmed }
         .partition { it.confirmedItem == null && (it.queueIntent || it.state == OutgoingState.QUEUED) }
-    return CodexRows(body, waiting.map { ChatRow("queue-${it.id}", queued = it) } +
-        local.map { ChatRow("local-${it.clientId}", outgoing = it) })
+    // Keep the row mounted when a local submission becomes a host or native queue entry.
+    return CodexRows(body, waiting.map { ChatRow("queue-${it.clientId.ifBlank { it.id }}", queued = it) } +
+        local.map { ChatRow("queue-${it.clientId}", outgoing = it) })
 }
 
 /** One gate for editor affordances and the initial write, independent from the stop latch. */
@@ -44,4 +45,14 @@ internal fun UiState.deliveryBlock(): String? = when {
     draft.isBlank() && attachments.isEmpty() -> "请先输入消息或添加图片"
     attachments.isNotEmpty() && imageCapability() == false -> "当前模型仅支持文字"
     else -> null
+}
+
+/** A queue removal can precede the userMessage event. Keep a read-only indication,
+ * never an actionable queue entry and never a claim that the engine ran the message. */
+internal fun UiState.withQueueSnapshot(next: List<QueuedMessage>): UiState {
+    val visible = next.mapTo(hashSetOf()) { it.clientId }
+    items.filter { it.kind == "userMessage" }.mapTo(visible) { it.clientId }
+    val left = queue.firstOrNull { it.clientId.isNotBlank() && it.clientId !in visible }
+        ?: queueHandoff?.takeUnless { it.clientId in visible }
+    return copy(queue = next, queueError = null, queueHandoff = left)
 }

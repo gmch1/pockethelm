@@ -37,15 +37,22 @@ class SessionRecoveryDeviceTest {
         private val output = PipedOutputStream(input)
         private val serverInput = PipedInputStream()
         private val clientOutput = PipedOutputStream(serverInput)
-        val rpc = RpcClient(input, clientOutput, {}, {})
+        val rpc = RpcClient(input, clientOutput, { event ->
+            withContext(Dispatchers.Main) {
+                vm.javaClass.getDeclaredMethod("handle", JSONObject::class.java).apply { isAccessible = true }.invoke(vm, event)
+            }
+        }, {})
         private fun result(request: JSONObject): JSONObject {
             val p = request.getJSONObject("params")
             val id = p.string("threadId")
             return when (request.string("method")) {
                 "turn/interrupt" -> { interruptedTurn.set(p.string("turnId")); interrupts.incrementAndGet(); obj() }
-                "turn/start" -> {
+                "thread/queue/add" -> {
                     started = true
-                    obj("turn" to obj("id" to "turn-A", "status" to "inProgress"))
+                    val event = obj("method" to "turn/started", "params" to obj("threadId" to id,
+                        "turn" to obj("id" to "turn-A", "status" to "inProgress")))
+                    output.write((event.toString() + "\n").toByteArray())
+                    obj("queuedSubmissionId" to "queue-A")
                 }
                 "thread/resume" -> obj("thread" to obj("id" to id, "status" to obj("type" to "idle")),
                     "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))

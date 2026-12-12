@@ -33,7 +33,7 @@ internal fun ChatComposer(
     inFlight: Boolean = false, stop: (() -> Unit)? = null, stopping: Boolean = false,
     connected: Boolean = true, loading: Boolean = false, pending: Boolean = false,
     queueHint: String = "补充内容将排队",
-    steer: (() -> Unit)? = null, turnReady: Boolean = false, preferQueue: Boolean = false, turnId: String = "", draftOnly: Boolean = false
+    steer: (() -> Unit)? = null, turnReady: Boolean = false, preferQueue: Boolean = true, turnId: String = "", draftOnly: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val running = inFlight
@@ -61,7 +61,7 @@ internal fun ChatComposer(
                         if (draft.isEmpty()) Text(when {
                             draftOnly -> "可以先写草稿…"
                             canChoose && !preferQueue -> "补充当前任务…"
-                            running -> "补充下一条任务…"
+                            running -> "输入下一条消息…"
                             else -> "输入任务…"
                         },
                             color = colors.onSurfaceVariant, fontSize = 15.sp)
@@ -81,9 +81,9 @@ internal fun ChatComposer(
                     sending -> "发送中"
                     pending -> "正在确认是否发出"
                     running && stopping -> "正在停止"
-                    canChoose && !turnReady -> "正在查看任务进度…"
+                    canChoose && !turnReady -> "发送后排队"
                     canChoose && !hasContent -> ""
-                    canChoose && preferQueue -> "默认排队 · 长按可立即发送"
+                    canChoose && preferQueue -> "发送后排队"
                     canChoose -> "长按发送可排队"
                     running -> queueHint
                     else -> ""

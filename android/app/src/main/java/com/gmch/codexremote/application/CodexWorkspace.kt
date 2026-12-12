@@ -88,7 +88,7 @@ internal class CodexConversation {
     fun queued(row: QueuedMessage) {
         queueRevision++
         if (items.values.none { it.kind == "userMessage" && it.clientId == row.clientId })
-            queue = (queue + row).distinctBy { it.id }
+            queue = (queue + row).distinctBy { it.clientId.ifBlank { it.id } }
     }
 
     fun removeQueued(id: String) {

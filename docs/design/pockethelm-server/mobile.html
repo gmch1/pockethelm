@@ -497,27 +497,62 @@
       margin: auto;
     }
     .pending {
-      margin: 0 auto -18px;
-      padding: 1px 7px 19px 9px;
-      border-radius: 19px 19px 0 0;
-      font-size: 13px;
+      border: 1px solid var(--edge);
+      border-radius: 18px;
+      margin: 0 auto 6px;
+      padding: 0 12px;
       background: var(--soft);
-    }
-    .pending button {
-      min-height: 45px;
+      font-size: 13px;
     }
     .pending .summary {
-      text-align: left;
-      overflow: hidden;
-      justify-content: start;
-      gap: 7px;
       flex: 1;
-      padding: 0 4px;
       color: var(--dim);
+      min-height: 36px;
+      font-size: 12px;
     }
-    .summary strong {
-      color: var(--ink);
-      white-space: nowrap;
+    .summary strong,
+    .summary svg:first-child {
+      color: var(--accent);
+      font-size: 14px;
+    }
+    .queueItem {
+      width: 100%;
+      gap: 10px;
+      border-top: 1px solid var(--edge);
+      padding: 6px 0;
+      text-align: left;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    .number {
+      color: var(--accent);
+      background: var(--mint);
+      border-radius: 50%;
+      width: 25px;
+      line-height: 25px;
+      text-align: center;
+      font-weight: 600;
+    }
+    .qbody {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      font-size: 15px;
+      line-height: 21px;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+    .queueItem small {
+      font-size: 12px;
+    }
+    @media (max-height: 600px) {
+      .queueItem:not(:last-child) {
+        display: none;
+      }
+      .qbody {
+        -webkit-line-clamp: 1;
+      }
     }
     .qsend {
       padding: 0 6px;
@@ -1006,7 +1041,7 @@ ${Array.from({ length: 54 }, (_, i) => {
         draft: '',
         file: '',
         model: engine === 'Codex' ? 'GPT-5.4' : 'DeepSeek',
-        pref: 'send',
+        pref: 'queue',
         pos: null,
       }
     }
@@ -1129,15 +1164,46 @@ ${Array.from({ length: 54 }, (_, i) => {
         : ''
       if (t.status === 'wait')
         html += `<div class="approval"><strong>允许运行测试迁移吗？</strong><code>./gradlew testMigration</code><div class="row"><button class="round fill" data-do="deny" ${offline ? 'disabled' : ''}>拒绝</button><button class="action fill" data-do="allow" ${offline ? 'disabled' : ''}>仅允许本次</button></div></div>`
-      if (q.length)
-        html += `<div class="pending row"><button class="summary" data-do="queue">${icon('queue', 16)}<strong>${t.status === 'paused' ? '已暂停' : '待发送'} ${q.length}</strong><span class="cut">${esc(q[0].text || '[图片]')}</span>${icon('expand', 15)}</button>
- ${!locked() && steer() ? `<button data-do="promote:${q[0].id}" class="qsend">${icon('steer', 15)}立即发送</button>` : t.status === 'paused' && !offline ? '<button class="qsend" data-do="resume">继续排队</button>' : ''}</div>`
+
+      if (q.length) {
+        const count = q.length,
+          paused = t.status === 'paused'
+        const actions = paused && !offline ? '<button data-do="resume" class="qsend">继续排队</button>' : ''
+        html += `<div class="pending">
+        <div class="row"><button class="summary" data-do="queue">${icon('queue', 17)}<strong>${paused ? '已暂停' : '待发送'} ${count}</strong><span class="fill"></span>${count > 2 ? '查看全部' : '长按消息可操作'}${icon('collapse', 15)}</button>${actions}</div>
+        ${q
+          .slice(-2)
+          .map(
+            (m, i, tail) =>
+              `<button data-do="queued:${m.id}" class="queueItem"><span class="number">${count - tail.length + i + 1}</span><span class="fill"><span class="qbody">${esc(m.text || '[图片]')}</span><small class="green">${paused ? '已暂停' : t.engine === 'Codex' ? '已排队' : '已排队 · 保存在手机上'}</small></span>${icon('more', 18)}</button>`,
+          )
+          .join('')}</div>`
+      }
+
       $('tray').innerHTML = html
+
+      for (const button of $('tray').querySelectorAll('.queueItem')) {
+        let timer
+        const choose = () => {
+          clearTimeout(timer)
+          if (!button.isConnected || $('modal').open) return
+          doAction(button.dataset.do.split(':'))
+        }
+        button.onpointerdown = (e) => {
+          if (e.button === 0) timer = setTimeout(choose, 520)
+        }
+        button.onpointercancel = button.onpointerup = button.onpointerleave = () => clearTimeout(timer)
+        button.oncontextmenu = (e) => {
+          e.preventDefault()
+          choose()
+        }
+      }
+
       $('draft').value = t.draft
       $('draft').placeholder = offline
         ? '离线草稿…'
         : running()
-          ? steer()
+          ? steer() && current.pref === 'send'
             ? '补充当前任务…'
             : '输入下一条任务…'
           : '输入消息…'
@@ -1163,7 +1229,7 @@ ${Array.from({ length: 54 }, (_, i) => {
           ? ''
           : steer()
             ? alternate
-              ? '默认排队 · 长按立即发送'
+              ? '发送后排队'
               : '长按发送可排队'
             : action === 'enqueue'
               ? '发送后排队'
@@ -1175,8 +1241,6 @@ ${Array.from({ length: 54 }, (_, i) => {
               offline ? '<button disabled' : '<button',
             )
           : `<button class="action" aria-label="发送消息" title="${hint || '发送消息'}" data-do="${action}" ${disabled}>${icon('up', 21)}</button>`
-      const quick = $('tray').querySelector('[data-do^="promote:"]')
-      if (quick) quick.hidden = writing
       $('buttons').innerHTML =
         btn('add', 'plus', '添加图片或调整设置', 22) +
         `<button class="model" data-do="model"><span class="cut">${current.model}</span>${icon('expand', 14)}</button>
@@ -1236,19 +1300,18 @@ ${Array.from({ length: 54 }, (_, i) => {
       }
     }
 
-    function queueSheet() {
+    function queueSheet(chosen) {
       const q = current.q
       if (!q.length) return
       sheet(
-        `待发送 · ${q.length}`,
-        `<div class="note">${offline ? '离线时只能查看队列。' : steer() ? '立即发送会将选中的消息补充到当前任务。' : '依次在下一轮发送。'}</div>` +
+        chosen ? '消息操作' : `待发送 · ${q.length}`,
+        `<div class="note">${offline ? '离线时只能查看队列。' : steer() ? '可以编辑消息，或插入当前任务。' : '依次在下一轮发送。'}</div>` +
           q
-            .map(
-              (
-                m,
-                i,
-              ) => `<div class="card">${m.file ? photo(m.file, m.id) : ''}<p>${esc(m.text)}</p><div class="row">
- ${locked() ? '' : btn('edit:' + m.id, 'write', '编辑消息', 18) + (i ? btn('up:' + m.id, 'up', '上移', 18) : '') + (i < q.length - 1 ? btn('down:' + m.id, 'down', '下移', 18) : '') + btn('remove:' + m.id, 'trash', '移出队列', 18) + `<span class="fill"></span>` + (steer() ? `<button class="action" data-do="promote:${m.id}">${icon('steer', 16)}立即发送</button>` : '')}
+            .map((m, i) =>
+              chosen && chosen !== m
+                ? ''
+                : `<div class="card">${m.file ? photo(m.file, m.id) : ''}<p>${esc(m.text)}</p><div class="row">
+ ${locked() ? '' : btn('edit:' + m.id, 'write', '编辑消息', 18) + (i ? btn('up:' + m.id, 'up', '上移', 18) : '') + (i < q.length - 1 ? btn('down:' + m.id, 'down', '下移', 18) : '') + btn('remove:' + m.id, 'trash', '移出队列', 18) + `<span class="fill"></span>` + (steer() ? `<button class="action" data-do="promote:${m.id}">${icon('steer', 16)}插入当前任务</button>` : '')}
  </div></div>`,
             )
             .join(''),
@@ -1493,6 +1556,9 @@ ${Array.from({ length: 54 }, (_, i) => {
           tray()
           $('draft').focus()
           break
+        case 'queued':
+          if (m) queueSheet(m)
+          break
         case 'queue':
           queueSheet()
           break
@@ -1544,7 +1610,8 @@ ${Array.from({ length: 54 }, (_, i) => {
         case 'start':
           if (enabled() && !running()) {
             if (t.status === 'idle') t.title = t.draft.trim().slice(0, 30) || '图片任务'
-            send(takeDraft(), '已发送')
+            q.push(takeDraft())
+            send(q.shift(), '已排队，正在执行')
           }
           break
         case 'stop':

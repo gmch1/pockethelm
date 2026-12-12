@@ -107,6 +107,16 @@ internal class DshOutbox {
     /** Sessions with any outbox state (in-flight or queued) — disconnect marking input. */
     fun sessions(): List<String> = synchronized(boxes) { boxes.keys.toList() }
 
+    /** Edit only the exact item shown in the editor, never a dispatched prompt. */
+    fun editQueued(sessionId: String, commandId: String, before: String, text: String): Boolean = synchronized(boxes) {
+        if (text.isBlank()) return false
+        val queue = boxes[sessionId]?.queue ?: return false
+        val index = queue.indexOfFirst { it.commandId == commandId && it.text == before }
+        if (index < 0) return false
+        queue[index] = queue[index].copy(text = text)
+        true
+    }
+
     /** Removes a never-dispatched queue item (purely client-side); the in-flight prompt is untouched. */
     fun removeQueued(sessionId: String, commandId: String): DshQueuedItem? = synchronized(boxes) {
         val box = boxes[sessionId] ?: return null

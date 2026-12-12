@@ -89,7 +89,7 @@ class RemoteSendRealtimeTest {
         }
 
     /** Scripts the idle-thread send flow; returns the reference carrying the clientUserMessageId. */
-    private fun scriptTurnStart(
+    private fun scriptQueueSend(
         resumeGate: CountDownLatch? = null, resumeEntered: CountDownLatch? = null,
         turnGate: CountDownLatch? = null, turnEntered: CountDownLatch? = null,
         readGate: CountDownLatch? = null, readError: String? = null
@@ -101,11 +101,11 @@ class RemoteSendRealtimeTest {
             obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "idle")),
                 "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))
         }
-        bridge.scripted["turn/start"] = { req ->
+        bridge.scripted["thread/queue/add"] = { req ->
             turnEntered?.countDown()
             turnGate?.await(5, TimeUnit.SECONDS)
             cmd.set(req.optJSONObject("params")?.string("clientUserMessageId").orEmpty())
-            obj("turn" to obj("id" to "t1", "status" to "inProgress")) }
+            obj("queuedSubmissionId" to "first") }
         bridge.scripted["thread/read"] = {
             if (readError != null) throw FakeRpcBridge.FakeRpcError(-32000, readError)
             readGate?.await(5, TimeUnit.SECONDS)
@@ -155,15 +155,15 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务R")
         val resumeGate = CountDownLatch(1); val readGate = CountDownLatch(1)
         try {
-            val cmd = scriptTurnStart(resumeGate = resumeGate, readGate = readGate)
+            val cmd = scriptQueueSend(resumeGate = resumeGate, readGate = readGate)
             instrumentation.runOnMainSync { vm.send(false) }
             // thread/resume is still blocked at the fake server; the bubble must already exist.
             assertTrue(await { it.sending && it.outgoing.size == 1 && it.outgoing[0].state == OutgoingState.SENDING })
             assertEquals("发送中", outgoingStatusLabel(vm.state.value.outgoing[0]))
             resumeGate.countDown()
-            // history read is held back, so the ACCEPTED receipt stays observable.
-            assertTrue(await { it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.ACCEPTED })
-            assertEquals("已接收", vm.state.value.outgoing[0].receipt)
+            // history read is held back, so the QUEUED receipt stays observable.
+            assertTrue(await { it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.QUEUED })
+            assertEquals("已排队", vm.state.value.outgoing[0].receipt)
             readGate.countDown()
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.items.any { row -> row.clientId == cmd.get() } })
             assertEquals("任务R", vm.state.value.items.first { it.clientId == cmd.get() }.text)
@@ -176,10 +176,10 @@ class RemoteSendRealtimeTest {
 
     @Test fun ackAcceptedThenHistoryFailureKeepsAccepted() = runBlocking {
         freshViewModel(); seedThread("idle", "任务R")
-        scriptTurnStart(readError = "历史读取失败")
+        scriptQueueSend(readError = "历史读取失败")
         instrumentation.runOnMainSync { vm.send(false) }
-        assertTrue(await { !it.busy && it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.ACCEPTED })
-        assertEquals("已接收", vm.state.value.outgoing[0].receipt)
+        assertTrue(await { !it.busy && it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.QUEUED })
+        assertEquals("已排队", vm.state.value.outgoing[0].receipt)
         // The detail reader posts the inline error before recovery publishes its terminal state.
         assertTrue(await { it.recoveryPhase == RecoveryPhase.Failed && it.historyError == "历史读取失败" })
         assertNull(vm.state.value.uncertain)
@@ -190,14 +190,13 @@ class RemoteSendRealtimeTest {
     @Test fun composerQueuesSecondMessageWhileTheFirstTurnKeepsRunning() = runBlocking {
         freshViewModel()
         seedThread("idle", "任务R")
-        val first = scriptTurnStart()
+        val first = scriptQueueSend()
         val queued = AtomicReference("")
         val stopped = AtomicReference("")
         val starts = java.util.concurrent.atomic.AtomicInteger()
         val queues = java.util.concurrent.atomic.AtomicInteger()
         val stops = java.util.concurrent.atomic.AtomicInteger()
-        val originalStart = bridge.scripted.getValue("turn/start")
-        bridge.scripted["turn/start"] = { req -> starts.incrementAndGet(); originalStart(req) }
+        val originalStart = bridge.scripted.getValue("thread/queue/add")
         fun thread() = obj("id" to "s1", "cwd" to "/tmp/remote",
             "status" to obj("type" to if (first.get().isEmpty()) "idle" else "active"))
         bridge.scripted["thread/resume"] = {
@@ -207,7 +206,11 @@ class RemoteSendRealtimeTest {
         bridge.scripted["thread/turns/list"] = {
             obj("data" to JSONArray().put(obj("id" to "t1", "status" to "inProgress")))
         }
-        bridge.scripted["thread/queue/add"] = { req ->
+        bridge.scripted["thread/queue/add"] = dispatch@{ req ->
+            if (first.get().isEmpty()) {
+                starts.incrementAndGet()
+                return@dispatch originalStart(req)
+            }
             queues.incrementAndGet()
             val params = req.getJSONObject("params")
             assertEquals("任务Q", params.getJSONArray("input").getJSONObject(0).string("text"))
@@ -238,22 +241,7 @@ class RemoteSendRealtimeTest {
             }))
             assertTrue(await { it.draft == "任务Q" })
             assertComposerAction("发送消息", "排队发送")
-            val arrow = composerNode("长按发送") { it.contentDescription?.toString() == "发送消息" &&
-                it.isEnabled && it.isLongClickable }
-            val bounds = Rect().also(arrow::getBoundsInScreen)
-            val down = SystemClock.uptimeMillis()
-            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
-                event.source = InputDevice.SOURCE_TOUCHSCREEN
-                try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
-                finally { event.recycle() }
-                if (action == MotionEvent.ACTION_DOWN) delay(ViewConfiguration.getLongPressTimeout() + 250L)
-            }
-            composerNode("排队选项") { it.text?.toString() == "排队发送" || it.contentDescription?.toString() == "排队发送" }
-            assertEquals(0, queues.get())
-            assertEquals("任务Q", state.value.draft)
-            clickComposerAction("排队发送")
+            clickComposerAction("发送消息")
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
 
             assertTrue(queued.get().isNotEmpty())
@@ -267,6 +255,8 @@ class RemoteSendRealtimeTest {
             assertEquals(1, rows.count { it.queued != null })
             assertEquals(1, rows.count { it.item?.clientId == firstClientId })
             composerNode("独立队列") { it.text?.toString() == "待发送 1" }
+            composerNode("待发正文") { it.text?.toString() == "任务Q" }
+            composerNode("队列状态") { it.text?.toString() == "已排队" }
             assertComposerAction("停止执行", "发送消息")
             clickComposerAction("停止执行")
             assertTrue(await { stopped.get() == "t1" && !it.busy })
@@ -293,7 +283,66 @@ class RemoteSendRealtimeTest {
         bridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }
     }
 
-    @Test fun rightArrowSteersCurrentTurnWithoutStoppingOrQueueing(): Unit = runBlocking {
+    @Test fun newlyQueuedMessageStaysVisibleAlongsideOlderItems(): Unit = runBlocking {
+        activeFollowUp()
+        val older = listOf(QueuedMessage("q1", "c1", "先补上回归测试"),
+            QueuedMessage("q2", "c2", "检查深色模式下的显示效果"))
+        val queued = AtomicReference<JSONObject>()
+        fun native(q: QueuedMessage) = obj("id" to q.id, "clientUserMessageId" to q.clientId,
+            "input" to textArray(q.text), "hostRevision" to 1, "hostState" to "waiting")
+        state.value = state.value.copy(useHost = true, queue = older.map { it.copy(hostRevision = 1, hostState = "waiting") })
+        bridge.scripted["thread/queue/add"] = { request ->
+            val params = request.getJSONObject("params")
+            val entry = obj("id" to "q3", "input" to params.getJSONArray("input"),
+                "clientUserMessageId" to params.getString("clientUserMessageId"), "hostRevision" to 1, "hostState" to "waiting")
+            queued.set(entry)
+            obj("queuedSubmission" to entry)
+        }
+        bridge.scripted["thread/queue/list"] = {
+            val rows = JSONArray(older.map(::native))
+            queued.get()?.let { rows.put(it) }
+            obj("data" to rows)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+            clickComposerAction("发送消息")
+            await { it.queue.size == 3 && it.draft.isEmpty() && !it.historyLoading && !it.sending }
+            composerNode("队列数量") { it.text?.toString() == "待发送 3" }
+            composerNode("上一条") { it.text?.toString() == older.last().text }
+            val latest = composerNode("新消息") { it.text?.toString() == "请先验证一下" }
+            var card = latest
+            while (!card.isLongClickable && card.parent != null) card = card.parent
+            assertTrue(card.isLongClickable)
+            fun shot(name: String) {
+                val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+                try {
+                    java.io.File(instrumentation.targetContext.cacheDir, "$name.png").outputStream().use {
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                } finally { bitmap.recycle() }
+            }
+            shot("queue-visible")
+            assertTrue(card.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            composerNode("编辑") { it.text?.toString() == "编辑" }
+            composerNode("插入") { it.text?.toString() == "插入当前任务" }
+            delay(400)
+            shot("queue-actions")
+            assertEquals(3,state.value.queue.size)
+        }
+    }
+
+    @Test fun badQueueReceiptDoesNotEraseTheDraft(): Unit = runBlocking {
+        activeFollowUp()
+        bridge.scripted["thread/queue/add"] = { obj("queuedSubmission" to obj("id" to "q",
+            "clientUserMessageId" to "unrelated", "input" to textArray("请先验证一下"))) }
+        instrumentation.runOnMainSync { vm.send() }
+        await { !it.sending && it.uncertain != null }
+        assertEquals("请先验证一下",state.value.draft)
+        assertEquals(OutgoingState.UNCERTAIN,state.value.outgoing.single().state)
+        assertTrue(state.value.queue.isEmpty())
+    }
+
+    @Test fun longPressCanStillSteerWithoutStoppingOrQueueing(): Unit = runBlocking {
         activeFollowUp()
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val sent = AtomicReference<JSONObject>()
@@ -311,7 +360,21 @@ class RemoteSendRealtimeTest {
                 pic.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
             }
             pic.recycle()
-            clickComposerAction("发送消息")
+            val arrow = composerNode("长按发送") { it.contentDescription?.toString() == "发送消息" &&
+                it.isEnabled && it.isLongClickable }
+            val bounds = Rect().also(arrow::getBoundsInScreen)
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                finally { event.recycle() }
+                if (action == MotionEvent.ACTION_DOWN) delay(ViewConfiguration.getLongPressTimeout() + 250L)
+            }
+            composerNode("立即发送") { it.contentDescription?.toString() == "立即发送" }
+            assertEquals(0, calls.get())
+            clickComposerAction("立即发送")
             assertTrue(await { !it.sending && it.draft.isEmpty() && it.outgoing.singleOrNull()?.receipt == "已插入" })
             assertEquals(1, calls.get())
             val params = sent.get()
@@ -432,7 +495,7 @@ class RemoteSendRealtimeTest {
                 resumeGate.await(5, TimeUnit.SECONDS)
                 obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "idle")),
                     "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess")) }
-            bridge.scripted["turn/start"] = { throw FakeRpcBridge.FakeRpcError(-32000, "服务器拒绝该消息") }
+            bridge.scripted["thread/queue/add"] = { throw FakeRpcBridge.FakeRpcError(-32000, "服务器拒绝该消息") }
             instrumentation.runOnMainSync { vm.send(false) }
             resumeGate.countDown()
             assertTrue(await { !it.busy && it.outgoing.isNotEmpty() && it.outgoing[0].state == OutgoingState.FAILED })
@@ -449,7 +512,7 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务R")
         val resumeGate = CountDownLatch(1); val resumeEntered = CountDownLatch(1)
         try {
-            scriptTurnStart(resumeGate = resumeGate, resumeEntered = resumeEntered)
+            scriptQueueSend(resumeGate = resumeGate, resumeEntered = resumeEntered)
             instrumentation.runOnMainSync { vm.send(false) }
             assertTrue("resume handler 未进入", resumeEntered.await(5, TimeUnit.SECONDS))
             instrumentation.runOnMainSync { vm.draft("改稿R") }
@@ -472,7 +535,7 @@ class RemoteSendRealtimeTest {
         val sent = CountDownLatch(1)
         val ack = CountDownLatch(1)
         try {
-            scriptTurnStart(turnGate = ack, turnEntered = sent)
+            scriptQueueSend(turnGate = ack, turnEntered = sent)
             instrumentation.runOnMainSync {
                 state.value = state.value.copy(connected = true, foreground = true)
                 vm.send()
@@ -501,7 +564,7 @@ class RemoteSendRealtimeTest {
 
     @Test fun openShowsLatestBeforePrefetchAndDoesNotReadAgainOnRefresh(): Unit = runBlocking {
         freshViewModel()
-        scriptTurnStart()
+        scriptQueueSend()
         val gate = CountDownLatch(1)
         val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
         fun question(i: Int) = obj("item" to obj("id" to "u$i", "type" to "userMessage",
@@ -548,7 +611,7 @@ class RemoteSendRealtimeTest {
 
     @Test fun earlierReadFailureRetainsLatestAndIsRetryable(): Unit = runBlocking {
         freshViewModel()
-        scriptTurnStart()
+        scriptQueueSend()
         val attempts = java.util.concurrent.atomic.AtomicInteger()
         bridge.scripted["thread/items/list"] = { request ->
             val older = request.getJSONObject("params").has("cursor")
@@ -633,11 +696,11 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务H")
         val turnGate = CountDownLatch(1); val turnEntered = CountDownLatch(1)
         try {
-            scriptTurnStart(turnGate = turnGate, turnEntered = turnEntered)
+            scriptQueueSend(turnGate = turnGate, turnEntered = turnEntered)
             instrumentation.runOnMainSync { vm.send(false) }
             assertTrue(await { it.outgoing.size == 1 && it.outgoing[0].state == OutgoingState.SENDING })
             // Wait for the real dispatch: pending persisted, request at the server.
-            assertTrue("turn/start 未进入", turnEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("thread/queue/add 未进入", turnEntered.await(5, TimeUnit.SECONDS))
             val cmd = vm.state.value.outgoing[0].clientId
             assertNotNull(vm.state.value.uncertain)
             // The formal userMessage arrives first; the ack is still blocked at the server.
@@ -669,11 +732,11 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务S")
         val turnGate = CountDownLatch(1); val turnEntered = CountDownLatch(1)
         try {
-            val cmd = scriptTurnStart(turnGate = turnGate, turnEntered = turnEntered)
+            val cmd = scriptQueueSend(turnGate = turnGate, turnEntered = turnEntered)
             instrumentation.runOnMainSync { vm.send(false) }
             assertTrue(await { it.outgoing.size == 1 && it.outgoing[0].state == OutgoingState.SENDING })
             // Only after the real dispatch does the round trip prove record preservation.
-            assertTrue("turn/start 未进入", turnEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("thread/queue/add 未进入", turnEntered.await(5, TimeUnit.SECONDS))
             instrumentation.runOnMainSync { vm.openThread(SessionInfo("s2", "其他", "/tmp/remote", "", "idle", 0)) }
             instrumentation.runOnMainSync { vm.openThread(SessionInfo("s1", "集成", "/tmp/remote", "", "idle", 0)) }
             // The in-flight record survives the round trip: 发送中 restored, and the
@@ -694,9 +757,9 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务R")
         val turnGate = CountDownLatch(1); val turnEntered = CountDownLatch(1)
         try {
-            scriptTurnStart(turnGate = turnGate, turnEntered = turnEntered)
+            scriptQueueSend(turnGate = turnGate, turnEntered = turnEntered)
             instrumentation.runOnMainSync { vm.send(false) }
-            assertTrue("turn/start 未进入", turnEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("thread/queue/add 未进入", turnEntered.await(5, TimeUnit.SECONDS))
             // Real connection loss after dispatch (not an RPC error): the write may have
             // landed, so the receipt must be 结果待确认 with the persisted protection kept.
             instrumentation.runOnMainSync { vm.disconnect("测试断线") }
@@ -714,7 +777,7 @@ class RemoteSendRealtimeTest {
         freshViewModel(); seedThread("idle", "任务R")
         val turnGate = CountDownLatch(1)
         try {
-            scriptTurnStart(turnGate = turnGate)
+            scriptQueueSend(turnGate = turnGate)
             instrumentation.runOnMainSync { vm.send(false) }
             assertTrue(await { it.outgoing.size == 1 && it.outgoing[0].state == OutgoingState.SENDING })
             val cmd = vm.state.value.outgoing[0].clientId

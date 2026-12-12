@@ -99,16 +99,17 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp))
                     if (!state.sessionReady && state.items.isEmpty() && state.outgoing.isEmpty() && state.queue.isEmpty())
                         Spacer(Modifier.weight(1f))
-                    else ChatTimeline("DeepSeek", state.items, state.outgoing, state.queue,
+                    else ChatTimeline("DeepSeek", state.items,
+                        state.outgoing.filterNot { it.state == OutgoingState.QUEUED }, emptyList(),
                         hasMore = false, loading = false, error = null, connected = state.connected, busy = state.busy,
                         modifier = Modifier.weight(1f), history = {}, retry = vm::retryAttach,
                         detail = { title, text -> detail = title to text },
-                        foldProcesses = true, queueLabel = "本机等待", removeQueued = vm::removeQueued,
-                        promoteQueued = if (state.sessionReady) vm::promoteQueued else null,
+                        foldProcesses = true,
                         dismissFailed = vm::dismissFailed, acknowledge = vm::acknowledgeUncertain)
                     val settings = dshComposerSettings(state.config,
                         state.sessionReady && !state.busy && !state.configBusy) { id, value -> vm.setConfig(id, value) }
                     if (settings.isNotEmpty()) ComposerSettingsChip(settings)
+                    DshQueue(state, vm)
                     val commandId = state.runningCommands[state.selected!!.id]
                     ChatComposer(state.draft, vm::draft, state.sending,
                         state.sessionReady && !state.busy && !state.sending && state.draft.isNotBlank() && state.outgoing.none { it.state == OutgoingState.UNCERTAIN },

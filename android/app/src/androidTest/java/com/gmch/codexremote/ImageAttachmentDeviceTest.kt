@@ -149,7 +149,7 @@ class ImageAttachmentDeviceTest {
             obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "idle"), "updatedAt" to 0L),
                 "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess")) }
         bridge.scripted["fs/writeFile"] = { obj() }
-        bridge.scripted["turn/start"] = { sent.incrementAndGet(); gate.await(15, java.util.concurrent.TimeUnit.SECONDS); obj() }
+        bridge.scripted["thread/queue/add"] = { sent.incrementAndGet(); gate.await(15, java.util.concurrent.TimeUnit.SECONDS); obj("queuedSubmissionId" to "image") }
         bridge.scripted["fs/remove"] = { removes.incrementAndGet(); obj() }
         bridge.scripted["thread/read"] = {
             obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "idle"), "updatedAt" to 0L)) }
@@ -219,9 +219,9 @@ class ImageAttachmentDeviceTest {
             val params = req.optJSONObject("params")!!
             writes += params.string("path") to Base64.getDecoder().decode(params.string("dataBase64"))
             obj() }
-        bridge.scripted["turn/start"] = { req ->
+        bridge.scripted["thread/queue/add"] = { req ->
             turns.add(req.optJSONObject("params")!!)
-            obj("turn" to obj("id" to "t1", "status" to "inProgress")) }
+            obj("queuedSubmissionId" to "image") }
         bridge.scripted["thread/read"] = {
             obj("thread" to obj("id" to "s1", "cwd" to "/tmp/remote", "status" to obj("type" to "idle"), "updatedAt" to 0L)) }
         bridge.scripted["thread/turns/list"] = { obj("data" to org.json.JSONArray()) }

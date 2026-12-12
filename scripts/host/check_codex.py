@@ -126,8 +126,12 @@ esac
 
                 def payload(key):
                     return dict(threadId=thread, clientUserMessageId=key, input=[dict(type='text', text=key)])
-                run = call('turn/start', **payload('first'))['turn']['id']
+                # A fresh session must drain the same queue as a running conversation.
+                first = call('thread/queue/add', **payload('first'))['queuedSubmission']
+                assert first['clientUserMessageId'] == 'first'
                 assert started.wait(10)
+                run = call('thread/turns/list', threadId=thread, limit=1,
+                           sortDirection='desc', itemsView='notLoaded')['data'][0]['id']
                 call("thread/queue/add", **payload('after'))
                 item = call("thread/queue/add", **payload('now'))['queuedSubmission']
                 call("queue.promote", threadId=thread, queuedSubmissionId=item['id'],

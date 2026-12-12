@@ -28,11 +28,43 @@ class CodexDeliveryTest {
         assertTrue(original.outgoing.isEmpty())
         val native = codexRows(emptyList(), listOf(local), listOf(queue.first()))
         assertEquals(queue.first(), native.waiting.single().queued)
+        assertEquals(original.waiting.single().key, native.waiting.single().key)
         val formal = TimelineItem("msg", "userMessage", "排队 1", clientId = local.clientId)
         val complete = codexRows(listOf(formal), listOf(local), queue)
         assertEquals(4, complete.waiting.size)
         assertFalse(complete.waiting.any { it.clientId == local.clientId })
         assertTrue(complete.outgoing.isEmpty())
+    }
+
+    @Test fun insertOnlyUsesTheDisplayedHostVersionAndActiveTurn() {
+        val item = queue.first().copy(hostState = "waiting", hostRevision = 2)
+        val session = SessionInfo("s","demo","/work","","active",1,activeTurnId = "run")
+        val state = UiState(useHost = true, connected = true, selected = session, queue = listOf(item))
+        assertTrue(state.preferQueue)
+        assertTrue(canInsertQueued(state, item, "run"))
+        assertTrue(canInsertQueued(state.copy(busy = true), item, "run"))
+        assertFalse(canInsertQueued(state, item, "old"))
+        assertFalse(canInsertQueued(state, item.copy(hostRevision = 1), "run"))
+        assertFalse(canInsertQueued(state.copy(useHost = false), item, "run"))
+        assertFalse(canInsertQueued(state.copy(stopping = true), item, "run"))
+        assertFalse(canInsertQueued(state.copy(historyCached = true), item, "run"))
+        val external = queue.first()
+        assertFalse(canInsertQueued(state.copy(queue = listOf(external)), external, "run"))
+    }
+
+    @Test fun dequeueBeforeHistoryShowsAnHonestNonActionableHandoff() {
+        val item = queue.first()
+        val state = UiState(queue = listOf(item))
+        val removed = state.withQueueSnapshot(emptyList())
+        assertTrue(removed.queue.isEmpty())
+        assertEquals(item, removed.queueHandoff)
+        assertEquals(item, removed.withQueueSnapshot(emptyList()).queueHandoff)
+        val other = TimelineItem("r", "userMessage", item.text, clientId = "other")
+        assertEquals(item, removed.copy(items = listOf(other)).withQueueSnapshot(emptyList()).queueHandoff)
+        val history = other.copy(clientId = item.clientId)
+        assertNull(removed.copy(items = listOf(history)).withQueueSnapshot(emptyList()).queueHandoff)
+        assertNull(removed.withQueueSnapshot(listOf(item.copy(id = "native"))).queueHandoff)
+        assertEquals(1,codexRows(emptyList(), emptyList(), listOf(item,item.copy(id="new"))).waiting.size)
     }
 
     @Test fun oldUnconfirmedTransfersCanNeverOwnAnotherDraftOrBeConfirmedByText() {

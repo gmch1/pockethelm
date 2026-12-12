@@ -325,7 +325,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val runId = if (running == true && turn?.status == "inProgress") turn.id else ""
         val queue = if (metadata.runtime == "notLoaded" || empty) emptyList() else
             queue(session)
-                .map { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos) }
+                .map { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos, it.hostRevision, it.hostState) }
         val settings = ModelSettings.parse(attached.response)
         val choice = settings.model?.takeIf { it.isNotBlank() }?.let { EngineChoice(origin, model = it, level = settings.effort.orEmpty()) }
         return EngineSessionSnapshot(session, metadata.title, history, running, runId, runId.isNotBlank(), queue, choice)
@@ -440,7 +440,14 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val turn = response.optJSONObject("turn")?.takeIf { it.string("status") == "inProgress" }
         val queued = response.optJSONObject("queuedSubmission")?.let(QueuedMessage::parse)
             ?.takeIf { it.id.isNotBlank() && it.clientId == message.commandId }
-            ?.let { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos) }
+            ?.let { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos, it.hostRevision, it.hostState) }
+        if (delivery == ReceiptDelivery.Queued) {
+            // A duplicate already handed to Codex may return only the original queue ID.
+            // Never clear a draft on an empty reply or another submission's receipt.
+            val id = response.string("queuedSubmissionId")
+            check(if (response.has("queuedSubmission")) queued != null && (id.isBlank() || id == queued.id)
+                else id.isNotBlank()) { "还没确认是否排队成功，请先查看待发消息。" }
+        }
         return EngineReceipt(message.commandId, delivery, message.session, turn?.string("id").orEmpty(), queued)
     }
     override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {

@@ -48,8 +48,9 @@ data class UiState(
     val tab: Int = 0, val sessions: List<SessionInfo> = emptyList(), val cursor: String? = null,
     val selected: SessionInfo? = null, val items: List<TimelineItem> = emptyList(), val historyCursor: String? = null,
     val outgoing: List<OutgoingMessage> = emptyList(),
+    val queueHandoff: QueuedMessage? = null,
     val queue: List<QueuedMessage> = emptyList(), val projects: List<String> = emptyList(),
-    val preferQueue: Boolean = false, val projectsError: String? = null, val pins: Set<String> = emptySet(),
+    val preferQueue: Boolean = true, val projectsError: String? = null, val pins: Set<String> = emptySet(),
     val archives: List<SessionInfo> = emptyList(), val archiveCursor: String? = null, val archiveError: String? = null,
     val draft: String = "", val uncertain: JSONObject? = null, val diff: String = "", val lastSync: Long = 0,
     val targetKeyName: String = "未导入", val jumpKeyName: String = "未导入", val version: String = "",
@@ -141,7 +142,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val environment = environmentStore.refresh()
             appliedEnvironmentRevision = environment.revision
-            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, useHost = hostEnabled(environment.profile), pins = readPins(environment.profile), preferQueue = vault.get("follow-up") == "queue",
+            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, useHost = hostEnabled(environment.profile), pins = readPins(environment.profile), preferQueue = vault.get("follow-up") != "steer",
                 tab = if (environment.saved) 0 else 2,
                 targetKeyName = environment.targetKeyName, jumpKeyName = environment.jumpKeyName) }
         }.onFailure { fail(it) }
@@ -314,7 +315,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // A request still in flight loses its channel: the outcome is unknown, never a failure.
         outgoingBySession.keys.toList().forEach { markOutgoingUncertain(it) }
         mutable.update {
-            it.copy(connected = false, busy = false, sending = false, stopping = false, queue = emptyList(),
+            it.copy(connected = false, busy = false, sending = false, stopping = false, queue = emptyList(), queueHandoff = null,
                 queueError = null, historyLoading = false, recoveryPhase = RecoveryPhase.Cached,
                 selected = it.selected?.copy(runtime = "notLoaded", activeTurnId = "", lastTurnStatus = ""),
                 // A session opened but never loaded must not fall back to the new-thread empty state.
@@ -344,7 +345,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 loadedPages = 1
                 projectsSyncedAt = 0
                 selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
-                mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
+                mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(), queueHandoff = null,
                     attachments = emptyList(), uploadStatus = null, failedPhoto = null, contextUsage = emptyMap(),
                     projects = emptyList(), projectsError = null, pins = readPins(next.profile), archives = emptyList(), archiveCursor = null, archiveError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
                     previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
@@ -772,7 +773,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         workspace.trim(id, protected)
         val inFlight = key in submitting
         mutable.update { it.copy(selected = session, tab = 0, items = buffer.items.values.toList(),
-            historyCached = buffer.items.isNotEmpty(), historyCursor = buffer.cursor, queue = buffer.queue,
+            historyCached = buffer.items.isNotEmpty(), historyCursor = buffer.cursor, queue = buffer.queue, queueHandoff = null,
             queueError = null, diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
             modelSettings = null, settingsNotice = null, historyLoading = it.connected,
             historyError = if (it.connected) null else "已离线，连接后会加载最新消息。",
@@ -851,7 +852,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         selectionVersion++
         editorRead?.cancel()
         discardAttachmentDraft("返回列表")
-        mutable.update { it.copy(selected = null, items = emptyList(), queue = emptyList(), queueError = null,
+        mutable.update { it.copy(selected = null, items = emptyList(), queue = emptyList(), queueHandoff = null, queueError = null,
             draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null, diff = "", previousDiffs = emptyMap(),
             stopping = false, historyLoading = false, historyError = null, sending = false, outgoing = emptyList()) }
     }
@@ -875,7 +876,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         discardAttachmentDraft("新建会话")
         workspace.thread(session.id)
         mutable.update { it.copy(recoveryPhase = RecoveryPhase.Ready, selected = session,
-            sessions = (listOf(session) + it.sessions).distinctBy { row -> row.id }, items = emptyList(), queue = emptyList(),
+            sessions = (listOf(session) + it.sessions).distinctBy { row -> row.id }, items = emptyList(), queue = emptyList(), queueHandoff = null,
             historyCursor = null, draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null,
             diff = "", previousDiffs = emptyMap(), stopping = false, queueError = null, tab = 0, modelSettings = created.settings, settingsNotice = null,
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
@@ -1100,15 +1101,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         return job
     }
 
-    fun send(steer: Boolean = mutable.value.selected?.runtime == "active",
+    fun send(steer: Boolean = false,
         expected: SessionInfo? = mutable.value.selected) = command {
         val selected = mutable.value.selected ?: return@command
         if (selected.id != expected?.id) return@command
-        val intent = when {
-            steer -> MessageDelivery.Steer
-            expected.runtime == "active" -> MessageDelivery.Queue
-            else -> MessageDelivery.Start
-        }
+        // The engine drains an idle queue. Never jump past an older message by starting a turn here.
+        val intent = if (steer) MessageDelivery.Steer else MessageDelivery.Queue
         fun checkTarget() {
             val state = mutable.value
             check(state.selected?.id == expected.id && state.connected) { "会话已切换，草稿已保留" }
@@ -1165,7 +1163,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (sent.runId.isNotBlank() && buffer.revision == turnStamp)
                     sync.acceptTurn(selected.id, sent.runId, "inProgress")
                 sent.queued?.let { row ->
-                    buffer.queued(QueuedMessage(row.id, row.clientId, row.text, row.photos))
+                    buffer.queued(QueuedMessage(row.id, row.clientId, row.text, row.photos, row.hostRevision, row.hostState))
                     if (mutable.value.selected?.id == selected.id) mutable.update { it.copy(queue = buffer.queue) }
                 }
             }
@@ -1345,6 +1343,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             "paused" -> "queue.resume"
             "unknown" -> "queue.dismiss"
             "waiting" -> {
+                check(canInsertQueued(current, item, session.activeTurnId)) { "任务或消息已变化，请重新选择。" }
                 validateCodexIntent(MessageDelivery.Steer, checkNotNull(current.selected),
                     session.activeTurnId, current.stopping, current.historyCached)
                 "queue.promote"
@@ -1361,6 +1360,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 recoverCurrent(requestFreshRead = true)
             }
         }
+    }
+
+    fun dismissQueueHandoff(message: QueuedMessage) {
+        mutable.update { if (it.queueHandoff == message) it.copy(queueHandoff = null) else it }
     }
 
     fun deleteQueued(message: QueuedMessage) = command {
@@ -1380,6 +1383,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (adapter.removeQueued(ref, message.id, message.hostRevision) && rpc === connection) {
                 val buffer = workspace.thread(id)
                 buffer.removeQueued(message.id)
+                dismissQueueHandoff(message)
                 if (mutable.value.selected?.id == id) mutable.update { it.copy(queue = buffer.queue) }
             }
         } finally {

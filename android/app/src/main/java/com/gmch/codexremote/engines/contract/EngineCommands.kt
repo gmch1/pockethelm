@@ -19,7 +19,8 @@ internal interface EngineCreatedSession { val session: EngineSession }
 internal data class EngineSessionSnapshot(val session: EngineSessionRef, val title: String,
     val history: HistoryPage, val running: Boolean?, val runId: String = "", val canInterrupt: Boolean = false,
     val queue: List<EngineQueuedMessage> = emptyList(), val selection: EngineChoice? = null)
-internal data class EngineQueuedMessage(val id: String, val clientId: String, val text: String, val photos: MessagePhotos? = null)
+internal data class EngineQueuedMessage(val id: String, val clientId: String, val text: String, val photos: MessagePhotos? = null,
+    val hostRevision: Long = 0, val hostState: String = "")
 internal class EngineRejectedException(val reason: String, message: String) : Exception(message)
 internal class EngineCreationUnconfirmed(val session: EngineSessionRef?, cause: Throwable) : Exception(cause.message, cause)
 

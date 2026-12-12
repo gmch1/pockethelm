@@ -80,13 +80,13 @@ class RemoteNewThreadTest {
             obj("data" to JSONArray(messages.reversed().map { obj("item" to it) }))
         }
         on("thread/queue/list") { obj("data" to JSONArray()) }
-        on("turn/start") { params ->
+        on("thread/queue/add") { params ->
             assertFalse(params.has("approvalPolicy"))
             assertFalse(params.has("sandboxPolicy"))
             materialized = true
             messages.add(obj("id" to "message-${messages.size}", "type" to "userMessage",
                 "clientId" to params.getString("clientUserMessageId"), "content" to params.getJSONArray("input")))
-            obj("turn" to obj("id" to "turn-${messages.size}", "status" to "inProgress"))
+            obj("queuedSubmissionId" to "q-${messages.size}")
         }
     }
 
@@ -135,8 +135,8 @@ class RemoteNewThreadTest {
             assertEquals(text, state.value.items.last().text)
         }
         assertEquals(1, calls("thread/start").size)
-        assertEquals(2, calls("turn/start").size)
-        assertEquals(2, calls("turn/start").map { it.getJSONObject("params").getString("clientUserMessageId") }.distinct().size)
+        assertEquals(2, calls("thread/queue/add").size)
+        assertEquals(2, calls("thread/queue/add").map { it.getJSONObject("params").getString("clientUserMessageId") }.distinct().size)
     }
 
     @Test fun unnamedCreationClearsPreviousHistoryAndSendPresentation() = runBlocking {
@@ -213,7 +213,7 @@ class RemoteNewThreadTest {
         assertNull(state.value.error); assertNull(state.value.historyError)
         assertTrue(state.value.items.isEmpty())
         assertEquals(1, calls("thread/start").size)
-        assertTrue(calls("turn/start").isEmpty())
+        assertTrue(calls("thread/queue/add").isEmpty())
     }
 
     @Test fun legacyLiveUnmaterializedThreadStillRefreshesAndSends() = runBlocking {
@@ -228,7 +228,7 @@ class RemoteNewThreadTest {
         settled()
         assertNull(state.value.error)
         assertEquals("旧版内存空会话首条消息", state.value.items.single().text)
-        assertEquals(1, calls("turn/start").size)
+        assertEquals(1, calls("thread/queue/add").size)
     }
 
     @Test fun defaultTitleFailureKeepsCreatedThreadWithoutCreatingAgain() = runBlocking {
@@ -239,7 +239,7 @@ class RemoteNewThreadTest {
         assertEquals("new-thread", state.value.selected?.id)
         assertTrue(state.value.error.orEmpty().contains("会话已创建"))
         assertEquals(1, calls("thread/start").size)
-        assertTrue(calls("turn/start").isEmpty())
+        assertTrue(calls("thread/queue/add").isEmpty())
     }
 
     @Test fun missingRolloutForStoredHistoryIsNotTreatedAsANewThread() = runBlocking {
@@ -255,7 +255,7 @@ class RemoteNewThreadTest {
         assertEquals("no rollout found for thread id new-thread", state.value.error)
         assertEquals("不能擅自发送", state.value.draft)
         assertEquals(OutgoingState.FAILED, state.value.outgoing.single().state)
-        assertTrue(calls("turn/start").isEmpty())
+        assertTrue(calls("thread/queue/add").isEmpty())
     }
 
     @Test fun anotherThreadsUnmaterializedErrorCannotAuthorizeThisSend() = runBlocking {
@@ -268,7 +268,7 @@ class RemoteNewThreadTest {
         settled()
         assertEquals("no rollout found for thread id new-thread", state.value.error)
         assertEquals("保留当前草稿", state.value.draft)
-        assertTrue(calls("turn/start").isEmpty())
+        assertTrue(calls("thread/queue/add").isEmpty())
     }
 
     @Test fun activeUnmaterializedThreadDoesNotStartOrQueueAnotherTurn() = runBlocking {
@@ -296,7 +296,7 @@ class RemoteNewThreadTest {
         assertEquals("保留草稿", state.value.draft)
         assertEquals(OutgoingState.FAILED, state.value.outgoing.single().state)
         assertNull(state.value.uncertain)
-        assertTrue(calls("turn/start").isEmpty())
+        assertTrue(calls("thread/queue/add").isEmpty())
         assertEquals(1, calls("thread/start").size)
     }
 

@@ -28,7 +28,11 @@ class EngineWriteContractTest {
             var persisted = false
             val wire = Wire { name, _ -> if (name == "thread/resume") attached(runtime) else {
                 assertTrue(persisted)
-                if (name == "turn/steer") obj("turnId" to "run") else obj()
+                when (name) {
+                    "turn/steer" -> obj("turnId" to "run")
+                    "thread/queue/add" -> obj("queuedSubmissionId" to "q")
+                    else -> obj()
+                }
             } }
             val adapter = CodexEngineClient(origin("codex"), wire, "/work")
             val result = adapter.send(EngineMessage(adapter.session("s"), "command", "one", delivery, "run")) { persisted = true }
@@ -37,6 +41,24 @@ class EngineWriteContractTest {
             assertEquals("command", wire.params.last().string("clientUserMessageId"))
         }
     }
+    @Test fun queueRequiresAnAcknowledgementForThisSubmission() = runBlocking {
+        val row = obj("id" to "q", "clientUserMessageId" to "client", "hostRevision" to 4, "hostState" to "waiting",
+            "input" to textArray("message"))
+        var result = obj("queuedSubmission" to row)
+        val client = CodexEngineClient(origin("codex"), Wire { method, _ ->
+            if (method == "thread/resume") attached("idle") else result
+        }, "/work")
+        val msg = EngineMessage(client.session("s"), "client", "message", MessageDelivery.Queue)
+        val receipt = client.send(msg) {}
+        assertEquals(4L, receipt.queued!!.hostRevision)
+        assertEquals("waiting", receipt.queued!!.hostState)
+        for (invalid in listOf(obj(), obj("queuedSubmission" to row, "queuedSubmissionId" to "other"),
+            obj("queuedSubmission" to obj("id" to "q", "clientUserMessageId" to "someone-else")))) {
+            result = invalid
+            assertTrue(runCatching { client.send(msg) {} }.isFailure)
+        }
+    }
+
     @Test fun steerBindsTheTurnAndSendsTheWholeImageInput() = runBlocking {
         val wire = Wire { name, _ -> if (name == "thread/resume") attached("active") else obj("turnId" to "run") }
         val adapter = CodexEngineClient(origin("codex"), wire, "/work")
