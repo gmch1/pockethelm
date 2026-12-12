@@ -65,12 +65,12 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         if (state.promptInFlight) "执行中" else "空闲", false, state.connected)
                     if (state.connected && !state.sessionReady) {
                         if (state.selectedPhase == DshSessionPhase.Failed)
-                            TextButton(vm::retryAttach) { Text("重试恢复会话") }
-                        else Text("正在恢复会话，可先编辑草稿", fontSize = 12.sp,
+                            TextButton(vm::retryAttach) { Text("重新打开会话") }
+                        else Text("正在打开会话，你可以先写消息。", fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 16.dp))
                     }
                     if (state.historyHint && state.sessionReady)
-                        Text("仅显示本机已收到的内容，离线期间可能有缺失。点击关闭", fontSize = 11.sp,
+                        Text("只显示这台手机收到的消息。离线期间可能有遗漏。点按关闭。", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier
                                 .padding(horizontal = 16.dp)
                                 .clickable { vm.dismissHistoryHint() })
@@ -80,9 +80,9 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp))
                     if (state.outgoing.any { it.state == OutgoingState.UNCERTAIN }) Surface(color = MaterialTheme.colorScheme.errorContainer) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                            Text("有消息结果待确认，核对后解除；不会自动重发。",
+                            Text("有消息可能已经发出。请先查看聊天记录，避免重复发送。",
                                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onErrorContainer)
-                            TextButton({ acknowledge = true }, enabled = !state.busy) { Text("我已核对，解除待确认") }
+                            TextButton({ acknowledge = true }, enabled = !state.busy) { Text("我已检查") }
                         }
                     }
                     if (state.notice.isNotBlank()) Text(state.notice, fontSize = 11.sp, maxLines = 2,
@@ -115,16 +115,16 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
             WorkspaceListPage(engine = "dsh", onEngine = app::selectEngine,
                 sessions = directory.map { row ->
                     val status = when {
-                        state.permissions.any { it.sessionId == row.id } -> "等待应答"
+                        state.permissions.any { it.sessionId == row.id } -> "等你确认"
                         row.id in state.runningSessions -> "执行中"
-                        row.id in state.queuedSessions -> "有本地排队"
+                        row.id in state.queuedSessions -> "手机上有待发消息"
                         else -> ""
                     }
                     WorkspaceSession(row.id, row.title, row.cwd, row.cwd, status, 0, row.cwd,
                         running = row.id in state.runningSessions, priority = when (status) {
-                            "等待应答" -> 3
+                            "等你确认" -> 3
                             "执行中" -> 2
-                            "有本地排队" -> 1
+                            "手机上有待发消息" -> 1
                             else -> 0
                         })
                 },
@@ -180,16 +180,16 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
             }
         }
     }
-    if (acknowledge) AlertDialog(onDismissRequest = { acknowledge = false }, title = { Text("解除待确认") },
-        text = { Text("确认已在会话中核对实际结果。解除后不会自动重发；记录将从此列表移除。") },
-        confirmButton = { TextButton({ vm.acknowledgeAllUncertain(); acknowledge = false }) { Text("已核对，解除") } },
+    if (acknowledge) AlertDialog(onDismissRequest = { acknowledge = false }, title = { Text("已检查过聊天记录吗？") },
+        text = { Text("确认后会移除这些待确认记录，不会重发消息。") },
+        confirmButton = { TextButton({ vm.acknowledgeAllUncertain(); acknowledge = false }) { Text("确认并继续") } },
         dismissButton = { TextButton({ acknowledge = false }) { Text("返回") } })
     if (showVersion) AlertDialog(onDismissRequest = { showVersion = false }, title = { Text("引擎信息") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("DeepSeek Harness · ACP v1")
-                Text("每会话单在途任务 · 历史不回放", fontSize = 12.sp)
-                Text("图片输入能力：${if (state.imagePrompt) "已通告（发送为二期）" else "未通告"}", fontSize = 12.sp)
+                Text("每次只能处理一条消息，其他消息会排队。离线期间的内容可能看不到。", fontSize = 12.sp)
+                Text("手机端暂时只能发送文字。", fontSize = 12.sp)
             }
         },
         confirmButton = { TextButton({ showVersion = false }) { Text("关闭") } })

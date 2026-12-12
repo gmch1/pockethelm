@@ -32,6 +32,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     val backup = pending ?: recovered
     var expanded by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<QueuedMessage?>(null) }
+    var dismissUnknown by remember { mutableStateOf<QueuedMessage?>(null) }
     var confirm by remember { mutableStateOf<ChatRow?>(null) }
     val viewer = rememberPhotoViewer(loader)
     if (rows.isEmpty() && backup == null) {
@@ -39,14 +40,14 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         return
     }
     val colors = MaterialTheme.colorScheme
-    val label = if (rows.isEmpty()) "队列副本" else "待发送 ${rows.size}"
+    val label = if (rows.isEmpty()) "保留的消息" else "待发送 ${rows.size}"
     Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
         shape = RoundedCornerShape(14.dp), color = colors.surfaceContainer) {
         Row(Modifier.clickable { expanded = true }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Queue, null, Modifier.size(18.dp), tint = colors.primary)
             Text(label, fontSize = 13.sp, color = colors.primary)
-            Text(if (backup != null) "查看旧版操作副本" else rows.first().summary, Modifier.weight(1f),
+            Text(if (backup != null) "查看旧版保留的消息" else rows.first().summary, Modifier.weight(1f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
             Icon(Icons.Outlined.ExpandLess, "查看待发送消息")
         }
@@ -57,7 +58,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     ModalBottomSheet(onDismissRequest = ::close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Text(label, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
         state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = colors.error) }
-        Text("复制不会发送，也不会移出队列。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+        Text(if (state.useHost) "手机离线后，开发机会继续处理排队的消息。" else "复制只会把文字放到剪贴板。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             color = colors.onSurfaceVariant, fontSize = 13.sp)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -65,29 +66,70 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
                 val copy = OutgoingMessage(state.selected?.id.orEmpty(), backup.clientId, backup.text,
                     OutgoingState.UNCERTAIN, photos = backup.photos)
                 val row = ChatRow("backup", outgoing = copy)
-                QueueEntry(row, viewer, "旧版操作副本 · 请核对原队列和历史",
+                QueueEntry(row, viewer, "旧版保留的消息，请检查是否已发送",
                     if (pending != null) null else "删除副本", true) { confirm = row }
             }
             items(rows, key = { it.key }) { row ->
+                val item = row.queued
+                val local = state.useHost && item != null && item.hostRevision > 0
+                val external = state.useHost && item != null && !local
+                val mutable = !external && (!local || item.hostState in listOf("waiting", "paused"))
                 val action = when {
-                    row.queued != null -> "移出队列"
+                    item != null && mutable -> "移出队列"
                     row.outgoing?.state == OutgoingState.FAILED -> "移除失败记录"
                     else -> null
                 }
-                QueueEntry(row, viewer, row.outgoing?.let(::outgoingStatusLabel) ?: "已排队",
-                    action, row.queued == null || canRemove) { confirm = row }
-                row.queued?.let { entry ->
-                    val index = state.queue.indexOf(entry)
-                    Row {
-                        TextButton({ editing = entry }, enabled = canRemove) { Text("编辑") }
-                        TextButton({ vm.changeQueue(entry, state.queue, direction = -1) },
-                            enabled = canRemove && index > 0) { Text("上移") }
-                        TextButton({ vm.changeQueue(entry, state.queue, direction = 1) },
-                            enabled = canRemove && index in 0 until state.queue.lastIndex) { Text("下移") }
+                val status = when {
+                    external -> "已交给 Codex"
+                    item?.hostState == "unknown" -> "还没确认是否发出，请先别重发"
+                    item?.hostState == "dispatching" -> "正在发送…"
+                    item?.hostState == "paused" -> "已暂停"
+                    else -> row.outgoing?.let(::outgoingStatusLabel) ?: "已排队"
+                }
+                QueueEntry(row, viewer, status, action, item == null || canRemove) { confirm = row }
+                if (item != null && !external) {
+                    val index = state.queue.indexOf(item)
+                    val ordered = !state.useHost || state.queue.all { it.hostState == "waiting" }
+                    val session = state.selected
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (mutable) {
+                            TextButton({ editing = item }, enabled = canRemove) { Text("编辑") }
+                            if (ordered && state.queue.size > 1) {
+                                IconButton({ vm.changeQueue(item, state.queue, direction = -1) },
+                                    enabled = canRemove && index > 0) { Icon(Icons.Outlined.ArrowUpward, "上移") }
+                                IconButton({ vm.changeQueue(item, state.queue, direction = 1) },
+                                    enabled = canRemove && index in 0 until state.queue.lastIndex) {
+                                    Icon(Icons.Outlined.ArrowDownward, "下移")
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (local && session != null) {
+                            val canAct = canRemove && !state.stopping
+                            when (item.hostState) {
+                                "waiting" -> if (session.activeTurnId.isNotBlank() && session.runtime == "active" &&
+                                    session.canAcceptDirectInput != false && state.queue.none { it.hostState == "unknown" }) {
+                                    TextButton({ vm.hostQueueAction(item, session) }, enabled = canAct) { Text("立即发送") }
+                                }
+                                "paused" -> TextButton({ vm.hostQueueAction(item, session) }, enabled = canAct) { Text("继续排队") }
+                                "unknown" -> TextButton({ dismissUnknown = item }, enabled = canAct) { Text("我已检查") }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+    dismissUnknown?.let { entry ->
+        val session = state.selected
+        AlertDialog(onDismissRequest = { dismissUnknown = null },
+            title = { Text("已检查过聊天记录吗？") },
+            text = { Text("移除这条记录后，后面的消息可以继续发送。这条消息不会重发。") },
+            confirmButton = { TextButton({
+                dismissUnknown = null
+                if (session != null) vm.hostQueueAction(entry, session)
+            }, enabled = canRemove && entry in state.queue && session != null) { Text("移除记录") } },
+            dismissButton = { TextButton({ dismissUnknown = null }) { Text("先不移除") } })
     }
     editing?.let { entry ->
         val original = entry.photos?.caption ?: entry.text
@@ -96,7 +138,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑排队消息") },
             text = {
                 Column {
-                    Text(if (!unchanged) "消息已变化，请重新打开" else "仅修改原队列的文字，保留图片。请勿在其他设备同时编辑。")
+                    Text(if (!unchanged) "这条消息刚刚改过，请重新打开。" else "只修改文字，图片会保留。")
                     OutlinedTextField(value, { value = it }, maxLines = 8)
                 }
             },

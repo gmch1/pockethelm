@@ -98,7 +98,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 engine = "codex" to app::selectEngine) {
                 WorkspaceError(state.error, vm::dismissError) { title, text -> details = title to text }
                 ConnectionScreen(environment, EngineConnection(state.connected, state.busy, state.status, state.error, state.challenge, vm.environmentRevision, state.version),
-                    app.environment, vm::connect, vm::disconnectManually)
+                    app.environment, vm::connect, vm::disconnectManually, state.useHost, vm::selectHost)
             }
             else -> WorkspaceListPage(engine = "codex", onEngine = app::selectEngine,
                 sessions = state.directory(),

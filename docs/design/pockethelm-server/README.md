@@ -1,6 +1,6 @@
 # PocketHelm 开发机常驻服务
 
-设计提案 · 2026-12-13 · 基于 Android 2.0.6（53）和本机引擎版本 · [任务与验证](../../tasks/2026-12-13-pockethelm-server.md)
+[Codex 第一版实现与安装](../../../server/README.md) · 以下为完整设计提案 · 2026-12-13 · 基于 Android 2.0.6（53）和本机引擎版本 · [任务与验证](../../tasks/2026-12-13-pockethelm-server.md)
 
 [移动端原型与整体架构](mobile.md) · [界面预览](preview.png) · [单文件交互原型](mobile.html)
 

@@ -42,7 +42,7 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
     if (showSettings) ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("模型与速度", style = MaterialTheme.typography.titleLarge)
-            Text(if (state.selected.runtime == "active") "当前任务保持原设置，更改从后续轮次生效，包括排队任务。" else "仅修改当前会话，后续轮次使用新设置。", fontSize = 12.sp)
+            Text(if (state.selected.runtime == "active") "正在运行的任务不受影响。下一条消息起使用新设置，已排队的消息也会使用。" else "新设置只对这次对话有效。", fontSize = 12.sp)
             if (!state.connected) Text("当前离线，重连后可修改设置。", color = MaterialTheme.colorScheme.error)
             state.settingsNotice?.let { Text(it, fontSize = 12.sp) }
             state.modelsError?.let { Text("模型列表更新失败：$it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
@@ -71,7 +71,7 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
             }
             HorizontalDivider()
             Text("账号剩余额度", style = MaterialTheme.typography.titleLarge)
-            Text("开发机当前账号 · 各客户端共享", fontSize = 12.sp)
+            Text("这台电脑上的账号在所有设备上共用额度。", fontSize = 12.sp)
             if (state.quotaLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!state.connected) Text("离线缓存，重连后刷新。", fontSize = 12.sp)
             state.quotaError?.let { Text("暂时无法读取额度：$it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
@@ -142,7 +142,7 @@ private fun SettingsEditor(id: String, current: ModelSettings, models: List<Mode
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         option?.efforts?.forEach { effort -> SelectionChip(effective.effort == effort, { draft = draft.copy(effort = effort) }, effortLabel(effort), enabled) }
     }
-    if (effective.effort == "ultra") Text("Ultra 包含自动任务委派能力。", fontSize = 12.sp)
+    if (effective.effort == "ultra") Text("Ultra 可以自动把任务分给其他助手。", fontSize = 12.sp)
     Text("执行速度", style = MaterialTheme.typography.titleSmall)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         SelectionChip(draft.tier == "default", { draft = draft.copy(tier = "default") }, "标准", enabled)

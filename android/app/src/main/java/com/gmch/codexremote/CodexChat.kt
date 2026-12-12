@@ -43,7 +43,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         prompts.any { !it.sent } -> "等待输入"
         approvals.isNotEmpty() -> "待应答"
         session.waitingForInput || session.waitingForApproval -> session.status
-        state.uncertain != null && !state.sending -> "待核对"
+        state.uncertain != null && !state.sending -> "待确认"
         state.stopping -> "停止中"
         else -> session.status
     }
@@ -73,7 +73,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                         DropdownMenuItem({ Text("停止执行") }, { menu = false; vm.interrupt(session) },
                             enabled = state.connected && !state.stopping && !state.historyCached)
                     }
-                    DropdownMenuItem({ Text(if (state.preferQueue) "运行时默认立即发送" else "运行时默认排队") },
+                    DropdownMenuItem({ Text(if (state.preferQueue) "改为默认立即发送" else "改为默认排队") },
                         { menu = false; vm.toggleFollowUp() })
                     DropdownMenuItem({ Text("复制会话 ID") },
                         { menu = false; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id)) })
@@ -100,33 +100,33 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         if (!state.connected || state.historyCached) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
-                    !state.connected -> "离线 · 草稿保存在本机"
-                    state.historyLoading -> "上次内容 · 正在同步"
-                    else -> "显示上次内容，尚未同步最新消息"
+                    !state.connected -> "已离线，草稿已存在手机上。"
+                    state.historyLoading -> "正在加载新消息…"
+                    else -> "这是上次看到的内容，可能还有新消息。"
                 }, Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
                 if (!state.connected) TextButton(vm::connect, enabled = !state.busy) { Text("重新连接") }
-                else if (!state.historyLoading) TextButton(vm::retryHistory) { Text("重新同步") }
+                else if (!state.historyLoading) TextButton(vm::retryHistory) { Text("重新加载") }
             }
         }
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
         if (prompts.isNotEmpty()) CodexPromptPanel(prompts, vm::answerPrompt)
         else if (approvals.isEmpty() && (session.waitingForApproval || session.waitingForInput))
-            Text("请在电脑端处理当前请求", Modifier.padding(horizontal = 16.dp), color = colors.primary, fontSize = 13.sp)
+            Text("请在电脑上处理这条请求。", Modifier.padding(horizontal = 16.dp), color = colors.primary, fontSize = 13.sp)
         state.editorError?.let { message ->
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
-                TextButton(vm::retryEditor, enabled = !state.editorLoading) { Text("重读草稿与回执") }
+                TextButton(vm::retryEditor, enabled = !state.editorLoading) { Text("重新加载草稿") }
             }
         }
         if (state.connected && session.canAcceptDirectInput == false) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("此会话暂不接受直接输入，可保留草稿", Modifier.weight(1f), fontSize = 12.sp)
-                TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("重新核对") }
+                Text("暂时不能发送，写好的内容会保留。", Modifier.weight(1f), fontSize = 12.sp)
+                TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("再试一次") }
             }
         }
         if (state.stopping && state.connected) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("正在核对停止结果", Modifier.weight(1f), fontSize = 12.sp)
+            Text("正在确认任务是否已停止…", Modifier.weight(1f), fontSize = 12.sp)
             TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("刷新状态") }
         }
         val pending = state.uncertain?.string("clientId")
@@ -134,19 +134,19 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         if (pending != null && !state.sending) {
             Surface(color = colors.tertiaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (legacy) "旧版操作待核对，请检查原队列与历史" else "发送结果待核对，不会自动重发", Modifier.weight(1f), fontSize = 12.sp)
-                    TextButton(vm::refresh, enabled = state.connected) { Text("刷新核对") }
-                    TextButton({ confirmId = pending }) { Text("手动核对") }
+                    Text(if (legacy) "请查看聊天记录和待发消息，确认上次有没有发出。" else "还没确认是否发出，请先别重发。", Modifier.weight(1f), fontSize = 12.sp)
+                    TextButton(vm::refresh, enabled = state.connected) { Text("刷新") }
+                    TextButton({ confirmId = pending }) { Text("我已检查") }
                 }
             }
             if (confirmId == pending) AlertDialog(onDismissRequest = { confirmId = null },
-                title = { Text("解除待核对状态") }, text = { Text(if (legacy) "原消息可能仍在队列中。解除后保留本机副本，不会自动发送。" else "请先核对历史和队列。解除后保留草稿，不会自动发送。") },
-                confirmButton = { TextButton({ vm.clearUncertain(pending); confirmId = null }) { Text("已核对，解除") } },
+                title = { Text("已检查过聊天记录和待发消息吗？") }, text = { Text(if (legacy) "原消息可能还在排队。手机会保留一份副本，不会再发一次。" else "确认后可以继续发消息。草稿会保留，不会自动发送。") },
+                confirmButton = { TextButton({ vm.clearUncertain(pending); confirmId = null }) { Text("确认并继续") } },
                 dismissButton = { TextButton({ confirmId = null }) { Text("返回") } })
         }
         state.queueError?.let { error ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("队列待同步", Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
+                Text("没能更新待发消息", Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
                 TextButton({ detail("队列读取失败", error) }) { Text("详情") }
                 TextButton(vm::retryQueue, enabled = state.connected) { Text("重试") }
             }
@@ -186,7 +186,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
 private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
     val acceptsImages = state.imageCapability()
     if (acceptsImages == false || acceptsImages == null && state.attachments.isNotEmpty())
-        Text(if (acceptsImages == false) "当前模型仅支持文字，换模型后可发送图片" else "当前模型的图片能力尚未确认",
+        Text(if (acceptsImages == false) "当前模型仅支持文字，换模型后可发送图片" else "还不确定这个模型能否接收图片。",
             Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
@@ -211,29 +211,29 @@ internal fun ConversationRow(row: WorkspaceSession, enabled: Boolean, open: () -
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (row.pinned) Icon(Icons.Outlined.PushPin, "本机置顶", Modifier.size(16.dp), tint = colors.primary)
                 if (row.unread) Text("未读", color = colors.primary, fontSize = 12.sp)
-                Text(row.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (row.status.isNotEmpty()) {
-                    val active = row.running || row.priority > 0
-                    Surface(color = when {
-                        row.status == "失败" -> colors.errorContainer
-                        row.priority == 3 -> colors.tertiaryContainer
-                        active -> colors.primaryContainer
-                        else -> colors.surfaceVariant
-                    }, shape = CircleShape) {
-                        Text(row.status, Modifier.padding(horizontal = 9.dp, vertical = 3.dp), fontSize = 12.sp,
-                            color = if (active) colors.onPrimaryContainer else colors.onSurface)
-                    }
-                }
-            }
-            if (row.preview.isNotBlank() && row.preview != row.title)
-                Text(row.preview, fontSize = 13.sp, color = colors.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(row.project.ifBlank { "未归类项目" }, Modifier.weight(1f),
-                    fontSize = 12.sp, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.title, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (row.updatedAt > 0) Text("更新于 ${messageTime(row.updatedAt)}",
                     fontSize = 11.sp, color = colors.onSurfaceVariant)
+            }
+            if (row.preview.isNotBlank() && row.preview != row.title)
+                Text(row.preview, fontSize = 14.sp, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Folder, null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                Text(row.project.ifBlank { "未选择项目" }, Modifier.weight(1f),
+                    fontSize = 12.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (row.status.isNotBlank() && row.status !in setOf("空闲", "未加载", "已完成")) {
+                    val color = when {
+                        row.status == "失败" -> colors.error
+                        row.priority == 3 -> colors.tertiary
+                        row.running -> colors.primary
+                        else -> colors.onSurfaceVariant
+                    }
+                    if (row.priority == 3) Icon(Icons.Outlined.Info, null, Modifier.size(14.dp), tint = color)
+                    else if (row.running) Icon(Icons.Outlined.PlayCircle, null, Modifier.size(14.dp), tint = color)
+                    Text(row.status, color = color, fontSize = 12.sp)
+                }
             }
         }
     }

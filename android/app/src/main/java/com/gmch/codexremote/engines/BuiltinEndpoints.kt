@@ -6,6 +6,12 @@ import com.gmch.codexremote.transport.EngineEndpoint
 import com.gmch.codexremote.transport.RpcFraming
 
 object BuiltinEndpoints {
+    val Host = object : EngineEndpoint {
+        override val id = "host"
+        override val framing = RpcFraming.JsonLines
+        override fun command(profile: ConnectionProfile) = "pockethelm-server-v1"
+    }
+
     val Codex = object : EngineEndpoint {
         override val id = "codex"
         override val framing = RpcFraming.WebSocket

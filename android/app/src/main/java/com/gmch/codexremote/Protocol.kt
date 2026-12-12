@@ -128,7 +128,8 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
     }
 }
 
-data class QueuedMessage(val id: String, val clientId: String, val text: String, val photos: MessagePhotos? = null) {
+data class QueuedMessage(val id: String, val clientId: String, val text: String, val photos: MessagePhotos? = null,
+    val hostRevision: Long = 0, val hostState: String = "") {
     companion object {
         fun parse(j: JSONObject): QueuedMessage {
             val input = j.optJSONArray("input").objects()
@@ -138,7 +139,7 @@ data class QueuedMessage(val id: String, val clientId: String, val text: String,
                         "image", "localImage" -> "[图片]"
                         else -> it.string("text").ifBlank { "[附件]" }
                     }
-                }, photos(input))
+                }, photos(input), j.optLong("hostRevision"), j.string("hostState"))
         }
     }
 }

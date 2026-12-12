@@ -427,7 +427,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             catch (e: Exception) {
                 if (epoch == generation) {
                     setPhase(open, DshSessionPhase.Failed)
-                    mutable.update { it.copy(error = "会话关闭结果未确认，请重连核对") }
+                    mutable.update { it.copy(error = "还不确定会话是否已关闭，请重新连接后查看。") }
                 }
                 return@launch
             }
@@ -666,7 +666,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun requireNoPending(sessionId: String) {
-        check(vault.get(key("pending", sessionId)) == null) { "上一条消息结果待确认，请先核对并解除保护" }
+        check(vault.get(key("pending", sessionId)) == null) { "还不确定上一条有没有发出，请先查看聊天记录。" }
     }
 
     private fun clearOwnedPending(sessionId: String, commandId: String) {
@@ -799,7 +799,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             val options = adapter.setConfigOption(EngineSessionRef(adapter.origin, open.id, open.cwd), configId, value)
             if (epoch != generation || mutable.value.links[open.id] !== link) return@action
             sessionConfigs[open.id] = options
-            if (mutable.value.selected?.id == open.id) mutable.update { it.copy(config = options, notice = "已切换，下一个模型步骤生效") }
+            if (mutable.value.selected?.id == open.id) mutable.update { it.copy(config = options, notice = "已切换，下次调用模型时使用新设置。") }
         } finally {
             if (epoch == generation) mutable.update { it.copy(configBusy = false) }
         }

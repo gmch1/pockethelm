@@ -236,8 +236,11 @@ class ReadingUiDeviceTest {
 
     @Test fun listMenuSortAndSearchReturnToTopAndProjectSheetScrolls() {
         val added = java.util.concurrent.atomic.AtomicBoolean(false)
+        val now = System.currentTimeMillis()
         val data = (0 until 35).map { i -> WorkspaceSession("s$i", "测试会话%02d".format(i),
-            "/test/project%02d".format(i), "项目%02d".format(i), if (i % 2 == 0) "执行中" else "已完成", 1000L + i) }
+            "/test/project%02d".format(i), "项目%02d".format(i),
+            when { i == 33 -> "待确认"; i % 2 == 0 -> "执行中"; else -> "已完成" },
+            now - (34 - i) * 60_000L, priority = if (i == 33) 3 else 0) }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
@@ -254,6 +257,12 @@ class ReadingUiDeviceTest {
             } }
             await { matching("测试会话34").isNotEmpty() }
             captureList("list")
+            click("待处理 1")
+            await { matching("测试会话33").isNotEmpty() && matching("测试会话34").isEmpty() }
+            click("运行中")
+            await { matching("测试会话34").isNotEmpty() && matching("测试会话33").isEmpty() }
+            click("全部")
+            await { matching("35 个会话").isNotEmpty() && matching("测试会话33").isNotEmpty() }
             assertTrue(tabSelected("Codex")); assertFalse(tabSelected("DeepSeek · 实验"))
             click("DeepSeek · 实验")
             await { tabSelected("DeepSeek · 实验") }; assertFalse(tabSelected("Codex"))

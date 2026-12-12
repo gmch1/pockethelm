@@ -40,6 +40,7 @@ import java.util.UUID
 
 data class UiState(
     val profile: ConnectionProfile = ConnectionProfile(), val saved: Boolean = false,
+    val useHost: Boolean = false,
     val recoveryPhase: RecoveryPhase = RecoveryPhase.Cached,
     val connected: Boolean = false, val busy: Boolean = false, val foreground: Boolean = false,
     val sessionsCached: Boolean = false, val historyCached: Boolean = false,
@@ -139,7 +140,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val environment = environmentStore.refresh()
             appliedEnvironmentRevision = environment.revision
-            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, pins = readPins(environment.profile), preferQueue = vault.get("follow-up") == "queue",
+            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, useHost = hostEnabled(environment.profile), pins = readPins(environment.profile), preferQueue = vault.get("follow-up") == "queue",
                 tab = if (environment.saved) 0 else 2,
                 targetKeyName = environment.targetKeyName, jumpKeyName = environment.jumpKeyName) }
         }.onFailure { fail(it) }
@@ -288,10 +289,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         backgroundJob?.cancel()
         backgroundJob = viewModelScope.launch {
             delay(BACKGROUND_GRACE_MS)
-            disconnect("后台连接已释放 · 返回后自动连接")
+            disconnect("已断开，回到应用时会重新连接。")
         }
     }
-    fun disconnect(reason: String = "已断开 · 执行保留在开发机") {
+    fun disconnect(reason: String = "已断开连接，电脑上的任务仍会继续。") {
         reconnectJob?.cancel(); reconnectJob = null
         epoch++
         workspace.disconnect()
@@ -304,6 +305,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         pauseRecovery(all = true)
         pausedAux.clear() // A new connection starts fresh global reads itself.
         modelsJob?.cancel(); quotaJob?.cancel(); quotaRefreshPending = false
+        watch?.cancel(); watch = null
         rpc?.close(); rpc = null
         val old = transport; transport = null
         if (old != null && retiringTransport == null) retiringTransport = old
@@ -348,7 +350,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
                     modelSettings = null, settingsNotice = null, quota = null, quotaError = null) }
             }
-            mutable.update { it.copy(profile = next.profile, saved = next.saved,
+            mutable.update { it.copy(profile = next.profile, saved = next.saved, useHost = hostEnabled(next.profile),
                 targetKeyName = next.targetKeyName, jumpKeyName = next.jumpKeyName) }
         }.onFailure { disconnect(); fail(it) }.isSuccess
     }
@@ -396,6 +398,32 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun hostEnabled(profile: ConnectionProfile) = vault.get("host-v1:${profile.identity}") == "on"
+
+    fun selectHost(enabled: Boolean) {
+        val s = mutable.value
+        if (s.connected || s.busy || !s.saved || connectionJob?.isActive == true) return
+        runCatching { vault.put("host-v1:${s.profile.identity}", if (enabled) "on" else null) }
+            .onSuccess { mutable.update { it.copy(useHost = enabled, error = null) } }
+            .onFailure(::fail)
+    }
+
+    private var watch: Job? = null
+    private fun watchThread(id: String) {
+        watch?.cancel()
+        val connection = rpc ?: return
+        if (!mutable.value.useHost || !mutable.value.connected) return
+        watch = viewModelScope.launch {
+            try {
+                connection.call("session.follow", obj("threadId" to id), timeout = 8000)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (rpc === connection && id.isNotBlank() && mutable.value.selected?.id == id)
+                    mutable.update { it.copy(error = "暂时收不到新消息，请刷新会话。") }
+            }
+        }
+    }
+
     fun connect() {
         reconnectAttempt = 0
         reconnectJob?.cancel(); reconnectJob = null
@@ -413,32 +441,41 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 val generation = ++epoch
                 val ssh = SshTransport()
                 transport = ssh
-                mutable.update { it.copy(busy = true, error = null, status = "正在连接 SSH…", challenge = null) }
+                mutable.update { it.copy(busy = true, error = null, status = "正在连接开发机…", challenge = null) }
                 try {
-                    retiringTransport?.let { check(it.awaitClosed()) { "旧连接尚未释放，请稍后重连" }; retiringTransport = null }
+                    retiringTransport?.let { check(it.awaitClosed()) { "上次连接还没断开，请稍后再试。" }; retiringTransport = null }
                     val connectionDeadline = System.nanoTime() + 45_000_000_000L
-                    withContext(RecoveryDeadline(connectionDeadline)) { ssh.connect(mutable.value.profile, vault, environmentStore.targetPassphrase, environmentStore.jumpPassphrase, com.gmch.codexremote.engines.BuiltinEndpoints.Codex) }
+                    val endpoint = if (mutable.value.useHost) com.gmch.codexremote.engines.BuiltinEndpoints.Host
+                        else com.gmch.codexremote.engines.BuiltinEndpoints.Codex
+                    withContext(RecoveryDeadline(connectionDeadline)) { ssh.connect(mutable.value.profile, vault, environmentStore.targetPassphrase, environmentStore.jumpPassphrase, endpoint) }
                     ensureActive()
                     val connection = RpcClient(ssh.input, ssh.output, { event ->
                         withContext(Dispatchers.Main) { if (generation == epoch) handle(event) }
                     }, { error -> viewModelScope.launch {
                         if (generation == epoch) {
+                            val openingHost = mutable.value.useHost && !mutable.value.connected
                             if (connectedAt != 0L && System.currentTimeMillis() - connectedAt > 60_000) reconnectAttempt = 0
                             connectedAt = 0L
                             disconnect("连接中断 · 点击刷新重连")
                             scheduleReconnect()
-                            mutable.update { it.copy(error = "${error.message}\n${ssh.diagnostics}".trim()) }
+                            mutable.update { it.copy(error = if (openingHost)
+                                "没连上 PocketHelm 服务。请检查电脑上的服务是否已启动。"
+                            else "${error.message}\n${ssh.diagnostics}".trim()) }
                         }
                     } })
                     rpc = connection
                     val initialized = withContext(RecoveryDeadline(connectionDeadline)) { connection.initialize() }
                     ensureActive()
+                    if (mutable.value.useHost) check(initialized.optInt("pockethelm") == 1) {
+                        "请在开发机上更新 PocketHelm 服务，再重新连接。"
+                    }
                     val journal = journal()
                     withTimeoutOrNull(6000) { journal.cleanup(connection) }
                     ensureActive()
                     if (epoch != generation) return@launch
                     connectedAt = System.currentTimeMillis()
                     mutable.update { it.copy(connected = true, status = "已连接", version = initialized.string("userAgent")) }
+                    mutable.value.selected?.let { watchThread(it.id) }
                     refreshModels(); refreshQuota()
                     recoverCurrent()
                     scheduleRefresh()
@@ -448,7 +485,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 catch (t: Throwable) {
                     val label = if (mutable.value.profile.useJump) "跳板机" else "开发机"
                     if (generation == epoch) {
-                        mutable.update { it.copy(connected = false, status = "连接失败", error = connectionFailureMessage(t, label)) }
+                        val reason = if (mutable.value.useHost && rpc != null)
+                            "没连上 PocketHelm 服务。请确认电脑上已安装并启动服务，或在连接页关闭这个选项。"
+                        else connectionFailureMessage(t, label)
+                        mutable.update { it.copy(connected = false, status = "连接失败", error = reason) }
                         if (reconnectAttempt > 0) scheduleReconnect()
                     }
                 }
@@ -582,13 +622,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         ((settingsRevisions[id] ?: 0) > revision && choice.matchesConfirmed(ui.modelSettings)) }
                 }
                 if (generation == epoch && selection == selectionVersion) mutable.update {
-                    if (choice.matchesConfirmed(it.modelSettings)) it.copy(settingsNotice = "已更新会话设置，后续轮次及排队任务生效")
-                    else it.copy(settingsNotice = "设置已在其他客户端变化，请重新确认")
+                    if (choice.matchesConfirmed(it.modelSettings)) it.copy(settingsNotice = "已保存。下一条消息起使用新设置。")
+                    else it.copy(settingsNotice = "其他设备改了设置，请再确认一次。")
                 }
             } catch (e: RpcException) { throw e }
             catch (e: Exception) {
                 if (generation == epoch && selection == selectionVersion) mutable.update {
-                    it.copy(modelSettings = it.modelSettings?.copy(confirmed = false), settingsNotice = "设置结果待核对，请刷新；不会自动重试", error = "设置结果待核对，请刷新确认")
+                    it.copy(modelSettings = it.modelSettings?.copy(confirmed = false), settingsNotice = "还不确定是否保存成功，请刷新查看。", error = null)
                 }
                 throw e
             }
@@ -734,7 +774,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             historyCached = buffer.items.isNotEmpty(), historyCursor = buffer.cursor, queue = buffer.queue,
             queueError = null, diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
             modelSettings = null, settingsNotice = null, historyLoading = it.connected,
-            historyError = if (it.connected) null else "离线缓存 · 重连后加载会话内容",
+            historyError = if (it.connected) null else "已离线，连接后会加载最新消息。",
             draft = "", draftRevision = "", editorLoading = true, editorError = null, recoveredQueue = null, uncertain = null, sending = inFlight,
             outgoing = outgoingBySession[key].orEmpty().toList()) }
         fun current() = selectionVersion == selection && mutable.value.profile == profile
@@ -745,7 +785,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (buffer.restoreWindow(cached.items))
                 mutable.update { it.copy(items = cached.items, historyCached = true) }
         }
-        if (mutable.value.connected) recoverCurrent()
+        if (mutable.value.connected) {
+            watchThread(session.id)
+            recoverCurrent()
+        }
     }
     private fun readEditor(id: String) {
         val selection = selectionVersion
@@ -776,7 +819,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (current()) mutable.update { it.copy(editorLoading = false, editorError = "本地草稿和回执读取失败") }
+                if (current()) mutable.update { it.copy(editorLoading = false, editorError = "没能读取草稿和发送记录。") }
             }
         }
     }
@@ -802,6 +845,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryHistory() { recoverCurrent(requestFreshRead = true) }
     fun back() {
+        watchThread("")
         pauseRecovery()
         selectionVersion++
         editorRead?.cancel()
@@ -822,7 +866,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val known = SessionInfo(ref.nativeId, "新会话", cwd, "", "idle", System.currentTimeMillis() / 1000)
             mutable.update { it.copy(sessions = (listOf(known) + it.sessions).distinctBy { row -> row.id }) }
             openThread(known)
-            mutable.update { it.copy(error = "会话已创建，请核对权限和名称，无需重复创建。") }
+            mutable.update { it.copy(error = "会话已创建，请检查名称和权限，不用重新创建。") }
             return@action
         }
         val session = created.session.native
@@ -1279,17 +1323,43 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         fun valid() = scope == attachmentScope() && mutable.value.let {
             it.connected && !it.sending && !it.historyCached && it.queueError == null && it.queue == previous
         }
-        check(valid()) { "请先刷新队列" }
+        check(valid()) { "请先刷新待发消息" }
         try {
             reader.changeQueue(reader.session(id), previous, entry, text, direction, ::valid)
             val actual = reader.queue(reader.session(id))
             if (scope != attachmentScope()) return@action
-            if (text == null) check(actual.map { it.id } == com.gmch.codexremote.engines.codex.movedQueueIds(previous, entry, direction)) { "队列顺序已变化，请重新核对" }
+            if (text == null) check(actual.map { it.id } == com.gmch.codexremote.engines.codex.movedQueueIds(previous, entry, direction)) { "队列顺序已变化，请再试一次" }
             else {
-                val row = actual.firstOrNull { it.id == entry.id } ?: error("消息已离开队列，请核对历史")
-                check((row.photos?.caption ?: row.text) == text.ifBlank { "" }) { "队列内容已变化，请核对" }
+                val row = actual.firstOrNull { it.id == entry.id } ?: error("消息已经不在队列里了，请查看聊天记录。")
+                check((row.photos?.caption ?: row.text) == text.ifBlank { "" }) { "待发消息有变化，请刷新后再试。" }
             }
         } finally { if (scope == attachmentScope()) sync.refreshQueue(id) }
+    }
+
+    fun hostQueueAction(item: QueuedMessage, session: SessionInfo) = action {
+        val current = mutable.value
+        if (!current.useHost || !current.connected || current.historyCached || current.sending ||
+            current.selected?.id != session.id || item.hostRevision <= 0 || item !in current.queue) return@action
+        val method = when (item.hostState) {
+            "paused" -> "queue.resume"
+            "unknown" -> "queue.dismiss"
+            "waiting" -> {
+                validateCodexIntent(MessageDelivery.Steer, checkNotNull(current.selected),
+                    session.activeTurnId, current.stopping, current.historyCached)
+                "queue.promote"
+            }
+            else -> return@action
+        }
+        val scope = attachmentScope()
+        try {
+            client().call(method, obj("threadId" to session.id, "queuedSubmissionId" to item.id,
+                "hostRevision" to item.hostRevision, "expectedTurnId" to session.activeTurnId))
+        } finally {
+            if (scope == attachmentScope() && mutable.value.connected) {
+                sync.refreshQueue(session.id)
+                recoverCurrent(requestFreshRead = true)
+            }
+        }
     }
 
     fun deleteQueued(message: QueuedMessage) = command {
@@ -1306,7 +1376,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val fresh = adapter.queue(ref).firstOrNull { it.id == message.id }
             if (rpc !== connection || selection != selectionVersion || mutable.value.selected?.id != id) return@command
             check(fresh == message && message in mutable.value.queue) { "队列已变化，请重新确认" }
-            if (adapter.removeQueued(ref, message.id) && rpc === connection) {
+            if (adapter.removeQueued(ref, message.id, message.hostRevision) && rpc === connection) {
                 val buffer = workspace.thread(id)
                 buffer.removeQueued(message.id)
                 if (mutable.value.selected?.id == id) mutable.update { it.copy(queue = buffer.queue) }
@@ -1367,7 +1437,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 !s.editorLoading && !s.historyLoading && !s.sending && s.uncertain == null && s.queue.isEmpty() &&
                 s.queueError == null && s.editorError == null && !s.attachmentsBusy &&
                 s.approvals.none { it.threadId == id } && s.prompts.none { it.threadId == id }) {
-                "会话有未完成的操作，请先核对"
+                "还有消息在等待处理，请先查看。"
             }
         }
         checkReady()
@@ -1443,6 +1513,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val method = message.string("method")
         val p = message.optJSONObject("params") ?: obj()
         val threadId = p.string("threadId")
+        if (method == "host/changed" && mutable.value.useHost) {
+            if (mutable.value.selected?.id == threadId && mutable.value.foreground) recoverCurrent(requestFreshRead = true)
+            return
+        }
         if (!mutable.value.foreground && (method == "turn/completed" || message.has("id") && threadId.isNotBlank()))
             runCatching { TaskAlerts.post(getApplication(), method != "turn/completed") }
         if (message.has("id")) {
@@ -1458,7 +1532,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (prompt != null) mutable.update { state ->
                     if (state.prompts.any { it.threadId == threadId && it.key == prompt.key }) state
                     else state.copy(prompts = state.prompts + prompt)
-                } else mutable.update { it.copy(error = "服务器请求交互（$method），请在原终端处理。") }
+                } else mutable.update { it.copy(error = "这次请求需要你在电脑上处理。") }
             }
             return
         }

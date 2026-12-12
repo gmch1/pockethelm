@@ -263,10 +263,12 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         catch (e: Exception) { throw EngineCreationUnconfirmed(ref, e) }
         return CodexCreated(CodexSession(ref, native.copy(title = title)), ModelSettings.parse(data))
     }
-    suspend fun removeQueued(ref: EngineSessionRef, id: String): Boolean {
+    suspend fun removeQueued(ref: EngineSessionRef, id: String, hostRevision: Long = 0): Boolean {
         validateTarget(ref, null)
         require(id.isNotBlank())
-        return rpc.call("thread/queue/delete", obj("threadId" to ref.nativeId, "queuedSubmissionId" to id))
+        return rpc.call("thread/queue/delete", obj("threadId" to ref.nativeId, "queuedSubmissionId" to id).apply {
+            if (hostRevision > 0) put("hostRevision", hostRevision)
+        })
             .getBoolean("deleted")
     }
 
@@ -279,12 +281,15 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             val source = raw.first { it.string("id") == entry.id }
             val params = obj("threadId" to ref.nativeId, "queuedSubmissionId" to entry.id,
                 "input" to editedQueueInput(source, entry, text))
+            if (entry.hostRevision > 0) params.put("hostRevision", entry.hostRevision)
             source.optJSONObject("responsesapiClientMetadata")?.let { params.put("responsesapiClientMetadata", it) }
             val result = rpc.call("thread/queue/update", params).getJSONObject("queuedSubmission")
             check(result.string("id") == entry.id) { "修改结果待核对" }
         } else {
             val ids = movedQueueIds(fresh, entry, direction)
-            rpc.call("thread/queue/reorder", obj("threadId" to ref.nativeId, "queuedSubmissionIds" to JSONArray(ids)))
+            rpc.call("thread/queue/reorder", obj("threadId" to ref.nativeId, "queuedSubmissionIds" to JSONArray(ids)).apply {
+                if (entry.hostRevision > 0) put("hostRevisions", JSONObject(previous.associate { it.id to it.hostRevision }))
+            })
         }
     }
 

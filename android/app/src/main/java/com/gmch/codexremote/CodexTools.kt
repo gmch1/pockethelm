@@ -37,7 +37,7 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
         scope.launch {
             try { vm.operations(session).block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message ?: "操作未完成，请核对开发机状态" }
+            catch (e: Exception) { error = e.message ?: "没能完成操作，请检查电脑是否在线。" }
             finally { busy = false }
         }
     }

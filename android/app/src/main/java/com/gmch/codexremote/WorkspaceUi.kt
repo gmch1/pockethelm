@@ -81,7 +81,7 @@ internal fun UiState.directory(): List<WorkspaceSession> {
             info.id in input -> row.copy(status = "等待输入", priority = 3)
             info.id in waiting -> row.copy(status = "待应答", priority = 3)
             info.waitingForInput || info.waitingForApproval -> row.copy(priority = 3)
-            info.id in pendingSessions -> row.copy(status = "待核对", priority = 3)
+            info.id in pendingSessions -> row.copy(status = "待确认", priority = 3)
             row.running -> row.copy(priority = 2)
             else -> row
         }
@@ -248,6 +248,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     var newestFirst by rememberSaveable { mutableStateOf(true) }
     var prioritize by rememberSaveable { mutableStateOf(false) }
     var onlyRunning by rememberSaveable { mutableStateOf(false) }
+    var onlyWaiting by rememberSaveable(engine) { mutableStateOf(false) }
     var showProjects by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -257,7 +258,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     val searchingWithKeyboard = showSearch && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val compactSearch = searchingWithKeyboard && LocalConfiguration.current.screenHeightDp < 480
     LaunchedEffect(showSearch) { if (showSearch) searchFocus.requestFocus() }
-    val criteria = listOf(search, projectPath, newestFirst, onlyRunning, prioritize)
+    val criteria = listOf(search, projectPath, newestFirst, onlyRunning, onlyWaiting, prioritize)
     var appliedCriteria by remember { mutableStateOf(criteria) }
     LaunchedEffect(criteria) {
         // Apply the reset on the next measure, overriding LazyColumn's stable-key
@@ -296,15 +297,20 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     val sources = if (searchingRemote) {
         (selectSessions(sessions, term, "", false, true) + remoteRows).distinctBy { it.id }
     } else sessions
-    val filtered = selectSessions(sources, if (searchingRemote) "" else term, activeProject, onlyRunning, newestFirst,
+    val scoped = selectSessions(sources, if (searchingRemote) "" else term, activeProject, false, newestFirst,
         prioritize || engine == "dsh" && newestFirst)
+    val filtered = when {
+        onlyRunning -> scoped.filter { it.running }
+        onlyWaiting -> scoped.filter { it.priority == 3 }
+        else -> scoped
+    }
     val projects = remember(catalog) {
         catalog.groupBy { it.group }.map { (group, rows) ->
             val row = rows.first()
             WorkspaceProject(group, row.path, row.project.ifBlank { row.path.trimEnd('/').substringAfterLast('/') }, rows.size)
         }.sortedWith(compareByDescending<WorkspaceProject> { it.count }.thenBy { it.name })
     }
-    val filtersActive = search.isNotBlank() || activeProject.isNotEmpty() || onlyRunning
+    val filtersActive = search.isNotBlank() || activeProject.isNotEmpty() || onlyRunning || onlyWaiting
     BackHandler(enabled = showSearch) { showSearch = false; search = "" }
     Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets.navigationBars,
         bottomBar = { if (!searchingWithKeyboard) WorkspaceNavBar(tab = 0, selectTab = selectTab) }) { padding ->
@@ -336,6 +342,16 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                             Icon(Icons.Outlined.Add, "新建会话", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                }
+            }
+            if (!compactSearch) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val waiting = scoped.count { it.priority == 3 }
+                val filters = listOf("全部", "运行中", if (waiting > 0) "待处理 $waiting" else "待处理")
+                filters.forEachIndexed { index, label ->
+                    val selected = when (index) { 1 -> onlyRunning; 2 -> onlyWaiting; else -> !onlyRunning && !onlyWaiting }
+                    FilterChip(selected, { onlyRunning = index == 1; onlyWaiting = index == 2 },
+                        label = { Text(label) }, border = null, shape = RoundedCornerShape(12.dp))
                 }
             }
             val lineColor = MaterialTheme.colorScheme.outlineVariant
@@ -379,14 +395,12 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         if (engine == "codex") DropdownMenuItem({ Text("待处理和运行中置顶") },
                             { showMenu = false; prioritize = !prioritize },
                             trailingIcon = { if (prioritize) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
-                        DropdownMenuItem({ Text("只看执行中") }, { showMenu = false; onlyRunning = !onlyRunning },
-                            trailingIcon = { if (onlyRunning) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                     }
                 }
             }
             Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (queryError != null) TextButton({ pageRequest++ }, enabled = !searching) { Text("远程搜索未完成，点此重试") }
-            if (hits?.titleOnly == true) Text("当前主机仅支持远程标题搜索", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
+            if (queryError != null) TextButton({ pageRequest++ }, enabled = !searching) { Text("搜索失败，点此重试") }
+            if (hits?.titleOnly == true) Text("这台电脑只能按标题搜索", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
             if (!connected) OfflineBanner(busy, reconnect)
             WorkspaceError(error, dismissError, detail)
             topExtra()
@@ -401,6 +415,8 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                                 queryError != null -> "已加载的会话中没有匹配项"
                                 searchingRemote && hits?.next != null -> "当前页没有匹配项，可继续加载"
                                 !searchingRemote && filtersActive && more != null -> "已加载的会话中没有匹配项，可继续加载"
+                                onlyWaiting && term.isEmpty() -> "没有需要你处理的消息"
+                                onlyRunning && term.isEmpty() -> "没有正在运行的任务"
                                 filtersActive -> "没有匹配的会话"
                                 sessions.isNotEmpty() -> "没有匹配的会话"
                                 busy -> "正在加载会话…"
@@ -408,7 +424,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                                 error != null -> "会话加载失败"
                                 else -> "暂无会话"
                             }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (filtersActive) TextButton({ search = ""; projectPath = ""; onlyRunning = false }) { Text("清除筛选") }
+                            if (filtersActive) TextButton({ search = ""; projectPath = ""; onlyRunning = false; onlyWaiting = false }) { Text("清除筛选") }
                             if (error != null && !busy) TextButton(requestRefresh, enabled = connected && !refreshing) { Text("重试") }
                         }
                     }
@@ -458,13 +474,13 @@ internal fun EngineTabs(engine: String, onEngine: (String) -> Unit, small: Boole
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         LocalEngineDescriptors.current.forEach { (id, label) ->
             val active = id == engine
-            Box(Modifier.height(48.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
-                .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+            Box(Modifier.height(44.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                 .selectable(active, role = Role.Tab) { if (!active) onEngine(id) }
                 .padding(horizontal = if (small) 9.dp else 14.dp), contentAlignment = Alignment.Center) {
                 Text(label, fontSize = if (small) 12.sp else 14.sp, maxLines = 1,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -815,7 +831,7 @@ private fun outgoingBubbleActions(message: OutgoingMessage,
         if (message.state == OutgoingState.FAILED && dismissFailed != null)
             add(UserBubbleAction("移除失败记录", destructive = true) { dismissFailed(message) })
         if (message.state == OutgoingState.UNCERTAIN && acknowledge != null)
-            add(UserBubbleAction("解除待确认") { acknowledge(message) })
+            add(UserBubbleAction("我已检查") { acknowledge(message) })
     }
 
 /** Show promotion before destructive removal. */

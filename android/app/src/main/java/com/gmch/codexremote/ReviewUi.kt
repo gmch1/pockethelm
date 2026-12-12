@@ -88,7 +88,7 @@ internal fun PlanActions(item: TimelineItem) {
             item.originalLength == 0 && item.text.isNotBlank() && state.selected?.runtime != "active") { Text("准备执行") }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("准备执行这份计划？") },
-        text = { Text("向开发机获取执行提示，追加到草稿。请核对后手动发送。") },
+        text = { Text("执行计划的指令会放进输入框，你可以修改后再发送。") },
         confirmButton = { TextButton({ confirm = false; vm.preparePlan(item) }) { Text("准备") } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }

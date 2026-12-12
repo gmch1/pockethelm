@@ -3,7 +3,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from pairing.dispatcher import dispatcher
+from unittest.mock import patch
+from pairing.dispatcher import dispatcher, install
 
 
 class EndpointRegistryTests(unittest.TestCase):
@@ -29,6 +30,24 @@ class EndpointRegistryTests(unittest.TestCase):
                 result = subprocess.run([str(script)], env={**os.environ, 'SSH_ORIGINAL_COMMAND': command}, text=True, capture_output=True)
                 self.assertFalse(marker.exists())
                 self.assertEqual(result.returncode, 0 if command.startswith('bash -lc ') else 64)
+
+    def test_redeploy_keeps_enabled_host_and_existing_engines(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(Path, "home", return_value=Path(root)):
+            base = Path(root)
+            cmd = base / ".local/share/pockethelm/host/pockethelmd"
+            cmd.parent.mkdir(parents=True)
+            cmd.write_text('#!/bin/sh\necho "$1"\n')
+            cmd.chmod(0o700)
+            proxy = base / "proxy"
+            config = {"proxyPath": str(proxy), "codexBinary": "/bin/true",
+                      "engineEndpoints": {"pockethelm-dsh-v1": ["/bin/echo", "dsh"]}}
+            install(config)
+            self.assertNotIn("pockethelm-server-v1", proxy.read_text())
+            (cmd.parent / "enabled").write_text("v1")
+            install(config)
+            for route, expected in [("pockethelm-server-v1", "connect"), ("pockethelm-dsh-v1", "dsh")]:
+                actual = subprocess.check_output([proxy], text=True, env={"SSH_ORIGINAL_COMMAND": route})
+                self.assertEqual(actual.strip(), expected)
 
     def test_invalid_registrations_fail_before_generating_script(self):
         for mapping in [[], {'pockethelm-third-v1': '/bin/true'}, {3: ['/bin/true']}, {'pockethelm-codex-v1': ['/bin/true']}, {'pockethelm-zcode-v1': ['/bin/true']}, {'*': ['/bin/true']},

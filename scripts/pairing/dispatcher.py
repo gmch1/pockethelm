@@ -30,5 +30,10 @@ def dispatcher(codex, extra_routes=None):
 
 
 def install(config):
-    proxy = dispatcher(config['codexBinary'], config.get('engineEndpoints'))
+    routes = dict(config.get('engineEndpoints') or {})
+    # Re-deploying pairing or dsh must not drop an installed host route.
+    host = Path.home() / '.local/share/pockethelm/host/pockethelmd'
+    if host.is_file() and (host.parent / 'enabled').is_file():
+        routes.setdefault('pockethelm-server-v1', [str(host), 'connect'])
+    proxy = dispatcher(config['codexBinary'], routes)
     atomic(Path(config['proxyPath']), proxy, 0o700)

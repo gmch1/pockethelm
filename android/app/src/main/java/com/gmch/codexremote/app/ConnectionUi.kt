@@ -45,7 +45,7 @@ internal fun HostTrustDialog(challenge: HostChallenge?, trust: (HostChallenge) -
 
 @Composable
 internal fun ConnectionScreen(environment: EnvironmentUiState, connection: EngineConnection, vm: EnvironmentController,
-    reconnect: () -> Unit, disconnect: () -> Unit) {
+    reconnect: () -> Unit, disconnect: () -> Unit, useHost: Boolean = false, setHost: ((Boolean) -> Unit)? = null) {
     val state = environment.environment
     val busy = environment.busy || connection.busy
     val hosts = remember(state.revision) { runCatching { vm.store.hosts() }.getOrDefault(emptyList()) }
@@ -60,7 +60,7 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     }
     switchTo?.let { host ->
         AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换开发机？") },
-            text = { Text("${host.name} · ${host.root}\n将断开当前连接。请先处理未发送的 DeepSeek 本地队列。") },
+            text = { Text("${host.name} · ${host.root}\n切换前请先处理 DeepSeek 里还没发出的消息。") },
             confirmButton = { TextButton({ switchTo = null; vm.saveProfile(host, "", "") }, enabled = !busy) { Text("切换") } },
             dismissButton = { TextButton({ switchTo = null }) { Text("取消") } })
     }
@@ -78,8 +78,19 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 Icon(Icons.Outlined.Computer, null, tint = Green)
                 Text(state.profile.name, style = MaterialTheme.typography.titleLarge)
                 Text(if (environment.busy) environment.status else connection.status, color = Muted, fontSize = 12.sp)
-                Text("进入前台刷新 · 新建默认完全访问", color = Green, fontSize = 11.sp)
+                Text("打开应用会自动刷新。新会话默认允许完全访问。", color = Green, fontSize = 11.sp)
             }
+        }
+        if (setHost != null && state.saved) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("使用开发机上的 PocketHelm 服务", Modifier.weight(1f))
+                Switch(useHost, setHost, enabled = !busy && !connection.connected)
+            }
+            Text(when {
+                connection.connected -> "切换前请先断开连接。已排队的消息仍由原来的服务处理。"
+                useHost -> "连接后，手机离线时开发机也会继续处理排队消息。"
+                else -> "请先在电脑上安装服务。开启后，排队的消息可以改成立即发送。"
+            }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (hosts.any { it.identity != state.profile.identity }) {
             Text("已配对的开发机", style = MaterialTheme.typography.titleMedium)
@@ -97,7 +108,7 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 else { alerts = enable; prefs.edit { putBoolean("alerts", enable) } }
             })
         }
-        Text("仅在连接存续期间提示后台回合结束和待处理请求，断线后无推送。", fontSize = 12.sp)
+        Text("保持连接时，任务完成或需要你确认时会提醒你。断线后收不到提醒。", fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("状态小伙伴", Modifier.weight(1f))
             Switch(pet, { pet = it; prefs.edit { putBoolean("pet", it) } })
