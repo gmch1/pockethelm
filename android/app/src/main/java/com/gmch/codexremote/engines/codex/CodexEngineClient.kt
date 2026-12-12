@@ -37,7 +37,9 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val page = rpc.call("thread/list", obj("limit" to (query.limit ?: 30), "sortKey" to "updated_at",
             "sortDirection" to "desc", "cursor" to query.cursor?.token,
             "sourceKinds" to JSONArray(listOf("cli", "vscode", "appServer", "exec", "unknown"))))
-        return SessionPage(page.optJSONArray("data").objects().map(SessionInfo::parse).map { CodexSession(session(it.id), it) },
+        return SessionPage(page.optJSONArray("data").objects().map(SessionInfo::parse).map {
+            CodexSession(session(it.id), it.withReadState(page.optJSONObject("readStates")?.optJSONObject(it.id)))
+        },
             cursor(page.string("nextCursor")), SessionCatalogMode.Paged)
     }
     /** Search title and body independently. Neither cursor belongs to the main list. */
@@ -72,6 +74,23 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         }
         return SearchPage(hits.values.toList(),
             if (titles != null || content != null) SearchCursor(titles, content) else null, titleOnly)
+    }
+
+    suspend fun archives(cursor: String?): Pair<List<SessionInfo>, String?> {
+        val page = rpc.call("thread/list", obj("archived" to true, "cursor" to cursor, "limit" to 30))
+        return page.getJSONArray("data").objects().map { SessionInfo.parse(it).copy(archived = true) } to
+            page.string("nextCursor").takeIf(String::isNotBlank)
+    }
+
+    suspend fun setArchived(id: String, archived: Boolean) {
+        require(id.isNotBlank())
+        rpc.call(if (archived) "thread/archive" else "thread/unarchive", obj("threadId" to id))
+    }
+
+    suspend fun markRead(item: SessionInfo, read: Boolean): JSONObject {
+        require(item.readRevision.isNotBlank())
+        return rpc.call("thread/readState/update", obj("threadId" to item.id, "expectedRevision" to item.readRevision,
+            "operation" to obj("type" to if (read) "read" else "unread"))).getJSONObject("readState")
     }
 
     override suspend fun projects(): ProjectCatalog<CodexProject, Nothing> {

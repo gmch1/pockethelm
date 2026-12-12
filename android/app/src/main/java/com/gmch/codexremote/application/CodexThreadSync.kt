@@ -64,8 +64,9 @@ internal class CodexThreadSync(
         val statusRevision = statusRevisions[id] ?: 0L
         val turnRevision = turnRevisions[id] ?: 0L
         val connection = client()
-        val metadata = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false)).getJSONObject("thread")
-        var session = SessionInfo.parse(metadata)
+        val reply = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false))
+        val metadata = reply.getJSONObject("thread")
+        var session = SessionInfo.parse(metadata).withReadState(reply.optJSONObject("readState"))
         check(session.id == id) { "收到其他会话的历史信息" }
         // Subscribe to a thread already owned by this daemon. Merely viewing a disk-only thread never starts another engine.
         val reader = sessionClient(connection)
@@ -97,7 +98,7 @@ internal class CodexThreadSync(
             // The two reads can straddle a turn boundary. Recheck once before
             // granting controls. A stale idle flag is not evidence of completion.
             val fresh = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false))
-            session = SessionInfo.parse(fresh.getJSONObject("thread"))
+            session = SessionInfo.parse(fresh.getJSONObject("thread")).withReadState(fresh.optJSONObject("readState"))
             check(session.id == id) { "会话已变化，请刷新" }
             if (session.runtime == "active" && attachment == null) {
                 reader.attach(ref)
@@ -134,6 +135,7 @@ internal class CodexThreadSync(
             updated = updated.copy(runtime = live.runtime, activeFlags = live.activeFlags,
                 activeTurnId = live.activeTurnId, lastTurnStatus = live.lastTurnStatus)
         }
+        updated = updated.copy(archived = mutable.value.selected?.archived == true)
         mutable.update { it.copy(selected = updated, items = buffer.items.values.toList(),
             diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
             historyLoading = false, historyError = null, historyCached = false,

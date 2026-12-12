@@ -14,7 +14,7 @@ internal fun selectSessions(sessions: List<WorkspaceSession>, query: String, pro
         .filter { projectPath.isEmpty() || it.group == projectPath }
         .filter { !onlyRunning || it.running }
         .filter { text.isEmpty() || it.title.contains(text, true) || it.project.contains(text, true) || it.path.contains(text, true) }
-        .sortedWith(compareByDescending<WorkspaceSession> { if (prioritize) it.priority else 0 }
+        .sortedWith(compareByDescending<WorkspaceSession> { it.pinned }.thenByDescending { if (prioritize) it.priority else 0 }
             .then(if (newestFirst) compareByDescending { it.updatedAt } else compareBy { it.updatedAt }))
         .toList()
 }

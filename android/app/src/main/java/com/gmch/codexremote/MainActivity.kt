@@ -80,6 +80,8 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
             vm.tab(0)
         }
     }
+    var archives by remember(state.profile.identity) { mutableStateOf(false) }
+    if (archives) ArchiveSheet(state, vm) { archives = false }
     var newThread by remember(state.profile.resumeIdentity) { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf<Pair<String, String>?>(null) }
     var rename by remember { mutableStateOf(false) }
@@ -105,7 +107,22 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 reconnect = vm::connect, refresh = vm::refreshSessions, addProject = null,
                 error = state.error, dismissError = vm::dismissError, detail = { title, text -> details = title to text },
                 selectTab = vm::tab, more = state.cursor?.takeIf { it.isNotBlank() }?.let { { vm.moreSessions(); Unit } },
-                remote = remember(vm, vm.connectionRevision) { CodexSearch(vm::searchSessions, vm::openThread) })
+                archives = { archives = true }, remote = remember(vm, vm.connectionRevision) { CodexSearch(vm::searchSessions, vm::openThread) }) {
+                val pending = state.pendingThreadIds()
+                if (pending.isNotEmpty()) {
+                    var expanded by remember { mutableStateOf(false) }
+                    InteractionBanner("查看全部待处理会话", pending.size) { expanded = true }
+                    if (expanded) ModalBottomSheet(onDismissRequest = { expanded = false }) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                            items(pending.toList(), key = { it }) { id ->
+                                TextButton({ expanded = false; vm.openPending(id) }, Modifier.fillMaxWidth()) {
+                                    Text(state.sessions.find { it.id == id }?.title ?: "会话 ${id.takeLast(8)}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     newThread?.let { initial ->

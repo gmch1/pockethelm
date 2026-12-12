@@ -67,7 +67,8 @@ import kotlinx.coroutines.flow.first
 /** Both engines adapt data and actions into these components; layout never depends on engine. */
 internal data class WorkspaceSession(val id: String, val title: String, val path: String, val project: String,
     val status: String, val updatedAt: Long, val group: String = path, val preview: String = "",
-    val running: Boolean = status == "执行中", val priority: Int = 0)
+    val running: Boolean = status == "执行中", val priority: Int = 0,
+    val pinned: Boolean = false, val unread: Boolean = false)
 internal fun SessionInfo.workspace(cached: Boolean = false) = WorkspaceSession(id, title, cwd, project,
     if (cached) "" else status, updatedAt * 1000, preview = preview.take(180).trim(), running = !cached && runtime == "active")
 
@@ -75,7 +76,7 @@ internal fun UiState.directory(): List<WorkspaceSession> {
     val input = prompts.filterNot { it.sent }.mapTo(hashSetOf()) { it.threadId }
     val waiting = approvals.filterNot { it.sent }.mapTo(hashSetOf()) { it.threadId }
     return sessions.map { info ->
-        val row = info.workspace(sessionsCached || !connected)
+        val row = info.workspace(sessionsCached || !connected).copy(pinned = info.id in pins, unread = info.unread)
         when {
             info.id in input -> row.copy(status = "等待输入", priority = 3)
             info.id in waiting -> row.copy(status = "待应答", priority = 3)
@@ -212,7 +213,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     canCreate: Boolean, canOpen: Boolean,
     open: (String) -> Unit, create: (String) -> Unit, reconnect: () -> Unit, refresh: suspend () -> Boolean,
     addProject: (() -> Unit)?, error: String?, dismissError: () -> Unit, detail: (String, String) -> Unit,
-    selectTab: (Int) -> Unit, more: (() -> Unit)? = null, remote: CodexSearch? = null, topExtra: @Composable () -> Unit = {}) {
+    selectTab: (Int) -> Unit, more: (() -> Unit)? = null, remote: CodexSearch? = null, archives: (() -> Unit)? = null, topExtra: @Composable () -> Unit = {}) {
     // Transient gesture state must not be restored after navigation. Only manual
     // requests own the spinner; paging, automatic ticks and connecting do not.
     val pull = remember(engine, connected) { PullToRefreshState() }
@@ -368,6 +369,8 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         DropdownMenuItem({ Text("刷新") }, { showMenu = false; requestRefresh() }, enabled = connected && !busy && !refreshing,
                             leadingIcon = { Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)) })
                         HorizontalDivider()
+                        if (archives != null) DropdownMenuItem({ Text("已归档会话") },
+                            { showMenu = false; archives() }, enabled = connected)
                         DropdownMenuItem({ Text("最近活动优先") }, { showMenu = false; newestFirst = true },
                             trailingIcon = { if (newestFirst) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                         DropdownMenuItem({ Text("较早活动优先") }, { showMenu = false; newestFirst = false },

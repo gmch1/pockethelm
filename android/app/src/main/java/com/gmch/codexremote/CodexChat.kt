@@ -23,6 +23,12 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
     val prompts = state.prompts.filter { it.threadId == session.id }
     val approvals = state.approvals.filter { it.threadId == session.id }
     val colors = MaterialTheme.colorScheme
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var archive by remember { mutableStateOf(false) }
+    if (archive) AlertDialog(onDismissRequest = { archive = false },
+        title = { Text("归档此会话？") }, text = { Text("会话将从开发机的普通列表移除，草稿保留。可以在列表菜单恢复。") },
+        confirmButton = { TextButton({ archive = false; vm.archive(session.id) }) { Text("归档") } },
+        dismissButton = { TextButton({ archive = false }) { Text("取消") } })
     var menu by remember { mutableStateOf(false) }
     var approvalSheet by remember { mutableStateOf(false) }
     var confirmId by remember { mutableStateOf<String?>(null) }
@@ -53,6 +59,16 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                 IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
+                    DropdownMenuItem({ Text(if (session.id in state.pins) "取消本机置顶" else "在本机置顶") },
+                        { menu = false; vm.togglePin(session.id) })
+                    DropdownMenuItem({ Text("复制会话 ID") },
+                        { menu = false; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id)) })
+                    if (session.readRevision.isNotBlank()) DropdownMenuItem({ Text(if (session.unread) "标为已读" else "标为未读") },
+                        { menu = false; vm.changeReadState(session) }, enabled = state.connected && !state.busy)
+                    DropdownMenuItem({ Text(if (session.archived) "恢复会话" else "归档会话") }, {
+                        menu = false
+                        if (session.archived) vm.unarchive(session.id) else archive = true
+                    }, enabled = state.connected && !state.busy && session.runtime != "active")
                     DropdownMenuItem({ Text("重命名会话") }, { menu = false; rename() }, enabled = state.connected)
                     if (state.previousDiffs.isNotEmpty()) DropdownMenuItem({ Text("查看历史修改") }, {
                         menu = false
@@ -144,16 +160,20 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
 
 @Composable
 private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
+    val acceptsImages = state.imageCapability()
+    if (acceptsImages == false || acceptsImages == null && state.attachments.isNotEmpty())
+        Text(if (acceptsImages == false) "当前模型仅支持文字，换模型后可发送图片" else "当前模型的图片能力尚未确认",
+            Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
-        canSend = session.canAcceptDirectInput != false && state.modelSettings?.fullAccess != false && !state.historyCached && state.editorError == null &&
+        canSend = (acceptsImages != false || state.attachments.isEmpty()) && !session.archived && session.canAcceptDirectInput != false && state.modelSettings?.fullAccess != false && !state.historyCached && state.editorError == null &&
             !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
             (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
         send = { vm.send(steer = false, expected = session) },
         steer = { vm.send(steer = true, expected = session) },
         turnReady = session.activeTurnId.isNotBlank() && !state.historyCached,
         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
-        canAttach = !state.editorLoading && state.editorError == null && state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
+        canAttach = acceptsImages != false && !state.editorLoading && state.editorError == null && state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
         removeAttachment = vm::removeAttachment, inFlight = session.runtime == "active",
         stop = if (state.connected && session.activeTurnId.isNotBlank()) ({ vm.interrupt(session) }) else null,
         stopping = state.stopping, connected = state.connected, loading = state.editorLoading,
@@ -166,6 +186,8 @@ internal fun ConversationRow(row: WorkspaceSession, enabled: Boolean, open: () -
     Surface(onClick = open, enabled = enabled, color = colors.surface, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (row.pinned) Icon(Icons.Outlined.PushPin, "本机置顶", Modifier.size(16.dp), tint = colors.primary)
+                if (row.unread) Text("未读", color = colors.primary, fontSize = 12.sp)
                 Text(row.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (row.status.isNotEmpty()) {

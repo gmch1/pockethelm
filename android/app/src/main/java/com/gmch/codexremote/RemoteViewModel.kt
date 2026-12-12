@@ -47,12 +47,14 @@ data class UiState(
     val selected: SessionInfo? = null, val items: List<TimelineItem> = emptyList(), val historyCursor: String? = null,
     val outgoing: List<OutgoingMessage> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(), val projects: List<String> = emptyList(),
-    val projectsError: String? = null,
+    val projectsError: String? = null, val pins: Set<String> = emptySet(),
+    val archives: List<SessionInfo> = emptyList(), val archiveCursor: String? = null, val archiveError: String? = null,
     val draft: String = "", val uncertain: JSONObject? = null, val diff: String = "", val lastSync: Long = 0,
     val targetKeyName: String = "未导入", val jumpKeyName: String = "未导入", val version: String = "",
     val models: List<ModelOption> = emptyList(), val modelsLoading: Boolean = false, val modelsError: String? = null,
     val historyLoading: Boolean = false, val historyError: String? = null, val sending: Boolean = false,
     val modelSettings: ModelSettings? = null, val settingsNotice: String? = null,
+    val contextUsage: Map<String, ContextUsage> = emptyMap(),
     val quota: AccountQuota? = null, val quotaLoading: Boolean = false, val quotaError: String? = null,
     val approvals: List<PendingApproval> = emptyList(), val prompts: List<CodexPrompt> = emptyList(),
     val draftRevision: String = "", val editorLoading: Boolean = false,
@@ -123,6 +125,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     internal val recovery = SessionRecovery(viewModelScope)
     private val sync = CodexThreadSync(viewModelScope, mutable, workspace, recovery, outgoingLedger,
         { rpc }, ::sessionClient, { epoch }, { selectionVersion }, ::acceptSettings, ::reconcilePending)
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    private var connectedAt = 0L
     private var manuallyDisconnected = false
     private val pausedAux = mutableSetOf<String>()
     private var backgroundAt = 0L
@@ -133,7 +138,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val environment = environmentStore.refresh()
             appliedEnvironmentRevision = environment.revision
-            mutable.update { it.copy(profile = environment.profile, saved = environment.saved,
+            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, pins = readPins(environment.profile),
                 tab = if (environment.saved) 0 else 2,
                 targetKeyName = environment.targetKeyName, jumpKeyName = environment.jumpKeyName) }
         }.onFailure { fail(it) }
@@ -262,7 +267,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.update { it.copy(historyLoading = false,
             recoveryPhase = if (all && it.recoveryPhase == RecoveryPhase.Ready) RecoveryPhase.Ready else RecoveryPhase.Cached) }
     }
-    fun disconnectManually() { manuallyDisconnected = true; disconnect() }
+    fun disconnectManually() { manuallyDisconnected = true; reconnectAttempt = 0; disconnect() }
     fun keepConnection() { backgroundJob?.cancel(); backgroundJob = null }
     fun leave() {
         mutable.update { it.copy(foreground = false) }
@@ -286,6 +291,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun disconnect(reason: String = "已断开 · 执行保留在开发机") {
+        reconnectJob?.cancel(); reconnectJob = null
         epoch++
         workspace.disconnect()
         sync.reset()
@@ -335,8 +341,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 projectsSyncedAt = 0
                 selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
                 mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
-                    attachments = emptyList(), uploadStatus = null,
-                    projects = emptyList(), projectsError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
+                    attachments = emptyList(), uploadStatus = null, contextUsage = emptyMap(),
+                    projects = emptyList(), projectsError = null, pins = readPins(next.profile), archives = emptyList(), archiveCursor = null, archiveError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
                     previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
                     modelSettings = null, settingsNotice = null, quota = null, quotaError = null) }
@@ -375,7 +381,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun trustHost() { mutable.value.challenge?.takeUnless { it.changed }?.let(legacyEnvironment::trust) }
     fun cancelTrust() { mutable.update { it.copy(challenge = null, status = "尚未信任主机") } }
 
+    private fun scheduleReconnect() {
+        val s = mutable.value
+        if (!s.saved || s.connected || s.challenge != null || reconnectJob?.isActive == true) return
+        val wait = reconnectDelay(reconnectAttempt, s.foreground, manuallyDisconnected) ?: return
+        reconnectAttempt++
+        val generation = epoch
+        reconnectJob = viewModelScope.launch {
+            delay(wait)
+            if (generation != epoch || manuallyDisconnected || !mutable.value.foreground || mutable.value.connected) return@launch
+            reconnectJob = null
+            connectInternal()
+        }
+    }
+
     fun connect() {
+        reconnectAttempt = 0
+        reconnectJob?.cancel(); reconnectJob = null
+        connectInternal()
+    }
+
+    private fun connectInternal() {
         if (!reloadEnvironment()) return
         manuallyDisconnected = false
         if (connectionJob?.isActive == true) return
@@ -396,7 +422,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         withContext(Dispatchers.Main) { if (generation == epoch) handle(event) }
                     }, { error -> viewModelScope.launch {
                         if (generation == epoch) {
+                            if (connectedAt != 0L && System.currentTimeMillis() - connectedAt > 60_000) reconnectAttempt = 0
+                            connectedAt = 0L
                             disconnect("连接中断 · 点击刷新重连")
+                            scheduleReconnect()
                             mutable.update { it.copy(error = "${error.message}\n${ssh.diagnostics}".trim()) }
                         }
                     } })
@@ -407,6 +436,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     withTimeoutOrNull(6000) { journal.cleanup(connection) }
                     ensureActive()
                     if (epoch != generation) return@launch
+                    connectedAt = System.currentTimeMillis()
                     mutable.update { it.copy(connected = true, status = "已连接", version = initialized.string("userAgent")) }
                     refreshModels(); refreshQuota()
                     recoverCurrent()
@@ -416,7 +446,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: CancellationException) { throw e }
                 catch (t: Throwable) {
                     val label = if (mutable.value.profile.useJump) "跳板机" else "开发机"
-                    if (generation == epoch) mutable.update { it.copy(connected = false, status = "连接失败", error = connectionFailureMessage(t, label)) }
+                    if (generation == epoch) {
+                        mutable.update { it.copy(connected = false, status = "连接失败", error = connectionFailureMessage(t, label)) }
+                        if (reconnectAttempt > 0) scheduleReconnect()
+                    }
                 }
                 finally {
                     if (!mutable.value.connected || generation != epoch) {
@@ -950,6 +983,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         check(mutable.value.connected && !mutable.value.editorLoading && mutable.value.editorError == null) { "连接或草稿尚未恢复" }
         val text = mutable.value.draft
         val attachments = mutable.value.attachments
+        check(attachments.isEmpty() || mutable.value.imageCapability() != false) { "当前模型仅支持文字，请更换模型或移除图片" }
         require(text.isNotBlank() || attachments.isNotEmpty()) { "请先输入消息或添加图片" }
         check(!mutable.value.attachmentsBusy) { "图片处理中，请稍候再发送" }
         check(mutable.value.uncertain == null) { "先核对上一条消息的发送状态" }
@@ -1158,6 +1192,80 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun readPins(profile: ConnectionProfile): Set<String> =
+        runCatching { JSONArray(vault.get("pins:${profile.identity}") ?: "[]").strings().toSet() }.getOrDefault(emptySet())
+
+    fun openPending(id: String) {
+        val s = mutable.value
+        if (id !in s.pendingThreadIds()) return
+        openThread(s.sessions.find { it.id == id } ?: SessionInfo(id, "待处理会话", "", "", "notLoaded", 0))
+    }
+
+    fun togglePin(id: String) {
+        val state = mutable.value
+        if (state.selected?.id != id) return
+        val pins = if (id in state.pins) state.pins - id else state.pins + id
+        runCatching { vault.put("pins:${state.profile.identity}", JSONArray(pins.toList()).toString()) }
+            .onSuccess { mutable.update { it.copy(pins = pins) } }.onFailure(::fail)
+    }
+
+    fun changeReadState(item: SessionInfo) = command {
+        val current = mutable.value.selected ?: return@command
+        check(current.id == item.id && current.readRevision == item.readRevision) { "已读状态已变化，请重新确认" }
+        val connection = client()
+        val read = sessionClient(connection).markRead(item, item.unread)
+        if (rpc === connection) mutable.update {
+            it.applyDirectoryEvent("thread/readState/changed", obj("threadId" to item.id, "readState" to read))
+        }
+    }
+
+    fun loadArchives(more: Boolean) = action {
+        val connection = client()
+        val cursor = if (more) mutable.value.archiveCursor else null
+        try {
+            val (rows, next) = sessionClient(connection).archives(cursor)
+            if (rpc === connection) mutable.update {
+                it.copy(archives = ((if (more) it.archives else emptyList()) + rows).distinctBy(SessionInfo::id),
+                    archiveCursor = next, archiveError = null)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (rpc === connection) mutable.update { it.copy(archiveError = e.message ?: "读取归档失败") } }
+    }
+
+    fun archive(id: String) = action {
+        val connection = client()
+        val reader = sessionClient(connection)
+        fun checkReady() {
+            val s = mutable.value
+            val target = s.selected
+            check(connection === rpc && target?.id == id && !target.archived && target.runtime != "active" &&
+                !s.editorLoading && !s.historyLoading && !s.sending && s.uncertain == null && s.queue.isEmpty() &&
+                s.queueError == null && s.editorError == null && !s.attachmentsBusy &&
+                s.approvals.none { it.threadId == id } && s.prompts.none { it.threadId == id }) {
+                "会话有未完成的操作，请先核对"
+            }
+        }
+        checkReady()
+        val ref = reader.session(id)
+        check(reader.latestTurn(ref)?.status != "inProgress") { "任务正在执行" }
+        if (mutable.value.selected?.runtime != "notLoaded") check(reader.queue(ref).isEmpty()) { "有待发送消息" }
+        checkReady()
+        reader.setArchived(id, true)
+        if (connection === rpc) {
+            mutable.update { it.applyDirectoryEvent("thread/archived", obj("threadId" to id)) }
+            if (mutable.value.selected?.id == id) back()
+        }
+    }
+
+    fun unarchive(id: String) = action {
+        val connection = client()
+        sessionClient(connection).setArchived(id, false)
+        if (connection === rpc) {
+            mutable.update { it.applyDirectoryEvent("thread/unarchived", obj("threadId" to id)) }
+            recoverCurrent(requestFreshRead = true)
+        }
+    }
+
     fun rename(name: String) = action {
         val id = mutable.value.selected?.id ?: return@action
         require(name.isNotBlank())
@@ -1235,12 +1343,24 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 approvals = state.approvals.filterNot { it.key == resolvedKey && it.threadId == threadId },
                 prompts = state.prompts.filterNot { it.key == resolvedKey && it.threadId == threadId }) }
         }
+        if (method == "thread/tokenUsage/updated" && threadId.isNotBlank()) {
+            val usage = p.optJSONObject("tokenUsage")?.let(ContextUsage::parse)
+            if (usage != null) mutable.update { it.copy(contextUsage = it.contextUsage + (threadId to usage)) }
+        }
         if (method == "thread/settings/updated") p.optJSONObject("threadSettings")?.let { acceptSettings(threadId, ModelSettings.parse(it)) }
         if (method == "account/rateLimits/updated") refreshQuota(fromEvent = true)
         if (method == "account/updated") {
             accountVersion++; modelsJob?.cancel(); quotaJob?.cancel(); modelsJob = null; quotaJob = null; quotaRefreshPending = false
             mutable.update { it.copy(models = emptyList(), quota = null, modelsError = null, quotaError = null, modelsLoading = false, quotaLoading = false) }
             refreshModels(); refreshQuota()
+        }
+        when (method) {
+            "thread/started", "thread/archived", "thread/unarchived", "thread/name/updated",
+            "thread/readState/changed", "thread/closed" -> {
+                mutable.update { it.applyDirectoryEvent(method, p) }
+                if (method == "thread/closed") workspace.known(threadId)?.disconnected()
+                if (method == "thread/unarchived" && mutable.value.selected == null && mutable.value.foreground) recoverCurrent()
+            }
         }
         sync.event(method, threadId, p)
     }

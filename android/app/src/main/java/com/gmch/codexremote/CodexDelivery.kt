@@ -5,6 +5,7 @@ import com.gmch.codexremote.engines.contract.MessageDelivery
 /** Keep a tap's delivery intent across resume, attachment upload and receipt persistence. */
 internal fun validateCodexIntent(intent: MessageDelivery, session: SessionInfo, turn: String,
     stopping: Boolean = false, cached: Boolean = false) {
+    check(!session.archived) { "请先恢复已归档会话" }
     check(!cached) { "请先同步当前会话，草稿已保留" }
     check(session.canAcceptDirectInput != false) { "该会话暂不接受直接输入，草稿已保留" }
     when (intent) {

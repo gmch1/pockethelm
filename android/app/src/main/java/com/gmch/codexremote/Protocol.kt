@@ -53,12 +53,14 @@ data class SessionInfo(
     val id: String, val title: String, val cwd: String, val preview: String,
     val runtime: String, val updatedAt: Long, val model: String = "",
     val lastTurnStatus: String = "", val activeTurnId: String = "",
-    val activeFlags: Set<String> = emptySet(), val canAcceptDirectInput: Boolean? = null
+    val activeFlags: Set<String> = emptySet(), val canAcceptDirectInput: Boolean? = null,
+    val readRevision: String = "", val unread: Boolean = false, val archived: Boolean = false
 ) {
     val waitingForInput get() = runtime == "active" && "waitingOnUserInput" in activeFlags
     val waitingForApproval get() = runtime == "active" && "waitingOnApproval" in activeFlags
     val project get() = cwd.trimEnd('/').substringAfterLast('/').ifBlank { cwd }
     val status get() = when {
+        archived -> "已归档"
         waitingForInput -> "等待输入"
         waitingForApproval -> "等待批准"
         runtime == "active" -> "执行中"

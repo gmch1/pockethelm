@@ -59,7 +59,18 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
     }
     if (showQuota) ModalBottomSheet(onDismissRequest = { showQuota = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("剩余额度", style = MaterialTheme.typography.titleLarge)
+            Text("会话上下文", style = MaterialTheme.typography.titleLarge)
+            val usage = state.contextUsage[id]
+            if (usage == null) Text("尚未收到本次会话用量")
+            else {
+                Text("${usage.used} / ${usage.limit ?: "未知"} tokens")
+                usage.percentage?.let { value ->
+                    LinearProgressIndicator(progress = { value / 100f }, modifier = Modifier.fillMaxWidth())
+                    Text("已使用 $value% · 最近一次用量")
+                }
+            }
+            HorizontalDivider()
+            Text("账号剩余额度", style = MaterialTheme.typography.titleLarge)
             Text("开发机当前账号 · 各客户端共享", fontSize = 12.sp)
             if (state.quotaLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!state.connected) Text("离线缓存，重连后刷新。", fontSize = 12.sp)

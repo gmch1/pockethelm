@@ -4,13 +4,14 @@ import org.json.JSONObject
 
 data class SpeedOption(val id: String, val name: String, val description: String)
 data class ModelOption(val id: String, val name: String, val description: String, val efforts: List<String>,
-    val defaultEffort: String, val speeds: List<SpeedOption>) {
+    val defaultEffort: String, val speeds: List<SpeedOption>, val acceptsImages: Boolean? = null) {
     companion object {
         fun parse(j: JSONObject) = ModelOption(j.string("model", j.string("id")), j.string("displayName", j.string("model")),
             j.string("description"), j.optJSONArray("supportedReasoningEfforts").objects().map { it.string("reasoningEffort") }.filter { it.isNotBlank() },
             j.string("defaultReasoningEffort"), j.optJSONArray("serviceTiers").objects().map {
                 SpeedOption(it.string("id"), it.string("name"), it.string("description"))
-            }.filter { it.id.isNotBlank() && it.id != "default" })
+            }.filter { it.id.isNotBlank() && it.id != "default" },
+            j.optJSONArray("inputModalities")?.strings()?.contains("image"))
     }
 }
 
@@ -83,3 +84,18 @@ data class AccountQuota(val buckets: List<QuotaBucket>, val ordinaryAllowed: Boo
         }
     }
 }
+
+data class ContextUsage(val used: Long, val limit: Long?) {
+    val percentage get() = limit?.takeIf { it > 0 }?.let { (used.toDouble() * 100 / it).toInt().coerceIn(0, 100) }
+    companion object {
+        fun parse(json: JSONObject): ContextUsage? {
+            val used = json.optJSONObject("last")?.optLong("totalTokens", -1) ?: return null
+            if (used < 0) return null
+            return ContextUsage(used, json.optLong("modelContextWindow", -1).takeIf { it > 0 })
+        }
+    }
+}
+
+internal fun UiState.imageCapability() = models.firstOrNull {
+    it.id == (modelSettings?.model ?: selected?.model)
+}?.acceptsImages
