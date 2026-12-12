@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
 import com.gmch.codexremote.app.*
 import com.gmch.codexremote.engines.*
+import com.gmch.codexremote.engines.codex.AccessMode
 import com.gmch.codexremote.engines.contract.EngineConnection
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -126,9 +127,9 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
         }
     }
     newThread?.let { initial ->
-        NewThreadDialog(state, initial, vm::refreshProjects, onClose = { newThread = null }) { cwd, title ->
+        NewThreadDialog(state, initial, vm::refreshProjects, onClose = { newThread = null }) { cwd, title, mode ->
             newThread = null
-            vm.createThread(cwd, title)
+            vm.createThread(cwd, title, mode)
         }
     }
     if (rename) {
@@ -266,13 +267,23 @@ private fun Field(label: String, value: String, change: (String) -> Unit) {
 
 
 @Composable
-private fun NewThreadDialog(state: UiState, initial: String, refresh: () -> Unit, onClose: () -> Unit, onCreate: (String, String) -> Unit) {
+private fun NewThreadDialog(state: UiState, initial: String, refresh: () -> Unit, onClose: () -> Unit, onCreate: (String, String, AccessMode) -> Unit) {
+    var mode by remember { mutableStateOf(AccessMode.Full) }
+    var choose by remember { mutableStateOf(false) }
     var path by remember(initial) { mutableStateOf(initial) }
     var filter by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onClose, title = { Text("新建会话") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("${state.profile.name} · YOLO 自动执行", fontSize = 12.sp, color = Green)
+            Text(state.profile.name, fontSize = 12.sp, color = Green)
+            Box {
+                OutlinedButton({ choose = true }) { Text("执行权限 · ${mode.label}") }
+                DropdownMenu(choose, { choose = false }) {
+                    AccessMode.entries.forEach { option ->
+                        DropdownMenuItem({ Text(option.label) }, { mode = option; choose = false })
+                    }
+                }
+            }
             Field("会话名称（可选）", title) { title = it }
             Field("项目绝对路径", path) { path = it }
             if (state.projectsError != null) TextButton(refresh) { Text("项目列表未更新，点此重试") }
@@ -284,7 +295,7 @@ private fun NewThreadDialog(state: UiState, initial: String, refresh: () -> Unit
                 }
             }
         }
-    }, confirmButton = { TextButton({ onCreate(path.trim(), title) }, enabled = path.startsWith('/')) { Text("创建会话") } },
+    }, confirmButton = { TextButton({ onCreate(path.trim(), title, mode) }, enabled = path.startsWith('/')) { Text("创建会话") } },
         dismissButton = { TextButton(onClose) { Text("取消") } })
 }
 

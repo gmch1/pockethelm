@@ -92,3 +92,15 @@ internal fun PlanActions(item: TimelineItem) {
         confirmButton = { TextButton({ confirm = false; vm.preparePlan(item) }) { Text("准备") } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
+
+private val patchReference = Regex("""(?m)^请复查 (.+) · 补丁第 ([0-9]+) 行 · 版本 ([a-f0-9]{12})$""")
+
+/** A reference to an older patch stays readable, but may not be sent as a current-line comment. */
+internal fun staleCitation(draft: String, items: List<TimelineItem>): Boolean {
+    if (!draft.contains(" · 补丁第 ")) return false
+    val files = reviewFiles(items)
+    return patchReference.findAll(draft).any { match ->
+        val latest = files.firstOrNull { it.file.path == match.groupValues[1] }
+        latest == null || latest.version != match.groupValues[3]
+    }
+}

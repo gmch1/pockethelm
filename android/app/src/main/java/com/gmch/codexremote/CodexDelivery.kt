@@ -32,3 +32,16 @@ internal fun codexRows(items: List<TimelineItem>, outgoing: List<OutgoingMessage
     return CodexRows(body, waiting.map { ChatRow("queue-${it.id}", queued = it) } +
         local.map { ChatRow("local-${it.clientId}", outgoing = it) })
 }
+
+/** One gate for editor affordances and the initial write, independent from the stop latch. */
+internal fun UiState.deliveryBlock(): String? = when {
+    selected == null || !connected -> "会话尚未连接"
+    selected.archived -> "请先恢复已归档会话"
+    historyCached || editorLoading || editorError != null -> "历史、草稿或回执待核对"
+    selected.canAcceptDirectInput == false -> "此会话暂不接受直接输入"
+    busy || sending || attachmentsBusy -> "当前操作尚未完成"
+    uncertain != null || outgoing.any { it.state == OutgoingState.SENDING } -> "上一条消息待核对"
+    draft.isBlank() && attachments.isEmpty() -> "请先输入消息或添加图片"
+    attachments.isNotEmpty() && imageCapability() == false -> "当前模型仅支持文字"
+    else -> null
+}

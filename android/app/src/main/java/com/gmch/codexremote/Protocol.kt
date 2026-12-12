@@ -31,7 +31,6 @@ fun messageInput(text: String, imagePaths: List<String> = emptyList()): JSONArra
     imagePaths.forEach { input.put(imageInput(it)) }
     return input
 }
-fun yolo() = obj("approvalPolicy" to "never", "sandbox" to "danger-full-access")
 fun shellQuote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
 
 /** Placeholder label for image input items in timelines — never the path or data URL. */

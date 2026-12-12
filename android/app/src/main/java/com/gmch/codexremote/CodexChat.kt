@@ -164,6 +164,13 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         }
         ExecutionControls(state, vm)
         CodexQueue(rows.waiting, state, loadPhoto, vm)
+        state.failedPhoto?.let { id ->
+            val position = state.attachments.indexOfFirst { it.id == id }
+            if (position >= 0 && !state.attachmentsBusy) TextButton({ vm.retryPhoto(id) },
+                enabled = state.connected && !state.sending && state.uncertain == null) {
+                Text("第 ${position + 1} 张上传失败 · 仅重试图片")
+            }
+        }
         state.uploadStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = colors.primary) }
         CodexEditor(state, vm, session)
     }
@@ -179,9 +186,7 @@ private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInf
             Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
-        canSend = (acceptsImages != false || state.attachments.isEmpty()) && !session.archived && session.canAcceptDirectInput != false && !state.historyCached && state.editorError == null &&
-            !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
-            (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
+        canSend = state.deliveryBlock() == null,
         send = { vm.send(steer = false, expected = session) },
         preferQueue = state.preferQueue,
         steer = { vm.send(steer = true, expected = session) },

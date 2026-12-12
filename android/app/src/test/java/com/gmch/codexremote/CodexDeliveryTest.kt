@@ -102,4 +102,15 @@ class CodexDeliveryTest {
         assertFalse(persisted)
         assertEquals(listOf("thread/resume", "thread/queue/add", "thread/resume"), methods)
     }
+
+    @Test fun editorGatesAreSharedByUiAndDispatch() {
+        val session = SessionInfo("s","test","/work","","idle",1)
+        val ready = UiState(selected=session, draft="任务",connected=true)
+        assertNull(ready.deliveryBlock())
+        assertNotNull(ready.copy(selected=session.copy(archived=true)).deliveryBlock())
+        assertNotNull(ready.copy(editorError="failure").deliveryBlock())
+        assertNotNull(ready.copy(attachmentsBusy=true).deliveryBlock())
+        assertNotNull(ready.copy(selected=session.copy(canAcceptDirectInput=false)).deliveryBlock())
+        assertNotNull(ready.copy(uncertain=obj()).deliveryBlock())
+    }
 }

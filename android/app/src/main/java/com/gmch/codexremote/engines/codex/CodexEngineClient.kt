@@ -77,7 +77,8 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     }
 
     suspend fun archives(cursor: String?): Pair<List<SessionInfo>, String?> {
-        val page = rpc.call("thread/list", obj("archived" to true, "cursor" to cursor, "limit" to 30))
+        val page = rpc.call("thread/list", obj("archived" to true, "cursor" to cursor, "limit" to 30,
+            "sourceKinds" to JSONArray(listOf("cli", "vscode", "appServer", "exec", "unknown"))))
         return page.getJSONArray("data").objects().map { SessionInfo.parse(it).copy(archived = true) } to
             page.string("nextCursor").takeIf(String::isNotBlank)
     }
@@ -210,11 +211,6 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     private fun checkChoice(choice: EngineChoice?) {
         require(choice == null || choice.origin == origin && choice.provider.isEmpty()) { "模型选择不属于当前引擎" }
     }
-    private fun fullAccess(data: JSONObject) {
-        check(data.string("approvalPolicy") == "never" && data.optJSONObject("sandbox")?.string("type") == "dangerFullAccess") {
-            "服务器未启用 YOLO，未发送任务。请检查服务器策略。"
-        }
-    }
     suspend fun attach(ref: EngineSessionRef,
         onSettings: (suspend (ModelSettings) -> Unit)? = null): CodexAttachment {
         validateTarget(ref, null)
@@ -235,18 +231,29 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             throw e
         }
     }
-    override suspend fun create(request: EngineCreateRequest, beforeDispatch: suspend () -> Unit): CodexCreated {
+    override suspend fun create(request: EngineCreateRequest, beforeDispatch: suspend () -> Unit): CodexCreated =
+        createWithAccess(request, AccessMode.Full, beforeDispatch)
+
+    suspend fun createWithAccess(request: EngineCreateRequest, mode: AccessMode,
+        beforeDispatch: suspend () -> Unit = {}): CodexCreated {
         require(request.workspacePath.startsWith('/')) { "请选择项目绝对路径" }
         checkChoice(request.choice)
         beforeDispatch()
-        val data = try { rpc.call("thread/start", yolo().put("cwd", request.workspacePath).put("historyMode", "paginated").apply {
+        val sandbox = when (mode) {
+            AccessMode.Full -> "danger-full-access"
+            AccessMode.Read -> "read-only"
+            AccessMode.Project -> "workspace-write"
+        }
+        val data = try { rpc.call("thread/start", obj("approvalPolicy" to mode.approval, "sandbox" to sandbox).put("cwd", request.workspacePath).put("historyMode", "paginated").apply {
             request.choice?.let { put("model", it.model) }
         }) } catch (e: RpcException) { throw EngineRejectedException(e.code.toString(), e.message.orEmpty()) }
-        fullAccess(data)
         val native = SessionInfo.parse(data.getJSONObject("thread"))
         val ref = session(native.id)
         val title = request.title.trim().take(120).ifBlank { "新会话" }
         try {
+            check(data.string("approvalPolicy") == mode.approval && data.optJSONObject("sandbox")?.string("type") == mode.type) {
+                "开发机没有确认所选权限"
+            }
             rpc.call("thread/name/set", obj("threadId" to ref.nativeId, "name" to title))
             request.choice?.level?.takeIf { it.isNotBlank() }?.let {
                 rpc.call("thread/settings/update", obj("threadId" to ref.nativeId, "effort" to it))

@@ -16,6 +16,7 @@ import com.gmch.codexremote.app.EnvironmentController
 import com.gmch.codexremote.engines.verifyLegacyEnvironment
 import com.gmch.codexremote.engines.codex.CodexEngineClient
 import com.gmch.codexremote.engines.codex.CodexAttachment
+import com.gmch.codexremote.engines.codex.AccessMode
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.contract.EngineOrigin
 import com.gmch.codexremote.engines.contract.SessionQuery
@@ -63,7 +64,7 @@ data class UiState(
     val pendingSessions: Set<String> = emptySet(),
     val previousDiffs: Map<String, String> = emptyMap(),
     val attachments: List<ChatAttachment> = emptyList(), val attachmentsBusy: Boolean = false,
-    val uploadStatus: String? = null
+    val uploadStatus: String? = null, val failedPhoto: String? = null
 )
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
@@ -341,7 +342,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 projectsSyncedAt = 0
                 selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
                 mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
-                    attachments = emptyList(), uploadStatus = null, contextUsage = emptyMap(),
+                    attachments = emptyList(), uploadStatus = null, failedPhoto = null, contextUsage = emptyMap(),
                     projects = emptyList(), projectsError = null, pins = readPins(next.profile), archives = emptyList(), archiveCursor = null, archiveError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
                     previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
@@ -813,15 +814,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun moreHistory() = sync.moreHistory()
     fun retryQueue() = sync.retryQueue()
 
-    fun createThread(cwd: String, name: String) = action {
+    internal fun createThread(cwd: String, name: String, mode: AccessMode = AccessMode.Full) = action {
         val created = try {
-            sessionClient().create(EngineCreateRequest(UUID.randomUUID().toString(), cwd, name))
+            sessionClient().createWithAccess(EngineCreateRequest(UUID.randomUUID().toString(), cwd, name), mode)
         } catch (e: EngineCreationUnconfirmed) {
             val ref = e.session ?: throw e
             val known = SessionInfo(ref.nativeId, "新会话", cwd, "", "idle", System.currentTimeMillis() / 1000)
             mutable.update { it.copy(sessions = (listOf(known) + it.sessions).distinctBy { row -> row.id }) }
             openThread(known)
-            mutable.update { it.copy(error = "会话已创建，名称尚未确认。请在当前会话中重命名，无需重复创建。") }
+            mutable.update { it.copy(error = "会话已创建，请核对权限和名称，无需重复创建。") }
             return@action
         }
         val session = created.session.native
@@ -981,6 +982,29 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun retryPhoto(id: String) = command {
+        val s = mutable.value
+        if (!s.connected || s.failedPhoto != id || s.attachmentsBusy || s.sending || s.busy || s.uncertain != null) return@command
+        val image = s.attachments.find { it.id == id } ?: return@command
+        val scope = attachmentScope()
+        val connection = client()
+        val journal = journal()
+        mutable.update { it.copy(attachmentsBusy = true, uploadStatus = "正在重新上传图片", error = null) }
+        try {
+            if (id !in protectedIds) journal.beforeUpload(id)
+            if (scope != attachmentScope()) return@command
+            val path = sessionClient(connection).upload(image)
+            if (scope != attachmentScope()) {
+                if (rpc === connection) journal.cleanup(connection, setOf(id))
+                return@command
+            }
+            writtenFiles[id] = path
+            mutable.update { it.copy(failedPhoto = null) }
+        } finally {
+            if (scope == attachmentScope()) mutable.update { it.copy(attachmentsBusy = false, uploadStatus = null) }
+        }
+    }
+
     /** Removes a draft attachment. Files of dispatched (or dispatched-but-unsettled)
      *  batches may already be referenced by the server and are never deleted; unsent
      *  written files are removed exactly. */
@@ -990,7 +1014,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val session = mutable.value.selected?.id ?: return@action
         editors.removePhoto(address(session), id)
         if (mutable.value.selected?.id != session) return@action
-        mutable.update { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }, error = null) }
+        mutable.update { it.copy(attachments = it.attachments.filterNot { a -> a.id == id },
+            failedPhoto = it.failedPhoto?.takeUnless { failed -> failed == id }, error = null) }
         if (id in protectedIds) return@action
         writtenFiles.remove(id)
         rpc?.let { journal().cleanup(it, setOf(id)) }
@@ -1001,7 +1026,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         attachmentSerial.incrementAndGet()
         val doomed = writtenFiles.keys.filterNot { it in protectedIds }.toSet()
         writtenFiles.keys.removeAll(doomed)
-        mutable.update { it.copy(attachments = emptyList(), attachmentsBusy = false, uploadStatus = null) }
+        mutable.update { it.copy(attachments = emptyList(), attachmentsBusy = false, uploadStatus = null, failedPhoto = null) }
         val connection = rpc ?: return
         if (doomed.isEmpty()) return
         val journal = journal()
@@ -1048,16 +1073,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val key = OutgoingKey(env, selected.id)
         val location = address(selected.id)
         if (key in submitting || mutable.value.sending) return@command
-        check(mutable.value.connected && !mutable.value.editorLoading && mutable.value.editorError == null) { "连接或草稿尚未恢复" }
+        mutable.value.deliveryBlock()?.let { error(it) }
         val text = mutable.value.draft
         val attachments = mutable.value.attachments
-        check(attachments.isEmpty() || mutable.value.imageCapability() != false) { "当前模型仅支持文字，请更换模型或移除图片" }
-        require(text.isNotBlank() || attachments.isNotEmpty()) { "请先输入消息或添加图片" }
-        check(!mutable.value.attachmentsBusy) { "图片处理中，请稍候再发送" }
-        check(mutable.value.uncertain == null) { "先核对上一条消息的发送状态" }
-        // A previous send may still be in flight after a switch away and back; its persisted
-        // receipt must not be overwritten by a second dispatch.
-        check(mutable.value.outgoing.none { it.state == OutgoingState.SENDING }) { "上一条消息仍在发送中，请稍候" }
+        check(!staleCitation(text, mutable.value.items)) { "引用的补丁已变化或不在当前窗口，请删除引用或重新选行" }
         val clientId = UUID.randomUUID().toString()
         val submittedAt = System.currentTimeMillis()
         val submission = CodexSubmission(clientId, text, mutable.value.draftRevision,
@@ -1065,10 +1084,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val buffer = workspace.thread(selected.id)
         photoCache.remember(clientId, attachments)
         val uploadJournal = journal()
+        var uploading: String? = null
         val request = CodexDispatch(submission, selected, attachments, intent, editors, location, uploadJournal)
         submitting[key] = clientId
         addOutgoing(key, request.bubble(mutable.value.items))
-        mutable.update { it.copy(sending = true, error = null, uploadStatus = null, attachmentsBusy = attachments.isNotEmpty()) }
+        mutable.update { it.copy(sending = true, error = null, failedPhoto = null, uploadStatus = null, attachmentsBusy = attachments.isNotEmpty()) }
         try {
             val connection = client()
             val sender = sessionClient(connection)
@@ -1079,9 +1099,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     if (generation != epoch || selection != selectionVersion || rpc !== connection) false
                     else {
                         checkTarget()
+                        check(!staleCitation(text, mutable.value.items)) { "补丁发生变化，请重新选择引用" }
+                        check(attachments.isEmpty() || mutable.value.imageCapability() != false) { "当前模型不支持图片" }
                         true
                     }
                 }, writtenFiles, protectedIds, progress = { index ->
+                    uploading = attachments[index - 1].id
                     if (generation == epoch && selection == selectionVersion)
                         mutable.update { it.copy(uploadStatus = "正在上传图片 $index / ${attachments.size}") }
                 }) {
@@ -1108,6 +1131,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             writtenFiles.keys.removeAll(submission.attachmentIds)
         } catch (e: Exception) {
             if (request.definitelyUnsent(e)) {
+                if (generation == epoch && selection == selectionVersion && uploading != null && uploading !in writtenFiles)
+                    mutable.update { it.copy(failedPhoto = uploading) }
                 if (selection != selectionVersion && generation == epoch) {
                     val connection = rpc
                     if (connection != null) viewModelScope.launch { uploadJournal.cleanup(connection, submission.attachmentIds) }

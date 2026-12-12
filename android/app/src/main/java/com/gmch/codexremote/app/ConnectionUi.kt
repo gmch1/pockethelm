@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.core.content.edit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -55,7 +56,7 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     var pet by remember { mutableStateOf(prefs.getBoolean("pet", false)) }
     val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         alerts = ok
-        prefs.edit().putBoolean("alerts", ok).apply()
+        prefs.edit { putBoolean("alerts", ok) }
     }
     switchTo?.let { host ->
         AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换开发机？") },
@@ -93,13 +94,13 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
             Switch(alerts, { enable ->
                 if (enable && android.os.Build.VERSION.SDK_INT >= 33 && !com.gmch.codexremote.TaskAlerts.allowed(context))
                     requestAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                else { alerts = enable; prefs.edit().putBoolean("alerts", enable).apply() }
+                else { alerts = enable; prefs.edit { putBoolean("alerts", enable) } }
             })
         }
         Text("仅在连接存续期间提示后台回合结束和待处理请求，断线后无推送。", fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("状态小伙伴", Modifier.weight(1f))
-            Switch(pet, { pet = it; prefs.edit().putBoolean("pet", it).apply() })
+            Switch(pet, { pet = it; prefs.edit { putBoolean("pet", it) } })
         }
         Text("扫码连接开发机", style = MaterialTheme.typography.titleLarge)
         Text("扫描电脑生成的连接码，自动完成连接配置。以后打开 App 即可使用。", color = Muted, fontSize = 13.sp)

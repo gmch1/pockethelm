@@ -54,6 +54,9 @@ class TranscriptContentTest {
             "changes" to JSONArray().put(obj("path" to "file.kt","diff" to "+a\n-b")))
         val file = reviewFiles(listOf(TimelineItem.parse(raw))).single()
         assertTrue(file.citation(1).contains("-b"))
+        assertFalse(staleCitation(file.citation(1), listOf(TimelineItem.parse(raw))))
+        assertTrue(staleCitation(file.citation(1), emptyList()))
+        assertTrue(staleCitation(file.citation(1), listOf(TimelineItem.parse(raw).copy(files = listOf(FilePatch("file.kt", "+c"))))))
         assertNotEquals(file.version,file.copy(file=FilePatch("file.kt","+a")).version)
         val command = TimelineItem.parse(obj("type" to "commandExecution","command" to "test","exitCode" to 1,
             "durationMs" to 100,"cwd" to "/work","status" to "newStatus"))
