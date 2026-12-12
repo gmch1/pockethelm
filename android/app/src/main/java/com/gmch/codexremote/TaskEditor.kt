@@ -28,7 +28,7 @@ internal fun ChatComposer(
     inFlight: Boolean = false, stop: (() -> Unit)? = null, stopping: Boolean = false,
     connected: Boolean = true, loading: Boolean = false, pending: Boolean = false,
     queueHint: String = "补充内容将排队",
-    steer: (() -> Unit)? = null, turnReady: Boolean = false
+    steer: (() -> Unit)? = null, turnReady: Boolean = false, preferQueue: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val running = inFlight
@@ -98,20 +98,20 @@ internal fun ChatComposer(
                     Spacer(Modifier.width(6.dp))
                 }
                 if (showChoices) {
-                    OutlinedButton(send, enabled = canSend, contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.semantics { contentDescription = "排队发送" }) {
-                        Text("排队", fontSize = 13.sp, maxLines = 1)
+                    val direct = checkNotNull(steer)
+                    val canSteer = canSend && turnReady && !stopping
+                    val steerLabel = when { stopping -> "停止中"; !turnReady -> "同步中"; else -> "立即发送" }
+                    OutlinedButton(if (preferQueue) direct else send, enabled = if (preferQueue) canSteer else canSend,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.semantics { contentDescription = if (preferQueue) "立即发送" else "排队发送" }) {
+                        Text(if (preferQueue) steerLabel else "排队", fontSize = 13.sp, maxLines = 1)
                     }
                     Spacer(Modifier.width(6.dp))
-                    Button(checkNotNull(steer), enabled = canSend && turnReady && !stopping,
-                        modifier = Modifier.semantics { contentDescription = "立即发送" },
+                    Button(if (preferQueue) send else direct, enabled = if (preferQueue) canSend else canSteer,
+                        modifier = Modifier.semantics { contentDescription = if (preferQueue) "排队发送" else "立即发送" },
                         contentPadding = PaddingValues(horizontal = 10.dp)) {
                         Icon(Icons.Outlined.ArrowUpward, null, Modifier.size(18.dp))
-                        Text(when {
-                            stopping -> "停止中"
-                            !turnReady -> "同步中"
-                            else -> "立即发送"
-                        }, fontSize = 13.sp, maxLines = 1)
+                        Text(if (preferQueue) "排队" else steerLabel, fontSize = 13.sp, maxLines = 1)
                     }
                 } else if (!running || hasContent) FilledIconButton(send, enabled = canSend,
                     modifier = Modifier.semantics {

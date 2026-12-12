@@ -47,7 +47,7 @@ data class UiState(
     val selected: SessionInfo? = null, val items: List<TimelineItem> = emptyList(), val historyCursor: String? = null,
     val outgoing: List<OutgoingMessage> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(), val projects: List<String> = emptyList(),
-    val projectsError: String? = null, val pins: Set<String> = emptySet(),
+    val preferQueue: Boolean = false, val projectsError: String? = null, val pins: Set<String> = emptySet(),
     val archives: List<SessionInfo> = emptyList(), val archiveCursor: String? = null, val archiveError: String? = null,
     val draft: String = "", val uncertain: JSONObject? = null, val diff: String = "", val lastSync: Long = 0,
     val targetKeyName: String = "未导入", val jumpKeyName: String = "未导入", val version: String = "",
@@ -138,7 +138,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val environment = environmentStore.refresh()
             appliedEnvironmentRevision = environment.revision
-            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, pins = readPins(environment.profile),
+            mutable.update { it.copy(profile = environment.profile, saved = environment.saved, pins = readPins(environment.profile), preferQueue = vault.get("follow-up") == "queue",
                 tab = if (environment.saved) 0 else 2,
                 targetKeyName = environment.targetKeyName, jumpKeyName = environment.jumpKeyName) }
         }.onFailure { fail(it) }
@@ -547,10 +547,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             sessions = state.sessions.map { if (it.id == id) it.copy(model = settings.model) else it }) }
     }
 
-    private suspend fun resumeSettings(id: String, connection: RpcClient = client(), yoloMode: Boolean = false): CodexAttachment {
+    private suspend fun resumeSettings(id: String, connection: RpcClient = client()): CodexAttachment {
         val generation = epoch; val selection = selectionVersion
         val adapter = sessionClient(connection)
-        return adapter.attach(adapter.session(id), yoloMode) { settings ->
+        return adapter.attach(adapter.session(id)) { settings ->
             withContext(Dispatchers.Main) {
                 if (generation == epoch && selection == selectionVersion && mutable.value.selected?.id == id) acceptSettings(id, settings)
             }
@@ -835,6 +835,23 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
         loadSessions(false)
     }
+    internal fun operations(session: SessionInfo): com.gmch.codexremote.engines.codex.ThreadOperations {
+        val scope = attachmentScope()
+        val connection = client()
+        return com.gmch.codexremote.engines.codex.ThreadOperations(connection, session) {
+            scope == attachmentScope() && connection === rpc && mutable.value.selected?.id == session.id
+        }
+    }
+
+    internal fun confirmMode(session: SessionInfo, settings: ModelSettings) {
+        if (mutable.value.selected?.id == session.id) acceptSettings(session.id, settings)
+    }
+
+    internal fun showFork(session: SessionInfo) {
+        mutable.update { it.copy(sessions = (listOf(session) + it.sessions).distinctBy { row -> row.id }) }
+        openThread(session)
+    }
+
     internal fun appendDraft(text: String) {
         val s = mutable.value
         if (s.selected == null || s.editorLoading || s.editorError != null) return
@@ -1025,7 +1042,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 state.stopping, state.historyCached)
         }
         checkTarget()
-        check(mutable.value.modelSettings?.fullAccess != false) { "当前会话的执行权限不兼容，草稿已保留" }
         val selection = selectionVersion
         val generation = epoch
         val env = mutable.value.profile.identity
@@ -1056,7 +1072,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val connection = client()
             val sender = sessionClient(connection)
-            val attachment = resumeSettings(selected.id, connection, yoloMode = true)
+            val attachment = resumeSettings(selected.id, connection)
             val turnStamp = buffer.revision
             val sent = request.send(sender, attachment,
                 {
@@ -1219,6 +1235,33 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun toggleFollowUp() {
+        val prefer = !mutable.value.preferQueue
+        runCatching { vault.put("follow-up", if (prefer) "queue" else "steer") }
+            .onSuccess { mutable.update { it.copy(preferQueue = prefer) } }.onFailure(::fail)
+    }
+
+    fun changeQueue(entry: QueuedMessage, previous: List<QueuedMessage>, text: String? = null, direction: Int = 0) = action {
+        val initial = mutable.value
+        val id = initial.selected?.id ?: return@action
+        val scope = attachmentScope()
+        val reader = sessionClient()
+        fun valid() = scope == attachmentScope() && mutable.value.let {
+            it.connected && !it.sending && !it.historyCached && it.queueError == null && it.queue == previous
+        }
+        check(valid()) { "请先刷新队列" }
+        try {
+            reader.changeQueue(reader.session(id), previous, entry, text, direction, ::valid)
+            val actual = reader.queue(reader.session(id))
+            if (scope != attachmentScope()) return@action
+            if (text == null) check(actual.map { it.id } == com.gmch.codexremote.engines.codex.movedQueueIds(previous, entry, direction)) { "队列顺序已变化，请重新核对" }
+            else {
+                val row = actual.firstOrNull { it.id == entry.id } ?: error("消息已离开队列，请核对历史")
+                check((row.photos?.caption ?: row.text) == text.ifBlank { "" }) { "队列内容已变化，请核对" }
+            }
+        } finally { if (scope == attachmentScope()) sync.refreshQueue(id) }
+    }
+
     fun deleteQueued(message: QueuedMessage) = command {
         val state = mutable.value
         val id = state.selected?.id ?: return@command
@@ -1351,11 +1394,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun answerPrompt(prompt: CodexPrompt, values: Map<String, String>) = command {
+    fun answerPrompt(prompt: CodexPrompt, values: Map<String, String>, decline: Boolean = false) = command {
         val s = mutable.value
         if (!s.connected || prompt.generation != epoch || s.selected?.id != prompt.threadId ||
             s.prompts.none { it === prompt } || prompt.sent) return@command
-        val result = prompt.response(values)
+        val result = prompt.response(values, decline)
         val token = epoch to prompt.key
         if (!answering.add(token)) return@command
         try {
@@ -1370,6 +1413,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val method = message.string("method")
         val p = message.optJSONObject("params") ?: obj()
         val threadId = p.string("threadId")
+        if (!mutable.value.foreground && (method == "turn/completed" || message.has("id") && threadId.isNotBlank()))
+            runCatching { TaskAlerts.post(getApplication(), method != "turn/completed") }
         if (message.has("id")) {
             // Server-initiated request. Approvals we can render enter the pending list;
             // anything else is left unconsumed so another client stays free to answer it.

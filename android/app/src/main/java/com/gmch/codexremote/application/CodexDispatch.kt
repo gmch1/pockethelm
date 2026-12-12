@@ -40,12 +40,7 @@ internal class CodexDispatch(
         validate()
         val metadata = SessionInfo.parse(attachment.response.getJSONObject("thread"))
         require(metadata.id == target.id) { "恢复目标与发送会话不一致" }
-        if (!attachment.unmaterialized) {
-            check(attachment.response.string("approvalPolicy") == "never" &&
-                attachment.response.optJSONObject("sandbox")?.string("type") == "dangerFullAccess") {
-                "服务器未启用 YOLO，未发送任务。请检查服务器策略。"
-            }
-        } else check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
+        if (attachment.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
         validateCodexIntent(intent, metadata, target.activeTurnId)
         val files = images.mapIndexed { index, image ->
             validate()

@@ -23,7 +23,11 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
     val prompts = state.prompts.filter { it.threadId == session.id }
     val approvals = state.approvals.filter { it.threadId == session.id }
     val colors = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pet = remember { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE).getBoolean("pet", false) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var tools by remember { mutableStateOf(false) }
+    if (tools) CodexTools(vm, state, session) { tools = false }
     var review by remember { mutableStateOf(false) }
     if (review) ReviewSheet(state, vm) { review = false }
     var archive by remember { mutableStateOf(false) }
@@ -50,9 +54,11 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             Column(Modifier.weight(1f)) {
                 Text(session.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Codex  /  ${session.project}", color = colors.onSurfaceVariant, fontSize = 12.sp,
+                Text((if (state.modelSettings?.planMode == true) "计划模式" else "Codex") + "  /  ${session.project}", color = colors.onSurfaceVariant, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (pet) Icon(if (session.runtime == "active") Icons.Outlined.Pets else Icons.Outlined.Bedtime,
+                "状态小伙伴 · $status", Modifier.size(18.dp), tint = if (state.connected) colors.primary else colors.outline)
             Surface(shape = CircleShape, color = if (state.connected) colors.primaryContainer else colors.surfaceVariant) {
                 Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 12.sp,
                     color = if (state.connected) colors.onPrimaryContainer else colors.onSurfaceVariant)
@@ -63,6 +69,8 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                     DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
                     DropdownMenuItem({ Text(if (session.id in state.pins) "取消本机置顶" else "在本机置顶") },
                         { menu = false; vm.togglePin(session.id) })
+                    DropdownMenuItem({ Text(if (state.preferQueue) "将立即发送设为主按钮" else "将排队设为主按钮") },
+                        { menu = false; vm.toggleFollowUp() })
                     DropdownMenuItem({ Text("复制会话 ID") },
                         { menu = false; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id)) })
                     if (session.readRevision.isNotBlank()) DropdownMenuItem({ Text(if (session.unread) "标为已读" else "标为未读") },
@@ -72,6 +80,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                         if (session.archived) vm.unarchive(session.id) else archive = true
                     }, enabled = state.connected && !state.busy && session.runtime != "active")
                     DropdownMenuItem({ Text("重命名会话") }, { menu = false; rename() }, enabled = state.connected)
+                    DropdownMenuItem({ Text("会话工具 · 权限与目标") }, { menu = false; tools = true })
                     DropdownMenuItem({ Text("按文件审阅修改") }, { menu = false; review = true })
                     if (state.previousDiffs.isNotEmpty()) DropdownMenuItem({ Text("查看历史修改") }, {
                         menu = false
@@ -105,10 +114,9 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                 TextButton(vm::retryEditor, enabled = !state.editorLoading) { Text("重读草稿与回执") }
             }
         }
-        if (state.connected && (session.canAcceptDirectInput == false || state.modelSettings?.fullAccess == false)) {
+        if (state.connected && session.canAcceptDirectInput == false) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (session.canAcceptDirectInput == false) "此会话暂不接受直接输入，可保留草稿"
-                    else "当前会话未启用完全访问与免审批，请在电脑端处理。", Modifier.weight(1f), fontSize = 12.sp)
+                Text("此会话暂不接受直接输入，可保留草稿", Modifier.weight(1f), fontSize = 12.sp)
                 TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("重新核对") }
             }
         }
@@ -171,10 +179,11 @@ private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInf
             Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
-        canSend = (acceptsImages != false || state.attachments.isEmpty()) && !session.archived && session.canAcceptDirectInput != false && state.modelSettings?.fullAccess != false && !state.historyCached && state.editorError == null &&
+        canSend = (acceptsImages != false || state.attachments.isEmpty()) && !session.archived && session.canAcceptDirectInput != false && !state.historyCached && state.editorError == null &&
             !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
             (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
         send = { vm.send(steer = false, expected = session) },
+        preferQueue = state.preferQueue,
         steer = { vm.send(steer = true, expected = session) },
         turnReady = session.activeTurnId.isNotBlank() && !state.historyCached,
         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,

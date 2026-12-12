@@ -34,9 +34,18 @@ internal class EnvironmentStore private constructor(app: Application) {
         loadError = null
         return snapshot
     }
+    fun hosts(): List<ConnectionProfile> {
+        val known = vault.get("paired-hosts")?.let { org.json.JSONArray(it).objects().map(ConnectionProfile::from) }.orEmpty()
+        return (listOfNotNull(snapshot.profile.takeIf { snapshot.saved }) + known)
+            .filter { it.useDeviceKey && it.configVersion == 2 }.distinctBy { it.identity }
+    }
+
     fun save(profile: ConnectionProfile, targetPass: String, jumpPass: String) {
         profile.validate()
-        vault.put("profile", profile.json().toString())
+        val known = (listOf(profile) + hosts()).filter { it.useDeviceKey && it.configVersion == 2 }.distinctBy { it.identity }
+        val changes = mutableMapOf<String, String?>("profile" to profile.json().toString())
+        if (known.isNotEmpty()) changes["paired-hosts"] = org.json.JSONArray(known.map { it.json() }).toString()
+        vault.commitValues(changes)
         targetPassphrase = targetPass; jumpPassphrase = jumpPass
         snapshot = refresh().copy(revision = snapshot.revision + 1)
     }

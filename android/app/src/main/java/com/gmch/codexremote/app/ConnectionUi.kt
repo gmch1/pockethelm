@@ -47,6 +47,22 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     reconnect: () -> Unit, disconnect: () -> Unit) {
     val state = environment.environment
     val busy = environment.busy || connection.busy
+    val hosts = remember(state.revision) { runCatching { vm.store.hosts() }.getOrDefault(emptyList()) }
+    var switchTo by remember(state.revision) { mutableStateOf<com.gmch.codexremote.ConnectionProfile?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
+    var alerts by remember { mutableStateOf(prefs.getBoolean("alerts", false) && com.gmch.codexremote.TaskAlerts.allowed(context)) }
+    var pet by remember { mutableStateOf(prefs.getBoolean("pet", false)) }
+    val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        alerts = ok
+        prefs.edit().putBoolean("alerts", ok).apply()
+    }
+    switchTo?.let { host ->
+        AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换开发机？") },
+            text = { Text("${host.name} · ${host.root}\n将断开当前连接。请先处理未发送的 DeepSeek 本地队列。") },
+            confirmButton = { TextButton({ switchTo = null; vm.saveProfile(host, "", "") }, enabled = !busy) { Text("切换") } },
+            dismissButton = { TextButton({ switchTo = null }) { Text("取消") } })
+    }
     var profile by remember(state.profile) { mutableStateOf(state.profile) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let(vm::pair) }
@@ -61,8 +77,29 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 Icon(Icons.Outlined.Computer, null, tint = Green)
                 Text(state.profile.name, style = MaterialTheme.typography.titleLarge)
                 Text(if (environment.busy) environment.status else connection.status, color = Muted, fontSize = 12.sp)
-                Text("进入前台刷新 · 默认 YOLO", color = Green, fontSize = 11.sp)
+                Text("进入前台刷新 · 新建默认完全访问", color = Green, fontSize = 11.sp)
             }
+        }
+        if (hosts.any { it.identity != state.profile.identity }) {
+            Text("已配对的开发机", style = MaterialTheme.typography.titleMedium)
+            hosts.filter { it.identity != state.profile.identity }.forEach { host ->
+                OutlinedButton({ switchTo = host }, Modifier.fillMaxWidth(), enabled = !busy) {
+                    Text("${host.name} · ${host.root}")
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Codex 本机提醒", Modifier.weight(1f))
+            Switch(alerts, { enable ->
+                if (enable && android.os.Build.VERSION.SDK_INT >= 33 && !com.gmch.codexremote.TaskAlerts.allowed(context))
+                    requestAlerts.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else { alerts = enable; prefs.edit().putBoolean("alerts", enable).apply() }
+            })
+        }
+        Text("仅在连接存续期间提示后台回合结束和待处理请求，断线后无推送。", fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("状态小伙伴", Modifier.weight(1f))
+            Switch(pet, { pet = it; prefs.edit().putBoolean("pet", it).apply() })
         }
         Text("扫码连接开发机", style = MaterialTheme.typography.titleLarge)
         Text("扫描电脑生成的连接码，自动完成连接配置。以后打开 App 即可使用。", color = Muted, fontSize = 13.sp)

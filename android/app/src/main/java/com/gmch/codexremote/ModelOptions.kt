@@ -16,14 +16,16 @@ data class ModelOption(val id: String, val name: String, val description: String
 }
 
 data class ModelSettings(val model: String, val effort: String?, val tier: String, val confirmed: Boolean = true,
-    val fullAccess: Boolean? = null) {
+    val fullAccess: Boolean? = null, val sandbox: String = "", val planMode: Boolean = false) {
     fun matchesConfirmed(actual: ModelSettings?) = actual?.confirmed == true &&
         actual.model == model && actual.effort == effort && actual.tier == tier
 
     companion object {
         fun parse(j: JSONObject) = ModelSettings(j.string("model"),
             j.string(if (j.has("reasoningEffort")) "reasoningEffort" else "effort").ifBlank { null },
-            j.string("serviceTier").ifBlank { "default" }, fullAccess = access(j))
+            j.string("serviceTier").ifBlank { "default" }, fullAccess = access(j),
+            sandbox = (j.optJSONObject("sandbox") ?: j.optJSONObject("sandboxPolicy"))?.string("type").orEmpty(),
+            planMode = j.optJSONObject("collaborationMode")?.string("mode") == "plan")
         private fun access(j: JSONObject): Boolean? {
             val policy = j.string("approvalPolicy")
             val sandbox = (j.optJSONObject("sandbox") ?: j.optJSONObject("sandboxPolicy"))?.string("type")

@@ -31,6 +31,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     }
     val backup = pending ?: recovered
     var expanded by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<QueuedMessage?>(null) }
     var confirm by remember { mutableStateOf<ChatRow?>(null) }
     val viewer = rememberPhotoViewer(loader)
     if (rows.isEmpty() && backup == null) {
@@ -55,6 +56,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     val canRemove = state.connected && !state.busy && !state.sending && !state.historyCached && state.queueError == null
     ModalBottomSheet(onDismissRequest = ::close) {
         Text(label, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+        state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = colors.error) }
         Text("复制不会发送，也不会移出队列。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             color = colors.onSurfaceVariant, fontSize = 13.sp)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(16.dp),
@@ -74,8 +76,35 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
                 }
                 QueueEntry(row, viewer, row.outgoing?.let(::outgoingStatusLabel) ?: "已排队",
                     action, row.queued == null || canRemove) { confirm = row }
+                row.queued?.let { entry ->
+                    val index = state.queue.indexOf(entry)
+                    Row {
+                        TextButton({ editing = entry }, enabled = canRemove) { Text("编辑") }
+                        TextButton({ vm.changeQueue(entry, state.queue, direction = -1) },
+                            enabled = canRemove && index > 0) { Text("上移") }
+                        TextButton({ vm.changeQueue(entry, state.queue, direction = 1) },
+                            enabled = canRemove && index in 0 until state.queue.lastIndex) { Text("下移") }
+                    }
+                }
             }
         }
+    }
+    editing?.let { entry ->
+        val original = entry.photos?.caption ?: entry.text
+        var value by remember(entry) { mutableStateOf(original) }
+        val unchanged = entry in state.queue
+        AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑排队消息") },
+            text = {
+                Column {
+                    Text(if (!unchanged) "消息已变化，请重新打开" else "仅修改原队列的文字，保留图片。请勿在其他设备同时编辑。")
+                    OutlinedTextField(value, { value = it }, maxLines = 8)
+                }
+            },
+            confirmButton = { TextButton({
+                vm.changeQueue(entry, state.queue, text = value)
+                editing = null
+            }, enabled = canRemove && unchanged && value != original && (value.isNotBlank() || entry.photos != null)) { Text("保存") } },
+            dismissButton = { TextButton({ editing = null }) { Text("取消") } })
     }
     confirm?.let { row ->
         val copy = row.key == "backup"

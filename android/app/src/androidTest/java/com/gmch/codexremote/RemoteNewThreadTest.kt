@@ -81,8 +81,8 @@ class RemoteNewThreadTest {
         }
         on("thread/queue/list") { obj("data" to JSONArray()) }
         on("turn/start") { params ->
-            assertEquals("never", params.getString("approvalPolicy"))
-            assertEquals("dangerFullAccess", params.getJSONObject("sandboxPolicy").getString("type"))
+            assertFalse(params.has("approvalPolicy"))
+            assertFalse(params.has("sandboxPolicy"))
             materialized = true
             messages.add(obj("id" to "message-${messages.size}", "type" to "userMessage",
                 "clientId" to params.getString("clientUserMessageId"), "content" to params.getJSONArray("input")))

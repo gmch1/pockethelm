@@ -215,11 +215,11 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             "服务器未启用 YOLO，未发送任务。请检查服务器策略。"
         }
     }
-    suspend fun attach(ref: EngineSessionRef, fullAccess: Boolean = false,
+    suspend fun attach(ref: EngineSessionRef,
         onSettings: (suspend (ModelSettings) -> Unit)? = null): CodexAttachment {
         validateTarget(ref, null)
         try {
-            return CodexAttachment(rpc.call("thread/resume", (if (fullAccess) yolo() else obj())
+            return CodexAttachment(rpc.call("thread/resume", obj()
                 .put("threadId", ref.nativeId).put("excludeTurns", true), onResult = onSettings?.let { apply -> { value -> apply(ModelSettings.parse(value)) } }), false, ref, rpc)
         } catch (e: RpcException) {
             val id = ref.nativeId
@@ -263,10 +263,30 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             .getBoolean("deleted")
     }
 
-    suspend fun queue(ref: EngineSessionRef): List<QueuedMessage> {
+    suspend fun changeQueue(ref: EngineSessionRef, previous: List<QueuedMessage>, entry: QueuedMessage,
+        text: String?, direction: Int, current: () -> Boolean) {
+        val raw = queueEntries(ref)
+        val fresh = raw.map(QueuedMessage::parse)
+        check(fresh == previous && entry in fresh && current()) { "队列已变化，未修改" }
+        if (text != null) {
+            val source = raw.first { it.string("id") == entry.id }
+            val params = obj("threadId" to ref.nativeId, "queuedSubmissionId" to entry.id,
+                "input" to editedQueueInput(source, entry, text))
+            source.optJSONObject("responsesapiClientMetadata")?.let { params.put("responsesapiClientMetadata", it) }
+            val result = rpc.call("thread/queue/update", params).getJSONObject("queuedSubmission")
+            check(result.string("id") == entry.id) { "修改结果待核对" }
+        } else {
+            val ids = movedQueueIds(fresh, entry, direction)
+            rpc.call("thread/queue/reorder", obj("threadId" to ref.nativeId, "queuedSubmissionIds" to JSONArray(ids)))
+        }
+    }
+
+    suspend fun queue(ref: EngineSessionRef): List<QueuedMessage> = queueEntries(ref).map(QueuedMessage::parse)
+
+    private suspend fun queueEntries(ref: EngineSessionRef): List<JSONObject> {
         validateTarget(ref, null)
         val seen = mutableSetOf<String>()
-        val rows = linkedMapOf<String, QueuedMessage>()
+        val rows = linkedMapOf<String, JSONObject>()
         var cursor: String? = null
         do {
             val result = rpc.call("thread/queue/list",
@@ -274,7 +294,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             result.getJSONArray("data").objects().forEach {
                 val id = it.string("id")
                 check(id.isNotBlank() && it.string("clientUserMessageId").isNotBlank()) { "队列条目缺少标识" }
-                rows[id] = QueuedMessage.parse(it)
+                rows[id] = it
             }
             cursor = result.string("nextCursor").ifBlank { null }
             check(cursor == null || seen.add(cursor)) { "队列分页游标重复" }
@@ -300,7 +320,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     }
     override suspend fun send(message: EngineMessage, beforeDispatch: suspend () -> Unit): EngineReceipt {
         validateTarget(message.session, null); checkChoice(message.choice)
-        val attached = attach(message.session, fullAccess = true)
+        val attached = attach(message.session)
         return sendAttached(message, attached, beforeDispatch)
     }
     /** Reconstruct only PocketHelm-generated upload paths, never arbitrary paths from chat. */
@@ -359,7 +379,6 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         validateTarget(message.session, null); checkChoice(message.choice)
         require(attached.owner === rpc && attached.session == message.session) { "会话连接已变化，请重新准备发送" }
         require(message.commandId.isNotBlank() && (message.text.isNotBlank() || message.attachments.isNotEmpty())) { "请输入消息或添加图片" }
-        if (!attached.unmaterialized) fullAccess(attached.response)
         val metadata = SessionInfo.parse(attached.response.getJSONObject("thread"))
         require(metadata.id == message.session.nativeId) { "恢复目标与发送会话不一致" }
         if (attached.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
@@ -386,7 +405,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             when (delivery) {
                 ReceiptDelivery.Steered -> rpc.call("turn/steer", params.put("expectedTurnId", message.expectedRunId))
                 ReceiptDelivery.Queued -> rpc.call("thread/queue/add", params)
-                ReceiptDelivery.Accepted -> rpc.call("turn/start", params.put("approvalPolicy", "never").put("sandboxPolicy", obj("type" to "dangerFullAccess")).apply {
+                ReceiptDelivery.Accepted -> rpc.call("turn/start", params.apply {
                     message.choice?.let { put("model", it.model); if (it.level.isNotBlank()) put("effort", it.level) }
                 })
             }
