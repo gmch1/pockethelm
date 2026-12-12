@@ -12,8 +12,9 @@ import org.json.JSONObject
 internal class CodexEditorStore(private val vault: Vault) {
     data class Address(val draft: String, val pending: String) {
         val revision = "$draft:revision"
+        val recovered = "$pending:recovered"
     }
-    data class Editor(val text: String, val revision: String, val pending: JSONObject?)
+    data class Editor(val text: String, val revision: String, val pending: JSONObject?, val recovered: JSONObject?)
     private val disk = Dispatchers.IO.limitedParallelism(1)
 
     suspend fun load(key: Address) = withContext(disk) {
@@ -24,7 +25,7 @@ internal class CodexEditorStore(private val vault: Vault) {
             // ownership of this text merely because the two strings happen to match.
             java.util.UUID.randomUUID().toString().also { vault.put(key.revision, it) }
         } else ""
-        Editor(draft, revision, pending)
+        Editor(draft, revision, pending, vault.get(key.recovered)?.let(::JSONObject))
     }
 
     suspend fun edit(key: Address, text: String, revision: String) = withContext(disk) {
@@ -36,14 +37,24 @@ internal class CodexEditorStore(private val vault: Vault) {
         vault.put(key.pending, submission.receipt().toString())
     }
 
-    suspend fun resolve(key: Address, submission: CodexSubmission, delivered: Boolean) = withContext(disk) {
-        val raw = vault.get(key.pending) ?: return@withContext
-        if (JSONObject(raw).string("clientId") != submission.clientId) return@withContext
+    suspend fun forgetRecovery(key: Address, clientId: String) = withContext(disk) {
+        val raw = vault.get(key.recovered) ?: return@withContext
+        if (JSONObject(raw).string("clientId") == clientId) vault.put(key.recovered, null)
+    }
+
+    suspend fun resolve(key: Address, submission: CodexSubmission, delivered: Boolean): Boolean = withContext(disk) {
+        val raw = vault.get(key.pending) ?: return@withContext false
+        if (JSONObject(raw).string("clientId") != submission.clientId) return@withContext false
         val changes = mutableMapOf<String, String?>(key.pending to null)
         if (delivered && submission.ownsDraft(vault.get(key.draft).orEmpty(), vault.get(key.revision).orEmpty())) {
             changes[key.draft] = null
             changes[key.revision] = null
         }
+        // Old builds could die between deleting a queued entry and steering it.
+        // Manual release must leave a durable copy, even when a different draft is open.
+        val archive = submission.fromQueue && !delivered
+        if (archive) changes[key.recovered] = raw
         vault.commitValues(changes)
+        archive
     }
 }

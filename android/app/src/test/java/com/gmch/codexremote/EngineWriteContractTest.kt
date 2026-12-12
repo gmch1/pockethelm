@@ -27,7 +27,8 @@ class EngineWriteContractTest {
             Triple("active", MessageDelivery.Queue, "thread/queue/add"), Triple("active", MessageDelivery.Steer, "turn/steer"))) {
             var persisted = false
             val wire = Wire { name, _ -> if (name == "thread/resume") attached(runtime) else {
-                assertTrue(persisted); obj()
+                assertTrue(persisted)
+                if (name == "turn/steer") obj("turnId" to "run") else obj()
             } }
             val adapter = CodexEngineClient(origin("codex"), wire, "/work")
             val result = adapter.send(EngineMessage(adapter.session("s"), "command", "one", delivery, "run")) { persisted = true }
@@ -36,6 +37,37 @@ class EngineWriteContractTest {
             assertEquals("command", wire.params.last().string("clientUserMessageId"))
         }
     }
+    @Test fun steerBindsTheTurnAndSendsTheWholeImageInput() = runBlocking {
+        val wire = Wire { name, _ -> if (name == "thread/resume") attached("active") else obj("turnId" to "run") }
+        val adapter = CodexEngineClient(origin("codex"), wire, "/work")
+        val ref = adapter.session("s")
+        val path = ImagePolicy.codexPath("0123456789abcdef0123")
+        val image = EngineAttachment(ref, path, "photo.jpg", "image/jpeg", 24)
+        for (text in listOf("看这里", "")) {
+            val receipt = adapter.send(EngineMessage(ref, "client", text, MessageDelivery.Steer, "run",
+                attachments = listOf(image))) {}
+            assertEquals(ReceiptDelivery.Steered, receipt.delivery)
+            assertEquals("turn/steer", wire.methods.last())
+            val params = wire.params.last()
+            assertEquals("run", params.string("expectedTurnId"))
+            assertEquals("s", params.string("threadId"))
+            assertEquals(messageInput(text, listOf(path)).toString(), params.getJSONArray("input").toString())
+        }
+    }
+
+    @Test fun steerNeverFallsBackToStartingOrQueuing() = runBlocking {
+        for ((runtime, runId) in listOf("idle" to "run", "active" to "", "active" to "run")) {
+            val wire = Wire { name, _ -> if (name == "thread/resume") attached(runtime) else obj("turnId" to "other") }
+            val adapter = CodexEngineClient(origin("codex"), wire, "/work")
+            val fails = runCatching {
+                adapter.send(EngineMessage(adapter.session("s"), "client", "text", MessageDelivery.Steer, runId)) {}
+            }
+            assertTrue(fails.isFailure)
+            assertEquals(if (runtime == "active" && runId.isNotEmpty()) listOf("thread/resume", "turn/steer")
+                else listOf("thread/resume"), wire.methods)
+        }
+    }
+
     @Test fun codexCreatePersistsNameThenAppliesEffortUsingNativeSchema() = runBlocking {
         val wire = Wire { method, _ -> if (method == "thread/start") attached("idle") else obj() }
         val adapter = CodexEngineClient(origin("codex"), wire, "/work")

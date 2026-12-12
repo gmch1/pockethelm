@@ -14,6 +14,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -243,7 +246,7 @@ class ReadingUiDeviceTest {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         WorkspaceListPage(engine, { require(it in setOf("codex", "dsh")); engine = it },
                             data, connected = true, busy = false, canCreate = true, canOpen = true,
-                            open = {}, create = {}, reconnect = {}, refresh = {}, addProject = { added.set(true) },
+                            open = {}, create = {}, reconnect = {}, refresh = { true }, addProject = { added.set(true) },
                             error = null, dismissError = {}, detail = { _, _ -> }, selectTab = {})
                     }
                     }
@@ -296,4 +299,110 @@ class ReadingUiDeviceTest {
         }
     }
 
+
+    private fun questionAndReply(text: String) = listOf(TimelineItem("u", "userMessage", "第一条要求")) +
+        (1..25).map { TimelineItem("p$it", "mcpToolCall", "工具测试$it", "completed") } +
+        TimelineItem("a", "agentMessage", text)
+
+    @Test fun reopeningConversationFollowsNewTailAfterJump() {
+        val open = mutableStateOf(true)
+        val answer = mutableStateOf("原回答")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme {
+                val holder = rememberSaveableStateHolder()
+                if (open.value) holder.SaveableStateProvider("same-chat") {
+                    ChatTimeline("Codex", questionAndReply(answer.value), emptyList(), emptyList(),
+                        false, false, null, true, false, Modifier.fillMaxSize().safeDrawingPadding(), {}, {}, { _, _ -> })
+                } else Text("已退回列表")
+            } } }
+            await { matching("原回答").isNotEmpty() }
+            click("第一条要求")
+            await { matching("回到最新").isNotEmpty() && matching("工具测试1").isNotEmpty() }
+            instrumentation.runOnMainSync { open.value = false }
+            await { matching("已退回列表").isNotEmpty() }
+            instrumentation.runOnMainSync { answer.value = "重开后的最新回答"; open.value = true }
+            await { matching("重开后的最新回答").isNotEmpty() && matching("回到最新").isEmpty() }
+        }
+    }
+
+    @Test fun formattedAnswerGrowsAtTailWithoutMovingOlderReading() {
+        val answer = mutableStateOf("开始同步")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme {
+                ChatTimeline("Codex", questionAndReply(answer.value), emptyList(), emptyList(),
+                    false, false, null, true, false, Modifier.fillMaxSize().safeDrawingPadding(), {}, {}, { _, _ -> })
+            } } }
+            await { matching("开始同步").isNotEmpty() }
+            val table = "| 项目 | 说明 |\n| --- | --- |\n" +
+                (1..24).joinToString("\n") { "| 第 $it 项 | 内容较长，需要根据屏幕宽度自动换行 |" }
+            instrumentation.runOnMainSync { answer.value = "$table\n\n**最终结论**" }
+            await { matching("最终结论").any { it.text?.toString() == "最终结论" } }
+            click("第一条要求")
+            await { matching("回到最新").isNotEmpty() && matching("工具测试1").isNotEmpty() }
+            instrumentation.runOnMainSync { answer.value += "\n\n新的补充" }
+            instrumentation.waitForIdleSync()
+            assertTrue(matching("工具测试1").isNotEmpty())
+            click("回到最新")
+            await { matching("新的补充").any { it.text?.toString() == "新的补充" } }
+        }
+    }
+
+    @Test fun streamingTableKeepsGridAndNeverCollapses() {
+        val initial = """| 项目 | 验证说明 | 数量 |
+            |:---|:---:|---:|
+            | 列表 | 重新进入会话后自动滚动到最新消息 | 12 |
+            | **表格** | 多行文字与短文本的边框连续 | 3 |
+            | 图片 | 预览 | 8 |""".trimIndent()
+        val text = mutableStateOf(initial)
+        val heights = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+                    Text("检查结果", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(12.dp))
+                    Column(Modifier.fillMaxWidth().onSizeChanged { size -> heights.add(size.height) }) {
+                        AgentParagraph(TimelineItem("stream", "agentMessage", text.value), "Codex") { _, _ -> }
+                    }
+                }
+            } } }
+            await { matching("验证说明").any { it.text?.toString() == "验证说明" } }
+            instrumentation.waitForIdleSync()
+            val initialHeight = heights.last()
+            heights.clear()
+            for (chunk in listOf("\n| 草稿", " | 历史", "同步期间", "保留输入", " | 2 |", "\n\n", "检查完毕")) {
+                instrumentation.runOnMainSync { text.value += chunk }
+                Thread.sleep(90)
+            }
+            await { matching("检查完毕").any { it.text?.toString() == "检查完毕" } }
+            captureList("table-stream")
+            assertTrue("Table shrank while appending: $initialHeight -> $heights", heights.none { it < initialHeight })
+            fun bounds(label: String) = android.graphics.Rect().also { rect ->
+                matching(label).first { it.text?.toString() == label }.getBoundsInScreen(rect)
+            }
+            assertEquals(bounds("项目").left, bounds("表格").left)
+            assertEquals(bounds("验证说明").left, bounds("预览").left)
+            assertEquals(bounds("数量").right, bounds("12").right)
+            assertTrue(bounds("数量").width() > 0)
+        }
+    }
+
+    @Test fun wideTableScrollsAsOneGridAndKeepsOffsetOnAppend() {
+        val text = mutableStateOf("| 序号 | 名称 | 说明 | 状态 | 数量 | 末列 |\n" +
+            "|---|---|---|---|---|---|\n| 1 | 工作区 | 检查消息 | 正常 | 3 | 末端内容 |")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme {
+                Column(Modifier.safeDrawingPadding().width(300.dp)) { MarkdownText(text.value) }
+            } } }
+            await { matching("序号").isNotEmpty() && nodes().any { it.isScrollable } }
+            val scroller = nodes().first { it.isVisibleToUser && it.isScrollable }
+            assertTrue(scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+            await { matching("末列").isNotEmpty() && matching("末端内容").isNotEmpty() }
+            instrumentation.runOnMainSync { text.value += "\n| 2 | 项目 | 回填 | 正常 | 4 | 新增内容 |" }
+            await { matching("新增内容").isNotEmpty() }
+            fun left(label: String) = android.graphics.Rect().also { matching(label).first().getBoundsInScreen(it) }.left
+            assertEquals(left("末列"), left("末端内容"))
+            assertEquals(left("末列"), left("新增内容"))
+            assertTrue(matching("序号").isEmpty())
+        }
+    }
 }

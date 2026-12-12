@@ -27,8 +27,10 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
     var confirmId by remember { mutableStateOf<String?>(null) }
     val status = when {
         !state.connected -> "离线"
-        state.stopping -> "停止中"
         approvals.isNotEmpty() -> "待应答"
+        session.waitingForInput || session.waitingForApproval -> session.status
+        state.uncertain != null && !state.sending -> "待核对"
+        state.stopping -> "停止中"
         else -> session.status
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -63,23 +65,36 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         WorkspaceError(state.error, vm::dismissError, detail)
         if (!state.connected || state.historyCached) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (!state.connected) "离线 · 草稿保存在本机" else "上次内容 · 正在同步",
-                    Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Text(when {
+                    !state.connected -> "离线 · 草稿保存在本机"
+                    state.historyLoading -> "上次内容 · 正在同步"
+                    else -> "显示上次内容，尚未同步最新消息"
+                }, Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
                 if (!state.connected) TextButton(vm::connect, enabled = !state.busy) { Text("重新连接") }
+                else if (!state.historyLoading) TextButton(vm::retryHistory) { Text("重新同步") }
             }
         }
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
+        state.editorError?.let { message ->
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
+                TextButton(vm::retryEditor, enabled = !state.editorLoading) { Text("重读草稿与回执") }
+            }
+        }
+        if (session.canAcceptDirectInput == false && state.connected)
+            Text("此会话暂不接受直接输入，可保留草稿", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
         val pending = state.uncertain?.string("clientId")
+        val legacy = state.uncertain?.optBoolean("fromQueue") == true
         if (pending != null && !state.sending) {
             Surface(color = colors.tertiaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("发送结果待核对，不会自动重发", Modifier.weight(1f), fontSize = 12.sp)
+                    Text(if (legacy) "旧版操作待核对，请检查原队列与历史" else "发送结果待核对，不会自动重发", Modifier.weight(1f), fontSize = 12.sp)
                     TextButton(vm::refresh, enabled = state.connected) { Text("刷新核对") }
                     TextButton({ confirmId = pending }) { Text("手动核对") }
                 }
             }
             if (confirmId == pending) AlertDialog(onDismissRequest = { confirmId = null },
-                title = { Text("解除待核对状态") }, text = { Text("请先核对历史和队列。解除后保留草稿，不会自动发送。") },
+                title = { Text("解除待核对状态") }, text = { Text(if (legacy) "原消息可能仍在队列中。解除后保留本机副本，不会自动发送。" else "请先核对历史和队列。解除后保留草稿，不会自动发送。") },
                 confirmButton = { TextButton({ vm.clearUncertain(pending); confirmId = null }) { Text("已核对，解除") } },
                 dismissButton = { TextButton({ confirmId = null }) { Text("返回") } })
         }
@@ -90,11 +105,21 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                 TextButton(vm::retryQueue, enabled = state.connected) { Text("重试") }
             }
         }
-        ChatTimeline("Codex", state.items, state.outgoing, state.queue, state.historyCursor != null,
+        val loadPhoto = remember(vm, session.id, state.profile.resumeIdentity, state.connected, vm.connectionRevision) {
+            vm.photoLoader()
+        }
+        val paths = remember(state.profile.root, session.cwd) { ReplyImagePaths(state.profile.root, session.cwd) }
+        val replyLoad = remember(paths, loadPhoto) { vm.photoLoader(paths) }
+        val rows = remember(state.items, state.outgoing, state.queue) {
+            codexRows(state.items, state.outgoing, state.queue)
+        }
+        ChatTimeline("Codex", state.items, rows.outgoing, emptyList(), state.historyCursor != null,
             state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
             history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
-            removeQueued = vm::deleteQueued, dismissFailed = vm::dismissFailed, foldProcesses = true)
+            dismissFailed = vm::dismissFailed, foldProcesses = true, loadPhoto = loadPhoto,
+            replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad)))
         ExecutionControls(state, vm)
+        CodexQueue(rows.waiting, state, loadPhoto, vm)
         CodexEditor(state, vm, session)
     }
     if (approvalSheet && approvals.isNotEmpty())
@@ -105,14 +130,18 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
 private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,
-        canSend = !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
+        canSend = session.canAcceptDirectInput != false && !state.historyCached && state.editorError == null &&
+            !state.sending && !state.attachmentsBusy && !state.editorLoading && state.connected &&
             (state.draft.isNotBlank() || state.attachments.isNotEmpty()) && state.uncertain == null && !state.busy,
-        send = vm::send, attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
+        send = { vm.send(steer = false, expected = session) },
+        steer = { vm.send(steer = true, expected = session) },
+        turnReady = session.activeTurnId.isNotBlank() && !state.historyCached,
+        attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
         canAttach = state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
         removeAttachment = vm::removeAttachment, inFlight = session.runtime == "active",
         stop = if (state.connected && session.activeTurnId.isNotBlank()) ({ vm.interrupt(session) }) else null,
         stopping = state.stopping, connected = state.connected, loading = state.editorLoading,
-        pending = state.uncertain != null, queueHint = "补充内容将排队")
+        pending = state.uncertain != null)
 }
 
 @Composable

@@ -106,7 +106,7 @@ internal class CodexThreadSync(
         if ((statusRevisions[id] ?: 0L) != statusRevision) {
             // A completion/next-turn event may arrive while history is being paged in.
             mutable.value.selected?.let { liveStatus ->
-                updated = updated.copy(runtime = liveStatus.runtime)
+                updated = updated.copy(runtime = liveStatus.runtime, activeFlags = liveStatus.activeFlags)
                 if ((turnRevisions[id] ?: 0L) != turnRevision) updated = updated.copy(
                     lastTurnStatus = liveStatus.lastTurnStatus, activeTurnId = liveStatus.activeTurnId)
                 else if (liveStatus.runtime != "active") updated = updated.copy(activeTurnId = "")
@@ -246,8 +246,10 @@ internal class CodexThreadSync(
         if (method == "thread/status/changed") {
             statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1L
             val runtime = p.optJSONObject("status")?.string("type") ?: return
-            mutable.update { it.copy(sessions = it.sessions.map { s -> if (s.id == threadId) s.copy(runtime = runtime) else s },
-                selected = it.selected?.let { s -> if (s.id == threadId) s.copy(runtime = runtime) else s }) }
+            val flags = p.optJSONObject("status")?.optJSONArray("activeFlags").strings().toSet()
+            fun changed(s: SessionInfo) = if (s.id == threadId) s.copy(runtime = runtime, activeFlags = flags,
+                activeTurnId = if (runtime == "active") s.activeTurnId else "") else s
+            mutable.update { it.copy(sessions = it.sessions.map(::changed), selected = it.selected?.let(::changed)) }
         }
         if (threadId.isBlank()) return
         if (method == "turn/started" || method == "turn/completed") {
@@ -297,7 +299,8 @@ internal class CodexThreadSync(
         statusRevisions[threadId] = (statusRevisions[threadId] ?: 0L) + 1
         turnRevisions[threadId] = (turnRevisions[threadId] ?: 0L) + 1
         fun updated(s: SessionInfo) = if (s.id != threadId) s else s.copy(
-            runtime = if (active) "active" else "idle", lastTurnStatus = status, activeTurnId = if (active) id else "")
+            runtime = if (active) "active" else "idle", lastTurnStatus = status, activeTurnId = if (active) id else "",
+            activeFlags = if (active && s.activeTurnId == id) s.activeFlags else emptySet())
         mutable.update { state ->
             val next = state.copy(sessions = state.sessions.map(::updated), selected = state.selected?.let(::updated))
             if (state.selected?.id != threadId) next else next.copy(

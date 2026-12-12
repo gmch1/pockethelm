@@ -102,7 +102,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 connected = state.connected, busy = state.busy,
                 canCreate = state.connected && !state.busy, canOpen = !state.busy,
                 open = { id -> state.sessions.find { it.id == id }?.let(vm::openThread) }, create = { newThread = true },
-                reconnect = vm::connect, refresh = vm::refresh, addProject = null,
+                reconnect = vm::connect, refresh = vm::refreshSessions, addProject = null,
                 error = state.error, dismissError = vm::dismissError, detail = { title, text -> details = title to text },
                 selectTab = vm::tab, more = state.cursor?.takeIf { it.isNotBlank() }?.let { { vm.moreSessions(); Unit } })
         }
@@ -210,7 +210,7 @@ internal fun UserMessageBar(
                 if (latest != null) onJump(latest.id) else showMessages = true
             }.padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp)) {
                 if (!compact) Text("你的消息 · 点击定位" + (latest?.let { " · ${messageTime(it.timestampMs)}" } ?: ""), fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
-                Text(latest?.text?.take(300)?.ifBlank { "查看消息" } ?: "加载更早的消息", fontSize = 12.sp,
+                Text(latest?.summary?.take(300)?.ifBlank { "查看消息" } ?: "加载更早的消息", fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton({ showMessages = true }, Modifier.size(if (compact) 36.dp else 48.dp)) { Icon(Icons.Outlined.ExpandMore, "选择要跳转的消息") }
@@ -223,7 +223,7 @@ internal fun UserMessageBar(
             items(messages.asReversed(), key = { it.id }) { message ->
                 Column(Modifier.fillMaxWidth().clickable { showMessages = false; onJump(message.id) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     Text(messageTime(message.timestampMs), fontSize = 10.sp, color = Muted)
-                    Text(message.text.take(1200).ifBlank { "查看消息" }, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                    Text(message.summary.take(1200).ifBlank { "查看消息" }, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                 }
                 HorizontalDivider(color = Line)
             }

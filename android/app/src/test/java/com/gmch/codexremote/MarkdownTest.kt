@@ -1,9 +1,21 @@
 package com.gmch.codexremote
 
+import androidx.compose.ui.text.style.TextAlign
 import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun headerAlignmentAndMissingCellsRemainStableWhileStreaming() {
+        val header = "| 左 | 中 | 右 |\n|:---|:---:|---:|\n"
+        for (row in listOf("| 数据 |", "| 数据 | 居中", "| 数据 | 居中 | 42 |")) {
+            val table = parseMarkdown(header + row).single()
+            assertEquals(listOf(TextAlign.Left, TextAlign.Center, TextAlign.Right), table.alignments)
+            assertEquals(2, table.rows.size)
+            assertTrue(table.rows.all { it.size == 3 })
+            assertEquals(if ("42" in row) "42" else "", table.rows.last().last().joinToString("") { it.text })
+        }
+    }
+
     @Test fun replyMarkupBecomesStyledTextAndLists() {
         val blocks = parseMarkdown("已发布 **0.4.35 / 45**。\n\n- 提交：`fdff5132`\n- **未 push**\n\n3. 第三项\n4. 第四项")
         assertTrue(blocks.first().runs.any { it.bold && it.text == "0.4.35 / 45" })

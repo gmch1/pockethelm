@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import android.content.Context
+import com.gmch.codexremote.engines.contract.MessagePhotos
 import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,7 +23,9 @@ internal data class ResumeSnapshot(
         "sessions" to JSONArray(sessions.take(60).map(::sessionJson)), "projects" to JSONArray(projects.take(100)),
         "selected" to selected?.let(::sessionJson),
         "items" to JSONArray(boundedItems(items).map { obj("id" to it.id, "kind" to it.kind, "text" to it.text,
-            "status" to it.status, "clientId" to it.clientId, "entityId" to it.entityId, "timestampMs" to it.timestampMs) }))
+            "status" to it.status, "clientId" to it.clientId, "entityId" to it.entityId, "timestampMs" to it.timestampMs,
+            "photoIds" to it.photos?.let { photos -> JSONArray(photos.ids) },
+            "caption" to it.photos?.caption) }))
 
     companion object {
         fun codex(s: UiState) = ResumeSnapshot(s.profile.resumeIdentity, s.tab, s.sessions, s.projects, s.selected, s.items)
@@ -35,7 +38,9 @@ internal data class ResumeSnapshot(
                     val limit = minOf(12_000, remaining)
                     val text = if (item.text.length > limit) item.text.take(limit) + "\n[本地预览已截断，联网后更新]" else item.text
                     remaining -= text.length
-                    item.copy(text = text)
+                    item.copy(text = text, photos = item.photos?.let { photos ->
+                        photos.copy(caption = photos.caption.take(limit), ids = photos.ids.take(ImagePolicy.MESSAGE_MAX))
+                    })
                 }
             }.asReversed()
         }
@@ -44,7 +49,8 @@ internal data class ResumeSnapshot(
             return ResumeSnapshot(j.getString("environment"), j.optInt("tab").coerceIn(0, 2),
                 j.optJSONArray("sessions").objects().take(60).map(SessionInfo::parse), j.optJSONArray("projects").strings().take(100),
                 j.optJSONObject("selected")?.let(SessionInfo::parse),
-                j.optJSONArray("items").objects().takeLast(80).map { TimelineItem(it.getString("id"), it.getString("kind"), it.getString("text"), it.string("status"), it.string("clientId"), it.string("entityId"), messageTimestamp(it.opt("timestampMs"))) })
+                j.optJSONArray("items").objects().takeLast(80).map { TimelineItem(it.getString("id"), it.getString("kind"), it.getString("text"), it.string("status"), it.string("clientId"), it.string("entityId"), messageTimestamp(it.opt("timestampMs")),
+                    it.optJSONArray("photoIds")?.strings()?.let { ids -> MessagePhotos(ids, it.string("caption")) }) })
         }
     }
 }

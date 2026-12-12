@@ -51,12 +51,12 @@ class ImageAttachmentTest {
         assertEquals("localImage", only.getJSONObject(0).string("type"))
     }
     @Test fun codexTimelineLabelsImagesWithoutPathsOrData() {
-        assertEquals("[图片] photo.jpg", imageItemLabel(obj("type" to "localImage", "path" to "/tmp/x/photo.jpg")))
+        assertEquals("[图片]", imageItemLabel(obj("type" to "localImage", "path" to "/tmp/x/photo.jpg")))
         assertEquals("[图片]", imageItemLabel(obj("type" to "image", "url" to "data:image/png;base64,AAA")))
         assertEquals("hello", imageItemLabel(obj("type" to "text", "text" to "hello")))
         val item = TimelineItem.parse(obj("id" to "m", "type" to "userMessage",
             "content" to JSONArray().put(obj("type" to "text", "text" to "看"))
                 .put(obj("type" to "localImage", "path" to "/tmp/pockethelm-img-1.jpg"))))
-        assertEquals("看\n[图片] pockethelm-img-1.jpg", item.text)
+        assertEquals("看\n[图片]", item.text)
     }
 }

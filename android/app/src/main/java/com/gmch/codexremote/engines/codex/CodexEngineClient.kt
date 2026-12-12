@@ -185,6 +185,13 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         catch (e: Exception) { throw EngineCreationUnconfirmed(ref, e) }
         return CodexCreated(CodexSession(ref, native.copy(title = title)), ModelSettings.parse(data))
     }
+    suspend fun removeQueued(ref: EngineSessionRef, id: String): Boolean {
+        validateTarget(ref, null)
+        require(id.isNotBlank())
+        return rpc.call("thread/queue/delete", obj("threadId" to ref.nativeId, "queuedSubmissionId" to id))
+            .getBoolean("deleted")
+    }
+
     suspend fun queue(ref: EngineSessionRef): List<QueuedMessage> {
         validateTarget(ref, null)
         val seen = mutableSetOf<String>()
@@ -193,9 +200,10 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         do {
             val result = rpc.call("thread/queue/list",
                 obj("threadId" to ref.nativeId, "cursor" to cursor, "limit" to 100))
-            result.getJSONArray("data").objects().map(QueuedMessage::parse).forEach {
-                check(it.id.isNotBlank() && it.clientId.isNotBlank()) { "队列条目缺少标识" }
-                rows[it.id] = it
+            result.getJSONArray("data").objects().forEach {
+                val id = it.string("id")
+                check(id.isNotBlank() && it.string("clientUserMessageId").isNotBlank()) { "队列条目缺少标识" }
+                rows[id] = QueuedMessage.parse(it)
             }
             cursor = result.string("nextCursor").ifBlank { null }
             check(cursor == null || seen.add(cursor)) { "队列分页游标重复" }
@@ -214,7 +222,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val runId = if (running == true && turn?.status == "inProgress") turn.id else ""
         val queue = if (metadata.runtime == "notLoaded" || empty) emptyList() else
             queue(session)
-                .map { EngineQueuedMessage(it.id, it.clientId, it.text) }
+                .map { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos) }
         val settings = ModelSettings.parse(attached.response)
         val choice = settings.model?.takeIf { it.isNotBlank() }?.let { EngineChoice(origin, model = it, level = settings.effort.orEmpty()) }
         return EngineSessionSnapshot(session, metadata.title, history, running, runId, runId.isNotBlank(), queue, choice)
@@ -224,6 +232,38 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val attached = attach(message.session, fullAccess = true)
         return sendAttached(message, attached, beforeDispatch)
     }
+    /** Reconstruct only PocketHelm-generated upload paths, never arbitrary paths from chat. */
+    suspend fun readPhoto(id: String): ByteArray? {
+        if (!ImagePolicy.isUploadId(id)) return null
+        return readImageFile(ImagePolicy.codexPath(id))
+    }
+
+    suspend fun readReplyImage(paths: ReplyImagePaths, absolute: String): ByteArray? {
+        if (!paths.allows(absolute)) return null
+        // The server reports symlinks for the final component only. Check the
+        // directories too, so a workspace link cannot redirect a preview.
+        var dir = ""
+        for (part in absolute.drop(1).split('/').dropLast(1)) {
+            dir += "/$part"
+            val metadata = rpc.call("fs/getMetadata", obj("path" to dir), timeout = 8_000)
+            if (!metadata.optBoolean("isDirectory") || metadata.optBoolean("isSymlink", true)) return null
+        }
+        return readImageFile(absolute)
+    }
+
+    private suspend fun readImageFile(absolute: String): ByteArray? {
+        val path = obj("path" to absolute)
+        val info = rpc.call("fs/getMetadata", path, timeout = 8_000)
+        val size = info.optLong("sizeBytes", -1)
+        if (!info.optBoolean("isFile") || info.optBoolean("isSymlink", true) ||
+            size !in 1L..ImagePolicy.OUTPUT_MAX_BYTES) return null
+        val data = rpc.call("fs/readFile", path, timeout = 15_000).string("dataBase64")
+        if (data.length > ((size + 2) / 3) * 4) return null
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            java.util.Base64.getDecoder().decode(data).takeIf { it.size.toLong() == size }
+        }
+    }
+
     suspend fun upload(image: ChatAttachment): String {
         val path = ImagePolicy.codexPath(image.id)
         val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -242,8 +282,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         require(metadata.id == message.session.nativeId) { "恢复目标与发送会话不一致" }
         if (attached.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
         val steering = message.delivery == MessageDelivery.Steer
-        if (steering) check(metadata.runtime == "active" && message.expectedRunId.isNotBlank()) { "当前没有可介入的执行，请刷新后重试" }
-        check(!steering || message.attachments.isEmpty()) { "带图片的消息暂不支持介入执行" }
+        validateCodexIntent(message.delivery, metadata, message.expectedRunId)
         val paths = message.attachments.map {
             require(it.session == message.session && it.reference.matches(Regex("/tmp/pockethelm-img-[A-Za-z0-9_-]+\\.jpg"))) { "图片引用不属于当前会话" }
             it.reference
@@ -254,7 +293,12 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         }
         val params = obj("threadId" to message.session.nativeId, "clientUserMessageId" to message.commandId,
             "input" to messageInput(message.text, paths))
-        val delivery = when { steering -> ReceiptDelivery.Steered; metadata.runtime == "active" -> ReceiptDelivery.Queued; else -> ReceiptDelivery.Accepted }
+        val delivery = when (message.delivery) {
+            MessageDelivery.Start -> ReceiptDelivery.Accepted
+            MessageDelivery.Queue -> ReceiptDelivery.Queued
+            MessageDelivery.Steer -> ReceiptDelivery.Steered
+            MessageDelivery.Auto -> if (metadata.runtime == "active") ReceiptDelivery.Queued else ReceiptDelivery.Accepted
+        }
         beforeDispatch()
         val response = try {
             when (delivery) {
@@ -264,11 +308,19 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                     message.choice?.let { put("model", it.model); if (it.level.isNotBlank()) put("effort", it.level) }
                 })
             }
-        } catch (e: RpcException) { throw EngineRejectedException(e.code.toString(), e.message.orEmpty()) }
+        } catch (e: RpcException) {
+            val reason = e.message.orEmpty()
+            val stale = steering && (reason.contains("expected active turn id") || reason.contains("no active turn", ignoreCase = true))
+            throw EngineRejectedException(e.code.toString(),
+                if (stale) "当前回合已变化，补充未发送，草稿已保留" else reason)
+        }
+        if (steering) check(response.string("turnId") == message.expectedRunId) {
+            "补充消息的回执与当前回合不一致，请核对发送结果"
+        }
         val turn = response.optJSONObject("turn")?.takeIf { it.string("status") == "inProgress" }
         val queued = response.optJSONObject("queuedSubmission")?.let(QueuedMessage::parse)
             ?.takeIf { it.id.isNotBlank() && it.clientId == message.commandId }
-            ?.let { EngineQueuedMessage(it.id, it.clientId, it.text) }
+            ?.let { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos) }
         return EngineReceipt(message.commandId, delivery, message.session, turn?.string("id").orEmpty(), queued)
     }
     override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {

@@ -26,9 +26,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -71,6 +77,7 @@ internal fun UiState.directory(): List<WorkspaceSession> {
         val row = info.workspace(sessionsCached || !connected)
         when {
             info.id in waiting -> row.copy(status = "待应答", priority = 3)
+            info.waitingForInput || info.waitingForApproval -> row.copy(priority = 3)
             info.id in pendingSessions -> row.copy(status = "待核对", priority = 3)
             row.running -> row.copy(priority = 2)
             else -> row
@@ -201,9 +208,37 @@ internal fun WorkspaceError(error: String?, dismiss: () -> Unit, detail: (String
 internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     sessions: List<WorkspaceSession>, connected: Boolean, busy: Boolean,
     canCreate: Boolean, canOpen: Boolean,
-    open: (String) -> Unit, create: () -> Unit, reconnect: () -> Unit, refresh: () -> Unit,
+    open: (String) -> Unit, create: () -> Unit, reconnect: () -> Unit, refresh: suspend () -> Boolean,
     addProject: (() -> Unit)?, error: String?, dismissError: () -> Unit, detail: (String, String) -> Unit,
     selectTab: (Int) -> Unit, more: (() -> Unit)? = null, topExtra: @Composable () -> Unit = {}) {
+    // Transient gesture state must not be restored after navigation. Only manual
+    // requests own the spinner; paging, automatic ticks and connecting do not.
+    val pull = remember(engine, connected) { PullToRefreshState() }
+    var refreshing by remember(pull) { mutableStateOf(false) }
+    var refreshResult by remember(pull) { mutableStateOf<Boolean?>(null) }
+    val requestRefresh = {
+        if (connected && !busy && !refreshing) {
+            refreshResult = null
+            refreshing = true
+        }
+    }
+    LaunchedEffect(pull, refreshing) {
+        if (refreshing) {
+            try {
+                refreshResult = refresh()
+            } finally {
+                refreshing = false
+            }
+        } else if (pull.distanceFraction > 0f) {
+            pull.animateToHidden()
+        }
+    }
+    LaunchedEffect(pull, refreshResult) {
+        if (refreshResult != null) {
+            delay(1800)
+            refreshResult = null
+        }
+    }
     var search by rememberSaveable { mutableStateOf("") }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var projectPath by rememberSaveable { mutableStateOf("") }
@@ -286,11 +321,21 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text("${filtered.size} 个会话", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(when {
+                    refreshing -> "刷新中…"
+                    refreshResult == true -> "已刷新"
+                    refreshResult == false -> "刷新未完成"
+                    else -> "${filtered.size} 个会话"
+                }, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 12.sp,
+                    color = when {
+                        refreshResult == false -> MaterialTheme.colorScheme.error
+                        refreshing || refreshResult == true -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    })
                 Box {
                     IconButton({ showMenu = true }) { Icon(Icons.Outlined.MoreVert, "列表菜单", Modifier.size(20.dp)) }
                     DropdownMenu(showMenu, { showMenu = false }) {
-                        DropdownMenuItem({ Text("刷新") }, { showMenu = false; refresh() }, enabled = connected && !busy,
+                        DropdownMenuItem({ Text("刷新") }, { showMenu = false; requestRefresh() }, enabled = connected && !busy && !refreshing,
                             leadingIcon = { Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)) })
                         HorizontalDivider()
                         DropdownMenuItem({ Text("最近活动优先") }, { showMenu = false; newestFirst = true },
@@ -307,8 +352,8 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
             if (!connected) OfflineBanner(busy, reconnect)
             WorkspaceError(error, dismissError, detail)
             topExtra()
-            PullToRefreshBox(isRefreshing = busy, onRefresh = { if (connected && !busy) refresh() },
-                modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().pullToRefresh(
+                isRefreshing = refreshing, state = pull, enabled = connected && !busy, onRefresh = requestRefresh)) {
                 LazyColumn(Modifier.fillMaxSize(), state = list) {
                     if (filtered.isEmpty()) item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 72.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -322,15 +367,19 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                                 else -> "暂无会话"
                             }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (filtersActive) TextButton({ search = ""; projectPath = ""; onlyRunning = false }) { Text("清除筛选") }
-                            if (error != null && !busy) TextButton(refresh, enabled = connected) { Text("重试") }
+                            if (error != null && !busy) TextButton(requestRefresh, enabled = connected && !refreshing) { Text("重试") }
                         }
                     }
                     items(filtered, key = { it.id }) { row ->
                         ConversationRow(row, canOpen) { open(row.id) }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
-                    if (more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy) { Text("加载更多会话") } }
+                    if (more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy && !refreshing) { Text("加载更多会话") } }
                     item { Spacer(Modifier.height(8.dp)) }
+                }
+                if (connected && (refreshing || pull.distanceFraction > 0f)) {
+                    PullToRefreshDefaults.Indicator(state = pull, isRefreshing = refreshing,
+                        modifier = Modifier.align(Alignment.TopCenter).semantics { contentDescription = "下拉刷新指示器" })
                 }
             }
         }
@@ -547,10 +596,13 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     promoteQueued: ((QueuedMessage) -> Unit)? = null,
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
     acknowledge: ((OutgoingMessage) -> Unit)? = null,
-    queueLabel: String = "已排队", foldProcesses: Boolean = false) {
+    queueLabel: String = "已排队", foldProcesses: Boolean = false, loadPhoto: PhotoLoader? = null,
+    replyPhotos: ReplyPhotos? = null) {
     val list = rememberLazyListState()
-    var follow by rememberSaveable { mutableStateOf(true) }
+    // A deliberate jump applies only to this visit, not to the next open.
+    var follow by remember { mutableStateOf(true) }
     var jump by remember { mutableStateOf<String?>(null) }
+    val photoViewer = loadPhoto?.let { rememberPhotoViewer(it) }
     val all = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
     val groups = remember(all, foldProcesses) { if (foldProcesses) processGroups(all) else emptyMap() }
     val rows = remember(all, groups) {
@@ -570,9 +622,16 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
             }
         }
     } }
-    val tail = (if (hasMore) 1 else 0) + maxOf(1, rows.size) +
-        (if (diff.isNotBlank()) 1 else 0)
-    LaunchedEffect(follow, tail, rows.lastOrNull(), ime) { if (follow && rows.isNotEmpty()) list.scrollToItem(tail) }
+    // Follow the measured end, including asynchronous Markdown, photos and IME
+    // changes. Text deltas that do not change the layout need no scroll.
+    LaunchedEffect(list, follow) {
+        if (!follow) return@LaunchedEffect
+        snapshotFlow {
+            if (!list.isScrollInProgress && list.canScrollForward) list.layoutInfo.totalItemsCount else 0
+        }.collect { count ->
+            if (count > 0 && follow && !list.isScrollInProgress) list.scrollToItem(count - 1)
+        }
+    }
     LaunchedEffect(jump, rows, hasMore) {
         val index = rows.indexOfFirst { it.id == jump }
         if (jump != null && index >= 0) { list.scrollToItem(index + if (hasMore) 1 else 0); jump = null }
@@ -597,25 +656,25 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
             }
             items(rows, key = { it.key }) { row ->
                 when (chatRowRenderKind(row)) {
-                    "userBubble" -> when {
-                        row.outgoing != null -> UserBubble(row.outgoing.text,
-                            receipt = outgoingStatusLabel(row.outgoing),
-                            receiptFailed = row.outgoing.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN),
-                            actions = outgoingBubbleActions(row.outgoing, dismissFailed, acknowledge),
-                            truncated = row.outgoing.text.length > 24_000, detail = detail)
-                        row.queued != null -> UserBubble(row.queued.text,
-                            receipt = queueLabel,
-                            receiptFailed = false,
-                            actions = queuedBubbleActions(row.queued, connected && !busy, promoteQueued, removeQueued),
-                            truncated = row.queued.text.length > 24_000, detail = detail)
-                        // Server history userMessage: same bubble, no per-message actions (R28).
-                        else -> UserBubble(row.item!!.text,
-                            receipt = "", receiptFailed = false, actions = emptyList(),
-                            truncated = row.item.text.length > 24_000, detail = detail)
+                    "userBubble" -> {
+                        val photos = row.photos?.takeIf { loadPhoto != null }
+                        val caption = photos?.caption ?: row.text
+                        val receipt = when {
+                            row.outgoing != null -> outgoingStatusLabel(row.outgoing)
+                            row.queued != null -> queueLabel
+                            else -> ""
+                        }
+                        val actions = when {
+                            row.outgoing != null -> outgoingBubbleActions(row.outgoing, dismissFailed, acknowledge)
+                            row.queued != null -> queuedBubbleActions(row.queued, connected && !busy, promoteQueued, removeQueued)
+                            else -> emptyList()
+                        }
+                        UserBubble(caption, receipt, row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN),
+                            actions, caption.length > 24_000, photos?.ids.orEmpty(), row.clientId, photoViewer, detail)
                     }
                     "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
                     "agentParagraph" -> AgentParagraph(row.item!!,
-                        agent = if (row.item.kind == "plan") "计划" else agent, detail = detail)
+                        agent = if (row.item.kind == "plan") "计划" else agent, replyPhotos = replyPhotos, detail = detail)
                     "processRow" -> {
                         val group = groups[row.key]
                         if (group == null) ProcessRow(row.item!!, detail) else ProcessGroup(group, detail)
@@ -632,37 +691,46 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
 
 /** Menu entry of a user bubble; destructive entries render in the error color. */
 internal data class UserBubbleAction(val label: String, val destructive: Boolean = false,
-    val enabled: Boolean = true, val action: () -> Unit)
+    val enabled: Boolean = true, val promote: Boolean = false, val action: () -> Unit)
 
 /** Codex-style user message: a right-aligned white pill with an inline overflow menu. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun UserBubble(text: String, receipt: String, receiptFailed: Boolean,
-    actions: List<UserBubbleAction>, truncated: Boolean, detail: (String, String) -> Unit) {
+    actions: List<UserBubbleAction>, truncated: Boolean,
+    photoIds: List<String> = emptyList(), clientId: String = "", photoViewer: PhotoViewer? = null,
+    detail: (String, String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Box(Modifier.widthIn(max = 306.dp).clip(RoundedCornerShape(22.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(22.dp))
+        val hasPhotos = photoIds.isNotEmpty() && photoViewer != null
+        Column(Modifier.widthIn(max = 306.dp).clip(RoundedCornerShape(22.dp))
+            .background(if (hasPhotos) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
             .combinedClickable(onClickLabel = if (truncated) "查看完整内容" else null,
                 onClick = { if (truncated) detail("你", text) },
                 onLongClickLabel = if (actions.isNotEmpty()) "消息操作" else null,
                 onLongClick = { if (actions.isNotEmpty()) menu = true })
-            .padding(horizontal = 12.dp, vertical = 9.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Checklist, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                SelectionContainer {
+            .padding(if (hasPhotos) 6.dp else 10.dp),
+            horizontalAlignment = Alignment.End) {
+            if (hasPhotos) PhotoGallery(photoIds, clientId, checkNotNull(photoViewer))
+            if (text.isNotBlank() || actions.isNotEmpty()) Row(
+                Modifier.padding(horizontal = if (hasPhotos) 6.dp else 2.dp, vertical = if (hasPhotos) 4.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (text.isNotBlank()) SelectionContainer(Modifier.weight(1f, fill = false)) {
                     Text(text.take(24_000), fontSize = 14.sp, lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (actions.isNotEmpty()) Box {
                     Icon(Icons.Outlined.MoreHoriz, "消息操作",
-                        Modifier.size(18.dp).clickable(role = Role.Button, onClickLabel = "消息操作") { menu = true },
+                        Modifier.size(36.dp).clickable(role = Role.Button, onClickLabel = "消息操作") { menu = true }.padding(6.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     DropdownMenu(menu, { menu = false }) {
                         actions.forEach { entry ->
                             DropdownMenuItem(text = { Text(entry.label, color = if (entry.destructive)
                                 MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = if (entry.promote) ({
+                                    Icon(Icons.AutoMirrored.Outlined.Redo, null, tint = MaterialTheme.colorScheme.primary)
+                                }) else null,
                                 onClick = { menu = false; entry.action() }, enabled = entry.enabled)
                         }
                     }
@@ -689,7 +757,7 @@ private fun outgoingBubbleActions(message: OutgoingMessage,
 private fun queuedBubbleActions(queued: QueuedMessage, enabled: Boolean,
     promote: ((QueuedMessage) -> Unit)?,
     remove: ((QueuedMessage) -> Unit)?): List<UserBubbleAction> = buildList {
-    if (promote != null) add(UserBubbleAction("立即发送", enabled = enabled) { promote(queued) })
+    if (promote != null) add(UserBubbleAction("立即发送", enabled = enabled, promote = true) { promote(queued) })
     if (remove != null) add(UserBubbleAction("移出队列", destructive = true, enabled = enabled) { remove(queued) })
 }
 
@@ -710,10 +778,10 @@ internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Uni
 
 /** Agent answers and plans read as plain paragraphs; long text still opens the detail sheet. */
 @Composable
-internal fun AgentParagraph(item: TimelineItem, agent: String, detail: (String, String) -> Unit) {
+internal fun AgentParagraph(item: TimelineItem, agent: String, replyPhotos: ReplyPhotos? = null, detail: (String, String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         SelectionContainer {
-            MarkdownText(item.text.ifBlank { "执行中…" }.take(24_000))
+            MarkdownText(item.text.ifBlank { "执行中…" }.take(24_000), item.id, replyPhotos)
         }
         if (item.text.length > 24_000) TextButton({ detail(agent, item.text) },
             contentPadding = PaddingValues(top = 4.dp, start = 0.dp)) {

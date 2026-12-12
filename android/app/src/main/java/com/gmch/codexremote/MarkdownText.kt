@@ -5,17 +5,22 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.conflate
 import org.commonmark.node.*
 import org.commonmark.node.Text as MdText
 import org.commonmark.node.Paragraph as MdParagraph
@@ -23,15 +28,17 @@ import org.commonmark.parser.Parser
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.gfm.tables.TableCell
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import java.net.URI
 
 internal data class MarkdownRun(val text: String, val bold: Boolean = false, val italic: Boolean = false,
-    val code: Boolean = false, val strike: Boolean = false, val link: String? = null)
+    val code: Boolean = false, val strike: Boolean = false, val link: String? = null, val photo: String? = null)
 internal data class MarkdownBlock(val kind: String, val runs: List<MarkdownRun> = emptyList(),
     val depth: Int = 0, val marker: String = "", val heading: Int = 0, val quoted: Boolean = false,
-    val code: String = "", val language: String = "", val rows: List<List<List<MarkdownRun>>> = emptyList())
+    val code: String = "", val language: String = "", val rows: List<List<List<MarkdownRun>>> = emptyList(),
+    val alignments: List<TextAlign> = emptyList())
 
 internal fun safeMarkdownLink(destination: String): String? = runCatching {
     val uri = URI(destination)
@@ -40,14 +47,47 @@ internal fun safeMarkdownLink(destination: String): String? = runCatching {
 
 private val markdownParser = Parser.builder().extensions(listOf(TablesExtension.create(), StrikethroughExtension.create())).build()
 private fun Node.children(): List<Node> = buildList { var child = firstChild; while (child != null) { add(child); child = child.next } }
-private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun("")): List<MarkdownRun> = buildList {
+private val imageToken = Regex(
+    """(?:^|(?<=[\s（(：]))(?:file:///|sandbox:/|/|~/|\./|artifacts/)[^\s()（）<>]+?\.(?:png|jpe?g|webp|gif)(?=$|[\s)），。！,])""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
+    paths: ReplyImagePaths? = null): List<MarkdownRun> = buildList {
     node.children().forEach { child ->
+        if (paths != null) {
+            val destination = when (child) {
+                is Link -> child.destination
+                is Image -> child.destination
+                is Code -> child.literal
+                else -> null
+            }
+            val path = destination?.let(paths::resolve)
+            if (path != null) {
+                val label = inlineMarkdown(child).joinToString("") { it.text }.trim()
+                add(style.copy(text = label.takeUnless { it == destination || it == path }.orEmpty(), photo = path))
+                return@forEach
+            }
+            if (child is MdText) {
+                var start = 0
+                for (match in imageToken.findAll(child.literal)) {
+                    val file = paths.resolve(match.value) ?: continue
+                    if (match.range.first > start) add(style.copy(text = child.literal.substring(start, match.range.first)))
+                    add(style.copy(text = "", photo = file))
+                    start = match.range.last + 1
+                }
+                if (start > 0) {
+                    if (start < child.literal.length) add(style.copy(text = child.literal.substring(start)))
+                    return@forEach
+                }
+            }
+        }
         when (child) {
             is MdText -> add(style.copy(text = child.literal))
             is Code -> add(style.copy(text = child.literal, code = true))
-            is StrongEmphasis -> addAll(inlineMarkdown(child, style.copy(bold = true)))
-            is Emphasis -> addAll(inlineMarkdown(child, style.copy(italic = true)))
-            is Strikethrough -> addAll(inlineMarkdown(child, style.copy(strike = true)))
+            is StrongEmphasis -> addAll(inlineMarkdown(child, style.copy(bold = true), paths))
+            is Emphasis -> addAll(inlineMarkdown(child, style.copy(italic = true), paths))
+            is Strikethrough -> addAll(inlineMarkdown(child, style.copy(strike = true), paths))
             is SoftLineBreak, is HardLineBreak -> add(style.copy(text = "\n"))
             is Link -> {
                 addAll(inlineMarkdown(child, style.copy(link = safeMarkdownLink(child.destination))))
@@ -65,13 +105,26 @@ private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun("")): Li
     }
 }
 
-internal fun parseMarkdown(source: String): List<MarkdownBlock> {
+internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List<MarkdownBlock> {
     val text = source.take(24_000)
     return try {
         val result = mutableListOf<MarkdownBlock>()
+        var remainingPhotos = 8
         fun walk(node: Node, depth: Int = 0, quoted: Boolean = false, marker: String = "") {
             when (node) {
-                is MdParagraph -> result += MarkdownBlock("text", inlineMarkdown(node), depth, marker, quoted = quoted)
+                is MdParagraph -> {
+                    val runs = inlineMarkdown(node, paths = paths)
+                    val photos = runs.filter { it.photo != null }.distinctBy { it.photo }
+                    if (runs.any { it.text.isNotBlank() } || photos.isEmpty())
+                        result += MarkdownBlock("text", runs, depth, marker, quoted = quoted)
+                    if (photos.isNotEmpty()) {
+                        val shown = photos.take(remainingPhotos)
+                        if (shown.isNotEmpty()) result += MarkdownBlock("photos", shown, depth)
+                        remainingPhotos -= shown.size
+                        if (shown.size < photos.size) result += MarkdownBlock("text",
+                            listOf(MarkdownRun(photos.drop(shown.size).joinToString("\n") { it.photo.orEmpty() })), depth)
+                    }
+                }
                 is Heading -> result += MarkdownBlock("text", inlineMarkdown(node), depth, marker, node.level, quoted)
                 is FencedCodeBlock -> result += MarkdownBlock("code", depth = depth, marker = marker, quoted = quoted,
                     code = node.literal.removeSuffix("\n"), language = node.info.take(40))
@@ -88,10 +141,28 @@ internal fun parseMarkdown(source: String): List<MarkdownBlock> {
                 }
                 is TableBlock -> {
                     val rows = mutableListOf<List<List<MarkdownRun>>>()
-                    fun collect(n: Node) { if (n is TableRow) rows += n.children().map(::inlineMarkdown) else n.children().forEach(::collect) }
+                    var alignments = emptyList<TextAlign>()
+                    fun collect(n: Node) {
+                        if (n !is TableRow) {
+                            n.children().forEach(::collect)
+                            return
+                        }
+                        val cells = n.children().filterIsInstance<TableCell>()
+                        if (rows.isEmpty()) {
+                            require(cells.size in 1..12)
+                            alignments = cells.map { cell ->
+                                when (cell.alignment) {
+                                    TableCell.Alignment.CENTER -> TextAlign.Center
+                                    TableCell.Alignment.RIGHT -> TextAlign.Right
+                                    else -> TextAlign.Left
+                                }
+                            }
+                        }
+                        require((rows.size + 1) * alignments.size <= 512)
+                        rows += List(alignments.size) { col -> cells.getOrNull(col)?.let { inlineMarkdown(it) }.orEmpty() }
+                    }
                     collect(node)
-                    require(rows.sumOf { it.size } <= 512 && rows.all { it.size <= 12 })
-                    result += MarkdownBlock("table", depth = depth, rows = rows)
+                    result += MarkdownBlock("table", depth = depth, rows = rows, alignments = alignments)
                 }
                 else -> node.children().forEach { walk(it, depth, quoted, marker) }
             }
@@ -122,14 +193,70 @@ private fun markdownInline(runs: List<MarkdownRun>, header: Boolean = false): An
     }
 }
 
+/** A shared grid for all rows. A cell with wrapped text sets the entire row height. */
+@Composable
+private fun MarkdownTable(block: MarkdownBlock, modifier: Modifier) {
+    val columns = block.alignments.size
+    if (columns == 0) return
+    val colors = MaterialTheme.colorScheme
+    val line = colors.outlineVariant
+    val shape = MaterialTheme.shapes.small
+    // Measure only the header. A partially received row must not resize every
+    // other row or reset the horizontal scroll position of a wide table.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val header = block.rows.first()
+    val style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    val weights = remember(header, measurer, style, density) {
+        val twoEm = with(density) { 13.sp.toPx() * 2 }
+        header.map { runs ->
+            val label = runs.joinToString("") { it.text }
+            val width = measurer.measure(label, style, softWrap = false, maxLines = 1).size.width
+            (width / twoEm).coerceIn(1f, 2f)
+        }
+    }
+    val totalWeight = weights.sum()
+    val minWidth = with(density) { maxOf(80.dp, 60.sp.toDp() + 18.dp) }
+    BoxWithConstraints(modifier) {
+        val gridWidth = maxOf(maxWidth, minWidth * totalWeight)
+        Surface(Modifier.fillMaxWidth(), shape = shape, border = BorderStroke(1.dp, line), color = colors.surface) {
+            Column(Modifier.horizontalScroll(rememberScrollState())) {
+                block.rows.forEachIndexed { index, cells ->
+                    if (index > 0) HorizontalDivider(Modifier.width(gridWidth), color = line)
+                    Row(Modifier.width(gridWidth)
+                        .then(if (index == 0) Modifier.background(colors.surfaceContainerHigh) else Modifier)
+                        .drawBehind {
+                            var used = 0f
+                            for (i in 0 until columns - 1) {
+                                used += weights[i]
+                                val x = size.width * used / totalWeight
+                                drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                            }
+                        }) {
+                        cells.forEachIndexed { col, runs ->
+                            Text(markdownInline(runs, index == 0), Modifier.weight(weights[col]).padding(9.dp),
+                                textAlign = block.alignments[col], fontSize = 13.sp, lineHeight = 20.sp,
+                                color = colors.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Native Compose text: selectable, no remote image fetch, no HTML/JS execution. */
 @Composable
-internal fun MarkdownText(source: String) {
-    val parsed by produceState<Pair<String, List<MarkdownBlock>>?>(null, source) {
-        value = withContext(Dispatchers.Default) { source to parseMarkdown(source) }
+internal fun MarkdownText(source: String, messageId: String = "", replyPhotos: ReplyPhotos? = null) {
+    // Do not replace the formatted content with raw markup between deltas. One
+    // parser per visible message consumes the newest pending input after each pass.
+    val currentSource by rememberUpdatedState(source)
+    val paths = replyPhotos?.paths
+    val blocks by produceState(emptyList<MarkdownBlock>(), messageId, paths) {
+        snapshotFlow { currentSource }.conflate().collect { text ->
+            value = withContext(Dispatchers.Default) { parseMarkdown(text, paths) }
+        }
     }
-    val blocks = parsed?.takeIf { it.first == source }?.second
-        ?: listOf(MarkdownBlock("text", listOf(MarkdownRun(source))))
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEach { block ->
@@ -146,13 +273,10 @@ internal fun MarkdownText(source: String) {
                             fontSize = 12.sp, lineHeight = 18.sp, softWrap = false)
                     }
                 }
-                "table" -> Column(indent.horizontalScroll(rememberScrollState())) {
-                    block.rows.forEachIndexed { index, cells -> Row {
-                        cells.forEach { runs -> Box(Modifier.width(160.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant).padding(8.dp)) {
-                            Text(markdownInline(runs, index == 0), fontSize = 13.sp, lineHeight = 20.sp)
-                        } }
-                    } }
+                "photos" -> if (replyPhotos != null) Box(indent) {
+                    PhotoGallery(block.runs.mapNotNull { it.photo }, messageId, replyPhotos.viewer, reply = true)
                 }
+                "table" -> MarkdownTable(block, indent)
                 else -> Row(indent.then(if (block.quoted) Modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp) else Modifier)) {
                     if (block.marker.isNotBlank()) Text(block.marker, Modifier.padding(end = 8.dp), fontSize = 14.sp)
                     Text(markdownInline(block.runs), Modifier.weight(1f),

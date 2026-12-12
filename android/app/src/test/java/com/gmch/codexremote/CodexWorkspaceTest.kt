@@ -11,6 +11,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodexWorkspaceTest {
+    @Test fun diskWindowDuringNetworkReadIsNotAppendedAfterLatestMessages() {
+        val c = CodexConversation()
+        val baseline = c.items.toMap()
+        val old = TimelineItem("old", "agentMessage", "cached")
+        val latest = TimelineItem("new", "agentMessage", "latest")
+        val live = TimelineItem("live", "agentMessage", "streamed")
+        assertTrue(c.restoreWindow(listOf(old)))
+        c.item(live, null)
+        c.latest(listOf(latest), "older", baseline)
+        assertEquals(listOf(latest, live), c.items.values.toList())
+        c.latest(emptyList(), null, c.items.toMap())
+        assertFalse(c.restoreWindow(listOf(old)))
+        assertTrue(c.items.isEmpty())
+    }
+
+    @Test fun lateCacheCannotHideAnIncomingDelta() {
+        val c = CodexConversation()
+        c.delta("live", "agentMessage", "new")
+        assertFalse(c.restoreWindow(listOf(TimelineItem("old", "agentMessage", "stale"))))
+        assertEquals("new", c.items.values.single().text)
+    }
+
     @Test fun oldCompletionAndDiffCannotOverwriteNewTurn() {
         val c = CodexConversation()
         assertTrue(c.started("A"))

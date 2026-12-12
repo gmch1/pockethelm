@@ -1,6 +1,7 @@
 package com.gmch.codexremote.application
 
 import com.gmch.codexremote.*
+import com.gmch.codexremote.engines.contract.MessagePhotos
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,12 +29,25 @@ internal class CodexConversation {
     var cursor: String? = null
     var hasOlderPages = false
 
+    // A Room read can finish after a network read takes its baseline. Its rows
+    // are placeholders, never new wire events. Even an empty server page wins.
+    private var cachedWindow: Map<String, TimelineItem>? = emptyMap()
+
+    fun restoreWindow(rows: List<TimelineItem>): Boolean {
+        if (cachedWindow == null || items.isNotEmpty() || rows.isEmpty()) return false
+        cachedWindow = rows.associateBy { it.id }
+        items.putAll(checkNotNull(cachedWindow))
+        return true
+    }
+
     /** Retain an explicitly paged prefix only across a proven overlapping boundary. */
     fun latest(page: List<TimelineItem>, next: String?, baseline: Map<String, TimelineItem>) {
         val boundary = page.firstOrNull()?.id
         val preserve = hasOlderPages && next != null && boundary in items
         val older = if (preserve) items.values.takeWhile { it.id != boundary } else emptyList()
-        applyHistorySnapshot(items, older + page, baseline)
+        val before = if (baseline.isEmpty()) cachedWindow ?: baseline else baseline
+        applyHistorySnapshot(items, older + page, before)
+        cachedWindow = null
         if (!preserve) {
             cursor = next
             hasOlderPages = false
@@ -172,15 +186,23 @@ internal class CodexConversation {
 /** Immutable identity of an editor submission. The same text can be typed again deliberately. */
 internal data class CodexSubmission(
     val clientId: String, val text: String, val revision: String,
-    val attachmentIds: Set<String>, val submittedAt: Long
+    val attachmentIds: Set<String>, val submittedAt: Long, val fromQueue: Boolean = false,
+    val queued: Boolean = false, val verbatim: Boolean = true
 ) {
+    val photos get() = attachmentIds.takeIf { it.isNotEmpty() }?.let { MessagePhotos(it.toList(), text) }
+
     fun receipt() = obj("clientId" to clientId, "text" to text, "draftRevision" to revision,
-        "submittedAtMs" to submittedAt, "imagePaths" to JSONArray(attachmentIds.map(ImagePolicy::codexPath)))
+        "submittedAtMs" to submittedAt, "imagePaths" to JSONArray(attachmentIds.map(ImagePolicy::codexPath))).apply {
+        if (fromQueue) put("fromQueue", true)
+        if (queued) put("queued", true)
+        if (verbatim) put("verbatim", true)
+    }
 
     fun ownsDraft(current: String, currentRevision: String) =
-        text == current.trim() && revision.isNotBlank() && revision == currentRevision
+        !fromQueue && revision.isNotBlank() && revision == currentRevision &&
+            text == (if (verbatim) current else current.trim())
 
-    fun remaining(attachments: List<ChatAttachment>) = attachments.filterNot { it.id in attachmentIds }
+    fun remaining(attachments: List<ChatAttachment>) = if (fromQueue) attachments else attachments.filterNot { it.id in attachmentIds }
 
     fun confirmed(items: Collection<TimelineItem>, queue: List<QueuedMessage>, recovered: Set<String>) =
         clientId.isNotBlank() && (clientId in recovered ||
@@ -193,7 +215,8 @@ internal data class CodexSubmission(
                 id.takeIf { it.isNotBlank() && ImagePolicy.codexPath(it) == path }
             }.toSet()
             return CodexSubmission(raw.string("clientId"), raw.string("text"), raw.string("draftRevision"),
-                ids, messageTimestamp(raw.opt("submittedAtMs")))
+                ids, messageTimestamp(raw.opt("submittedAtMs")), raw.optBoolean("fromQueue"),
+                raw.optBoolean("queued"), raw.optBoolean("verbatim"))
         }
     }
 }

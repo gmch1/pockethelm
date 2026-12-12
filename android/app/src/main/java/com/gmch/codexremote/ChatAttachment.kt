@@ -13,7 +13,6 @@ data class ChatAttachment(
 ) {
     val bytes get() = data.size
     val fileName get() = ImagePolicy.outputFileName(id)
-    /** Serialized for display logs/bubbles only — data never leaves this object except to an upload. */
     fun summary() = "$displayName (${bytes / 1024}KB)"
 
     companion object {
@@ -68,6 +67,13 @@ object ImagePolicy {
             .replace(Regex("[\\x00-\\x1f\\x7f]"), "").trim()
         val stem = base.substringBeforeLast('.').ifBlank { "图片" }
         return stem.take(48).ifBlank { "图片" }
+    }
+
+    private val uploadId = Regex("[a-f0-9]{20}")
+    fun isUploadId(id: String) = uploadId.matches(id)
+    fun idFromPath(path: String): String? {
+        val id = path.removePrefix("/tmp/pockethelm-img-").removeSuffix(".jpg")
+        return id.takeIf { isUploadId(it) && codexPath(it) == path }
     }
 
     /** Codex remote temp path: App-generated only, never from user input or server data. */

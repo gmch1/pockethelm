@@ -126,7 +126,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                 canCreate = state.connected && !state.busy, canOpen = state.connected && !state.busy,
                 open = { id -> tab = 0; directory.find { it.id == id }?.let(vm::open) },
                 create = { newSession = true },
-                reconnect = vm::connect, refresh = vm::refresh, addProject = null,
+                reconnect = vm::connect, refresh = vm::refreshSessions, addProject = null,
                 error = state.error, dismissError = vm::dismissError,
                 detail = { title, text -> detail = title to text }, selectTab = { tab = it },
                 more = state.sessionCursor?.let { { vm.moreSessions(); Unit } })

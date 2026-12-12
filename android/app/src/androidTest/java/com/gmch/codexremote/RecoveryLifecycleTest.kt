@@ -136,4 +136,89 @@ class RecoveryLifecycleTest {
         }
     }
 
+
+    @Test fun cachedMessagesArrivingDuringOpenCannotTrailTheServerPage(): Unit = runBlocking {
+        val app = app()
+        val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
+        val state = state<UiState>(vm)
+        val row = SessionInfo("A", "A", "/tmp/test", "", "idle", 0)
+        val stale = TimelineItem("old", "agentMessage", "旧窗口")
+        val windows = vm.javaClass.getDeclaredField("windows").apply { isAccessible = true }.get(vm)
+            as com.gmch.codexremote.data.ConversationCache
+        windows.save(ResumeSnapshot(state.value.profile.resumeIdentity, selected = row, items = listOf(stale)))
+        val bridge = FakeRpcBridge(vm)
+        val read = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = AtomicInteger()
+        bridge.scripted["thread/read"] = {
+            obj("thread" to obj("id" to "A", "status" to obj("type" to "notLoaded")))
+        }
+        bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/items/list"] = {
+            val number = reads.incrementAndGet()
+            if (number == 1) { read.countDown(); check(release.await(8, TimeUnit.SECONDS)) }
+            obj("data" to JSONArray().put(obj("item" to obj("id" to "current", "type" to "agentMessage",
+                "text" to "最新消息$number"))))
+        }
+        bridge.install()
+        try {
+            inst.runOnMainSync {
+                state.value = state.value.copy(connected = true, saved = true, foreground = true)
+                vm.openThread(row)
+            }
+            assertTrue(read.await(5, TimeUnit.SECONDS))
+            await { state.value.historyCached && state.value.items.singleOrNull() == stale }
+            release.countDown()
+            await { state.value.recoveryPhase == RecoveryPhase.Ready }
+            assertEquals(listOf("最新消息1"), state.value.items.map { it.text })
+            assertFalse(state.value.historyCached)
+        } finally {
+            release.countDown()
+            inst.runOnMainSync { vm.disconnect(); vm.viewModelScope.cancel() }
+            bridge.close(); bridge.assertClean(); clear(app)
+        }
+    }
+
+    @Test fun refreshWhileOpeningReadsLatestPageAgainAndActiveResumeChecksTail(): Unit = runBlocking {
+        val app = app()
+        val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
+        val state = state<UiState>(vm)
+        val bridge = FakeRpcBridge(vm)
+        val read = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val thread = obj("id" to "A", "status" to obj("type" to "active"))
+        bridge.scripted["thread/read"] = { obj("thread" to thread) }
+        bridge.scripted["thread/resume"] = { obj("thread" to thread) }
+        bridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/turns/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "turn", "status" to "inProgress")))
+        }
+        bridge.scripted["thread/items/list"] = {
+            val number = reads.incrementAndGet()
+            if (number == 1) { read.countDown(); check(release.await(8, TimeUnit.SECONDS)) }
+            obj("data" to JSONArray().put(obj("item" to obj("id" to "current", "type" to "agentMessage",
+                "text" to "回复$number"))))
+        }
+        bridge.install()
+        try {
+            inst.runOnMainSync {
+                state.value = UiState(connected = true, saved = true, foreground = true)
+                vm.openThread(SessionInfo("A", "A", "/tmp/test", "", "active", 0))
+            }
+            assertTrue(read.await(5, TimeUnit.SECONDS))
+            inst.runOnMainSync { vm.retryHistory(); vm.retryHistory() }
+            release.countDown()
+            await { state.value.recoveryPhase == RecoveryPhase.Ready }
+            assertEquals("回复2", state.value.items.single().text)
+            inst.runOnMainSync { vm.draft("未发送草稿"); vm.background(); vm.foreground() }
+            await { state.value.recoveryPhase == RecoveryPhase.Ready }
+            assertEquals("回复3", state.value.items.single().text)
+            assertEquals("未发送草稿", state.value.draft)
+        } finally {
+            release.countDown()
+            inst.runOnMainSync { vm.disconnect(); vm.viewModelScope.cancel() }
+            bridge.close(); bridge.assertClean(); clear(app)
+        }
+    }
 }

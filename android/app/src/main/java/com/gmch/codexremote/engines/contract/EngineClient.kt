@@ -33,8 +33,11 @@ internal data class SessionPage<out S : EngineSession>(val items: List<S>, val n
 /** Some runtimes return sessions and projects in one authoritative catalog RPC. */
 internal data class ProjectCatalog<out P : EngineProject, out S : EngineSession>(
     val projects: List<P>, val sessions: SessionPage<S>? = null)
+/** Ordered image slots. An empty ID is an image without a supported local reference. */
+data class MessagePhotos(val ids: List<String>, val caption: String)
+
 internal data class EngineTimelineItem(val id: String, val kind: String, val text: String,
-    val status: String = "", val clientId: String = "", val entityId: String = "", val timestampMs: Long = 0)
+    val status: String = "", val clientId: String = "", val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null)
 /** Items are oldest-to-newest within this window; this is not a full-history reset. */
 internal data class HistoryPage(val session: EngineSessionRef, val items: List<EngineTimelineItem>,
     val next: HistoryCursor?)

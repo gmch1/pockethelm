@@ -134,7 +134,8 @@ class SessionRecoveryDeviceTest {
                     assertFalse(flow.value.busy)
                     assertEquals("turn-A", flow.value.selected?.activeTurnId)
                     type("保留这条补充要求")
-                    node("发送消息")
+                    node("立即发送")
+                    node("排队发送")
                     node("停止执行")
                     instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
                         File(instrumentation.targetContext.cacheDir, "v2-controlled.png").outputStream().use {

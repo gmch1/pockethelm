@@ -367,6 +367,15 @@ class DshReviewRegressionTest {
         rpc.first.complete(obj("stopReason" to "end_turn"))
     }
 
+    @Test fun manualListRefreshReportsEachSuccessfulReadAndIgnoresOfflineRequests() = scenario { vm, rpc ->
+        assertTrue(vm.refreshSessions())
+        assertEquals(listOf("b"), vm.state.value.visibleSessions.map { it.id })
+        assertTrue(vm.refreshSessions())
+        vm.disconnectManually()
+        assertFalse(vm.refreshSessions())
+        assertEquals(2, rpc.lists)
+    }
+
     @Test fun activeSessionSurvivesListRefreshAndBackgroundCompletion() = scenario { vm, rpc ->
         enqueue(vm)
         vm.back(); vm.refresh()

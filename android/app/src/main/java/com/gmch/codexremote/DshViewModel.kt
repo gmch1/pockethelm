@@ -98,6 +98,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
     private var backgroundJob: Job? = null
     private var listJob: Job? = null
+    private var listRevision = 0L
     private var generation = 0
     private var profile: ConnectionProfile? = null
     private var manuallyDisconnected = false
@@ -275,6 +276,17 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         mutable.value.selected?.let(::reattach)
     }
 
+    suspend fun refreshSessions(): Boolean {
+        if (!mutable.value.connected) return false
+        val epoch = generation
+        val before = listRevision
+        dismissError()
+        loadSessions()
+        val read = listJob ?: return false
+        read.join()
+        return !read.isCancelled && epoch == generation && listRevision != before
+    }
+
     private fun loadSessions() {
         if (!mutable.value.connected || listJob?.isActive == true) return
         val epoch = generation
@@ -282,6 +294,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val page = client().sessions()
                 if (epoch != generation) return@launch
+                listRevision++
                 mutable.update {
                     it.copy(sessions = page.items.map { row -> DshSessionRow(row.ref.nativeId, row.cwd) },
                         sessionCursor = page.next?.token, sessionsFresh = true, recoveryPhase = RecoveryPhase.Ready)

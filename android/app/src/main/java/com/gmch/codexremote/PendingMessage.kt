@@ -1,5 +1,7 @@
 package com.gmch.codexremote
 
+import com.gmch.codexremote.engines.contract.MessagePhotos
+
 /**
  * A locally-sent message that has been shown in the chat immediately, before (or without)
  * the server confirming it into history. These are display/reconciliation records only —
@@ -23,7 +25,9 @@ data class OutgoingMessage(
     /** Server rows visible at submission; null denotes a restored record without an anchor. */
     val precedingItemIds: List<String>? = null,
     /** Exact server userMessage found outside the loaded history window; presentation only. */
-    val confirmedItem: TimelineItem? = null
+    val confirmedItem: TimelineItem? = null,
+    val photos: MessagePhotos? = null,
+    val queueIntent: Boolean = false
 )
 
 /**
@@ -57,6 +61,11 @@ data class ChatRow(
 ) {
     val id: String get() = item?.id ?: outgoing?.clientId ?: queued?.id.orEmpty()
     val text: String get() = outgoing?.text ?: queued?.text ?: item?.text.orEmpty()
+    val photos get() = outgoing?.photos ?: queued?.photos ?: item?.photos
+    val summary: String get() = photos?.let {
+        listOf("${it.ids.size} 张图片", it.caption).filter(String::isNotBlank).joinToString(" · ")
+    } ?: text
+    val clientId get() = outgoing?.clientId ?: queued?.clientId ?: item?.clientId.orEmpty()
     val timestampMs: Long get() = outgoing?.createdAt ?: item?.timestampMs ?: 0
     val isUserRow: Boolean get() = item?.kind == "userMessage" || outgoing != null || queued != null
 }

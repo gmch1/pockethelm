@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import kotlinx.coroutines.*
+import com.gmch.codexremote.engines.contract.MessagePhotos
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -35,18 +36,31 @@ fun shellQuote(value: String) = "'" + value.replace("'", "'\"'\"'") + "'"
 
 /** Placeholder label for image input items in timelines — never the path or data URL. */
 fun imageItemLabel(item: JSONObject): String = when (item.string("type")) {
-    "localImage" -> "[图片] " + item.string("path").substringAfterLast('/').takeLast(64)
-    "image" -> "[图片]"
+    "image", "localImage" -> "[图片]"
     else -> item.string("text", "[${item.string("type")}]")
+}
+
+/** Preserve literal caption text, even when the user types "[图片]". Do not store image URLs. */
+private fun photos(blocks: List<JSONObject>): MessagePhotos? {
+    val (images, caption) = blocks.partition { it.string("type") in setOf("localImage", "image") }
+    if (images.isEmpty()) return null
+    return MessagePhotos(images.map {
+        if (it.string("type") == "localImage") ImagePolicy.idFromPath(it.string("path")).orEmpty() else ""
+    }, caption.joinToString("\n", transform = ::imageItemLabel).takeLast(120_000))
 }
 
 data class SessionInfo(
     val id: String, val title: String, val cwd: String, val preview: String,
     val runtime: String, val updatedAt: Long, val model: String = "",
-    val lastTurnStatus: String = "", val activeTurnId: String = ""
+    val lastTurnStatus: String = "", val activeTurnId: String = "",
+    val activeFlags: Set<String> = emptySet(), val canAcceptDirectInput: Boolean? = null
 ) {
+    val waitingForInput get() = runtime == "active" && "waitingOnUserInput" in activeFlags
+    val waitingForApproval get() = runtime == "active" && "waitingOnApproval" in activeFlags
     val project get() = cwd.trimEnd('/').substringAfterLast('/').ifBlank { cwd }
     val status get() = when {
+        waitingForInput -> "等待输入"
+        waitingForApproval -> "等待批准"
         runtime == "active" -> "执行中"
         lastTurnStatus == "failed" || runtime == "systemError" -> "失败"
         lastTurnStatus == "interrupted" -> "已中断"
@@ -61,18 +75,21 @@ data class SessionInfo(
             return SessionInfo(j.getString("id"), name.ifBlank { "新会话" }.take(120), j.string("cwd"),
                 j.string("preview"), j.optJSONObject("status")?.string("type") ?: "notLoaded",
                 j.optLong("updatedAt"), j.string("model"), turn?.string("status").orEmpty(),
-                if (turn?.string("status") == "inProgress") turn.string("id") else "")
+                if (turn?.string("status") == "inProgress") turn.string("id") else "",
+                j.optJSONObject("status")?.optJSONArray("activeFlags").strings().toSet(),
+                j.opt("canAcceptDirectInput") as? Boolean)
         }
     }
 }
 
 data class TimelineItem(val id: String, val kind: String, val text: String, val status: String = "", val clientId: String = "",
-                        val entityId: String = "", val timestampMs: Long = 0) {
+                        val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null) {
     companion object {
         fun parse(j: JSONObject): TimelineItem {
             val type = j.string("type")
+            val input = if (type == "userMessage") j.optJSONArray("content").objects() else emptyList()
             val text = when (type) {
-                "userMessage" -> j.optJSONArray("content").objects().joinToString("\n") { imageItemLabel(it) }
+                "userMessage" -> input.joinToString("\n", transform = ::imageItemLabel)
                 "agentMessage", "plan" -> j.string("text")
                 "reasoning" -> j.optJSONArray("summary").strings().joinToString("\n")
                 "commandExecution" -> "$ ${j.string("command")}\n${j.string("aggregatedOutput")}"
@@ -82,20 +99,23 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
                 "contextCompaction" -> "正在整理上下文"
                 else -> j.toString(2)
             }
-            return TimelineItem(j.string("id"), type, text.takeLast(120_000), j.string("status"), j.string("clientId"), timestampMs = messageTimestamp(j.opt("startedAtMs")))
+            return TimelineItem(j.string("id"), type, text.takeLast(120_000), j.string("status"), j.string("clientId"), timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input))
         }
     }
 }
 
-data class QueuedMessage(val id: String, val clientId: String, val text: String) {
+data class QueuedMessage(val id: String, val clientId: String, val text: String, val photos: MessagePhotos? = null) {
     companion object {
-        fun parse(j: JSONObject) = QueuedMessage(j.string("id"), j.string("clientUserMessageId"),
-            j.optJSONArray("input").objects().joinToString("\n") {
-                when (it.string("type")) {
-                    "image", "localImage" -> "[图片]"
-                    else -> it.string("text").ifBlank { "[附件]" }
-                }
-            })
+        fun parse(j: JSONObject): QueuedMessage {
+            val input = j.optJSONArray("input").objects()
+            return QueuedMessage(j.string("id"), j.string("clientUserMessageId"),
+                input.joinToString("\n") {
+                    when (it.string("type")) {
+                        "image", "localImage" -> "[图片]"
+                        else -> it.string("text").ifBlank { "[附件]" }
+                    }
+                }, photos(input))
+        }
     }
 }
 

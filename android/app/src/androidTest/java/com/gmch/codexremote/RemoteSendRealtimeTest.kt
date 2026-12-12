@@ -129,6 +129,23 @@ class RemoteSendRealtimeTest {
         if (::bridge.isInitialized) bridge.assertClean()
     }
 
+    @Test fun manualRefreshReportsListSuccessAndFailureWithoutChangingBusy() = runBlocking {
+        freshViewModel()
+        bridge.scripted["model/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["account/rateLimits/read"] = { obj() }
+        bridge.scripted["thread/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["fs/readDirectory"] = { obj("entries" to JSONArray()) }
+        suspend fun refresh() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            vm.refreshSessions()
+        }
+        assertTrue(refresh())
+        assertFalse(state.value.busy)
+        bridge.scripted["thread/list"] = { throw FakeRpcBridge.FakeRpcError(-32000, "list failed") }
+        assertFalse(refresh())
+        assertEquals(RecoveryPhase.Failed, state.value.recoveryPhase)
+        assertFalse(state.value.busy)
+    }
+
     @Test fun resumeBlockedStillShowsSendingThenReconciles() = runBlocking {
         freshViewModel(); seedThread("idle", "任务R")
         val resumeGate = CountDownLatch(1); val readGate = CountDownLatch(1)
@@ -216,8 +233,8 @@ class RemoteSendRealtimeTest {
             }))
             assertTrue(await { it.draft == "任务Q" })
             composerNode("独立停止") { it.contentDescription?.toString() == "停止执行" && it.isEnabled }
-            composerNode("排队发送") { it.contentDescription?.toString() == "发送消息" && it.isEnabled }
-            clickComposerAction("发送消息")
+            composerNode("立即发送") { it.contentDescription?.toString() == "立即发送" && it.isEnabled }
+            clickComposerAction("排队发送")
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
 
             assertTrue(queued.get().isNotEmpty())
@@ -230,7 +247,7 @@ class RemoteSendRealtimeTest {
             val rows = buildChatRows(vm.state.value.items, vm.state.value.outgoing, vm.state.value.queue)
             assertEquals(1, rows.count { it.queued != null })
             assertEquals(1, rows.count { it.item?.clientId == firstClientId })
-            composerNode("队列回执") { it.text?.toString() == "已排队" }
+            composerNode("独立队列") { it.text?.toString() == "待发送 1" }
             assertComposerAction("停止执行", "发送消息")
             clickComposerAction("停止执行")
             assertTrue(await { stopped.get() == "t1" && !it.busy })
@@ -238,6 +255,95 @@ class RemoteSendRealtimeTest {
             assertEquals(1, queues.get())
             assertEquals(1, stops.get())
         }
+    }
+
+    private fun activeFollowUp() {
+        freshViewModel()
+        seedThread("active", "请先验证一下")
+        state.value = state.value.copy(selected = state.value.selected!!.copy(activeTurnId = "t1"))
+        val thread = obj("id" to "s1", "cwd" to "/tmp/remote", "name" to "测试补充消息",
+            "status" to obj("type" to "active"))
+        bridge.scripted["thread/resume"] = {
+            obj("thread" to thread, "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))
+        }
+        bridge.scripted["thread/read"] = { obj("thread" to thread) }
+        bridge.scripted["thread/turns/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "t1", "status" to "inProgress")))
+        }
+        bridge.scripted["thread/items/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }
+    }
+
+    @Test fun rightArrowSteersCurrentTurnWithoutStoppingOrQueueing(): Unit = runBlocking {
+        activeFollowUp()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val sent = AtomicReference<JSONObject>()
+        bridge.scripted["turn/steer"] = { req ->
+            calls.incrementAndGet()
+            sent.set(req.getJSONObject("params"))
+            obj("turnId" to "t1")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+            val queue = composerNode("排队发送") { it.contentDescription?.toString() == "排队发送" && it.isEnabled }
+            val direct = composerNode("立即发送") { it.contentDescription?.toString() == "立即发送" && it.isEnabled }
+            val left = android.graphics.Rect().also(queue::getBoundsInScreen)
+            val right = android.graphics.Rect().also(direct::getBoundsInScreen)
+            assertTrue(right.centerX() > left.centerX())
+            val pic = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            java.io.File(instrumentation.targetContext.cacheDir, "steer.png").outputStream().use {
+                pic.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            pic.recycle()
+            clickComposerAction("立即发送")
+            assertTrue(await { !it.sending && it.draft.isEmpty() && it.outgoing.singleOrNull()?.receipt == "已插入" })
+            assertEquals(1, calls.get())
+            val params = sent.get()
+            assertEquals("t1", params.getString("expectedTurnId"))
+            assertEquals("s1", params.getString("threadId"))
+            assertEquals(state.value.outgoing.single().clientId, params.getString("clientUserMessageId"))
+            assertEquals("请先验证一下", params.getJSONArray("input").getJSONObject(0).getString("text"))
+            assertEquals("t1", state.value.selected?.activeTurnId)
+            assertTrue(state.value.queue.isEmpty())
+            assertNull(state.value.uncertain)
+            composerNode("已插入") { it.text?.toString() == "已插入" }
+        }
+    }
+
+    @Test fun turnChangeDuringResumeAbortsSteerAndPreservesDraft(): Unit = runBlocking {
+        activeFollowUp()
+        val resume = bridge.scripted.getValue("thread/resume")
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        bridge.scripted["thread/resume"] = { started.countDown(); gate.await(5, TimeUnit.SECONDS); resume(it) }
+        try {
+            instrumentation.runOnMainSync { vm.send(true) }
+            assertTrue(started.await(4, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                state.value = state.value.copy(selected = state.value.selected!!.copy(activeTurnId = "t2"))
+            }
+        } finally { gate.countDown() }
+        assertTrue(await { !it.sending && it.outgoing.singleOrNull()?.state == OutgoingState.FAILED })
+        assertEquals("请先验证一下", state.value.draft)
+        assertNull(state.value.uncertain)
+    }
+
+    @Test fun steerRejectionKeepsImagesAndDraftWithoutResending(): Unit = runBlocking {
+        activeFollowUp()
+        val img = ChatAttachment.new(byteArrayOf(1, 2, 3), "test.jpg")
+        state.value = state.value.copy(attachments = listOf(img))
+        bridge.scripted["fs/writeFile"] = { obj() }
+        bridge.scripted["turn/steer"] = { req ->
+            val input = req.getJSONObject("params").getJSONArray("input")
+            assertEquals(ImagePolicy.codexPath(img.id), input.getJSONObject(1).getString("path"))
+            throw FakeRpcBridge.FakeRpcError(-32600, "expected active turn id t1 but found t2")
+        }
+        instrumentation.runOnMainSync { vm.send(true) }
+        assertTrue(await { !it.sending && it.error?.contains("当前回合已变化") == true })
+        assertEquals("请先验证一下", state.value.draft)
+        assertEquals(img.id, state.value.attachments.single().id)
+        assertNull(state.value.uncertain)
+        assertEquals(OutgoingState.FAILED, state.value.outgoing.single().state)
     }
 
     private suspend fun assertComposerAction(shown: String, hidden: String) {

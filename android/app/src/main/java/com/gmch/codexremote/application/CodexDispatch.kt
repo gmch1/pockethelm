@@ -12,7 +12,7 @@ internal class CodexDispatch(
     val submission: CodexSubmission,
     val target: SessionInfo,
     private val images: List<ChatAttachment>,
-    private val steer: Boolean,
+    private val intent: MessageDelivery,
     private val editors: CodexEditorStore,
     private val address: CodexEditorStore.Address,
 ) {
@@ -24,7 +24,7 @@ internal class CodexDispatch(
         val imageLabels = images.joinToString(" ") { "[图片]" }
         return OutgoingMessage(target.id, submission.clientId,
             listOf(submission.text, imageLabels).filter(String::isNotBlank).joinToString(" "),
-            OutgoingState.SENDING, createdAt = submission.submittedAt, precedingItemIds = before.takeLast(32).map { it.id })
+            OutgoingState.SENDING, createdAt = submission.submittedAt, photos = submission.photos, queueIntent = submission.queued, precedingItemIds = before.takeLast(32).map { it.id })
     }
 
     /** Persist before dispatch. A cancelled or stale preparation is always distinguishable
@@ -44,6 +44,7 @@ internal class CodexDispatch(
                 "服务器未启用 YOLO，未发送任务。请检查服务器策略。"
             }
         } else check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
+        validateCodexIntent(intent, metadata, target.activeTurnId)
         val files = images.map { image ->
             validate()
             val path = uploaded[image.id] ?: sender.upload(image).also {
@@ -53,7 +54,7 @@ internal class CodexDispatch(
             EngineAttachment(ref, path, image.fileName, image.mime, image.bytes.toLong())
         }
         val msg = EngineMessage(ref, submission.clientId, submission.text,
-            if (steer) MessageDelivery.Steer else MessageDelivery.Auto, target.activeTurnId, attachments = files)
+            intent, target.activeTurnId, attachments = files)
         val result = sender.sendAttached(msg, attachment) {
             validate()
             withContext(NonCancellable) {
