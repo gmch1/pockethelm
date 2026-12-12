@@ -1,0 +1,1585 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+  />
+  <title>PocketHelm · 移动端交互原型</title>
+  <style>
+    :root {
+      --bg: #fff;
+      --ink: #182124;
+      --dim: #647174;
+      --weak: #737e80;
+      --edge: #e5e9e9;
+      --soft: #f4f6f6;
+      --bubble: #f0f3f3;
+      --mint: #e5f5f0;
+      --accent: #007966;
+      --brand: #006e60;
+      --shade: 0 3px 14px #0c38330a;
+      --warn: #996011;
+      --amber: #fff3dc;
+      --bad: #c1473c;
+      color-scheme: light;
+    }
+    :root[data-theme='dark'] {
+      --bg: #152023;
+      --ink: #f1f6f5;
+      --dim: #acbbbc;
+      --weak: #9caaac;
+      --edge: #344447;
+      --soft: #1f2c30;
+      --bubble: #28383c;
+      --mint: #183e38;
+      --accent: #63d9bd;
+      --brand: #057562;
+      --shade: none;
+      --warn: #ffcc7d;
+      --amber: #3c3222;
+      --bad: #ff9988;
+      color-scheme: dark;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font:
+        15px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        'Inter',
+        'Roboto',
+        'Noto Sans CJK SC',
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    button,
+    input,
+    textarea {
+      color: inherit;
+      font: inherit;
+      background: none;
+      border: none;
+      padding: 0;
+      min-width: 0;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      min-height: 42px;
+      flex: none;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    input,
+    textarea {
+      outline: none;
+    }
+    button:active:not(:disabled) {
+      opacity: 0.6;
+    }
+    svg {
+      display: block;
+      flex: none;
+    }
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    strong,
+    b,
+    h2,
+    h3 {
+      font-weight: 600;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .fill {
+      min-width: 0;
+      flex: 1;
+    }
+    .cut {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: block;
+    }
+    .icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      color: var(--ink);
+    }
+    .icon:hover,
+    .entry:hover,
+    .option:hover {
+      background: var(--soft);
+    }
+    .green {
+      color: var(--accent);
+    }
+    .muted,
+    small {
+      color: var(--dim);
+    }
+    .red {
+      color: var(--bad);
+    }
+    .app {
+      height: 100vh;
+      height: 100dvh;
+      display: flex;
+      overflow: hidden;
+    }
+    #list,
+    #chat {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+      padding-top: env(safe-area-inset-top);
+    }
+    #list {
+      width: clamp(324px, 32vw, 404px);
+      border-right: 1px solid var(--edge);
+    }
+    #chat {
+      flex: 1;
+      position: relative;
+    }
+    #back {
+      display: none;
+    }
+    header {
+      padding: 9px 12px;
+      min-height: 65px;
+      flex: none;
+      gap: 0 !important;
+    }
+    #list header {
+      padding: 12px 14px 8px 20px;
+    }
+    .brand {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: var(--brand);
+      color: white;
+      display: grid;
+      place-items: center;
+      margin-right: 10px;
+    }
+    .logo {
+      font-size: 21px;
+      font-weight: 680;
+      letter-spacing: -0.75px;
+    }
+    .action {
+      background: var(--brand);
+      color: white;
+      border-radius: 22px;
+      padding: 0 16px;
+      min-height: 42px;
+      font-weight: 550;
+    }
+    .action.icon {
+      margin-left: 5px;
+    }
+    .tabbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 56px;
+      padding: 4px 12px 6px 18px;
+      border-bottom: 1px solid var(--edge);
+    }
+    .tab {
+      font-size: 14px;
+      padding: 0 10px;
+      min-height: 36px;
+      border-radius: 12px;
+      color: var(--dim);
+      font-weight: 510;
+    }
+    .tab.chosen {
+      background: var(--mint);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .tab em {
+      font: 600 12px/19px sans-serif;
+      color: var(--warn);
+      background: var(--amber);
+      border-radius: 7px;
+      min-width: 19px;
+    }
+    #find {
+      margin: 4px 18px 8px;
+      padding-left: 13px;
+      border-radius: 14px;
+      background: var(--soft);
+      color: var(--dim);
+    }
+    #find input {
+      width: 100%;
+      color: var(--ink);
+    }
+    #items,
+    #flow,
+    .scroll {
+      overflow: auto;
+      overscroll-behavior: contain;
+      min-height: 0;
+      scrollbar-width: thin;
+      scrollbar-color: var(--edge) transparent;
+      overflow-wrap: anywhere;
+    }
+    #items {
+      padding-bottom: 12px;
+    }
+    .group {
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--dim);
+      font-weight: 520;
+      margin: 17px 22px 4px;
+      gap: 6px;
+    }
+    .entry {
+      display: block;
+      text-align: left;
+      width: calc(100% - 16px);
+      border-radius: 15px;
+      margin: 0 8px;
+      padding: 13px 13px 12px;
+    }
+    .entry h3 {
+      font-size: 16px;
+      line-height: 24px;
+    }
+    .entry time {
+      line-height: 18px;
+      font-size: 12px;
+      color: var(--weak);
+    }
+    .entry p {
+      color: var(--dim);
+      font-size: 14px;
+      margin: 4px 0 7px;
+    }
+    .entry .meta {
+      color: var(--weak);
+      font-size: 12px;
+      gap: 5px;
+    }
+    .entry + .entry {
+      position: relative;
+    }
+    .entry + .entry:before {
+      position: absolute;
+      content: '';
+      top: 0;
+      left: 14px;
+      right: 14px;
+      height: 1px;
+      background: var(--edge);
+    }
+    .entry .run,
+    .entry .wait {
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 550;
+    }
+    .wait {
+      color: var(--warn);
+    }
+    .dot {
+      background: var(--accent);
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    #machine {
+      margin: 0 0 env(safe-area-inset-bottom);
+      padding: 10px 16px 10px 20px;
+      border-top: 1px solid var(--edge);
+      font-size: 14px;
+      text-align: left;
+    }
+    #machine .icon {
+      width: 30px;
+    }
+    #machine small {
+      font-size: 12px;
+    }
+    #chat header {
+      border-bottom: 1px solid var(--edge);
+      min-height: 68px;
+      padding-left: 18px;
+    }
+    #chat h2 {
+      font-size: 17px;
+      line-height: 1.45;
+    }
+    .subtitle {
+      font-size: 12px;
+      color: var(--dim);
+      gap: 5px;
+      margin-top: 2px;
+    }
+    #flow {
+      padding: 0 18px;
+      position: relative;
+      overflow-anchor: none;
+    }
+    .article {
+      width: min(100%, 740px);
+      margin: auto;
+      padding: 22px 0 12px;
+      font-size: 16px;
+      line-height: 1.72;
+    }
+    .mine {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 7px;
+      margin: 0 0 19px;
+    }
+    .bubble {
+      white-space: pre-wrap;
+      background: var(--bubble);
+      border-radius: 20px 6px 20px 20px;
+      padding: 10px 15px;
+      max-width: 90%;
+      line-height: 1.6;
+      text-wrap: pretty;
+    }
+    .photo {
+      width: min(52%, 208px);
+      aspect-ratio: 1.85;
+      overflow: hidden;
+      border-radius: 17px;
+      display: block;
+      min-height: 0;
+      background: var(--soft);
+    }
+    .photo svg,
+    .photo img,
+    .poster img,
+    .poster svg {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .progress {
+      color: var(--dim);
+      font-size: 14px;
+      min-height: 38px;
+      gap: 7px;
+    }
+    .process {
+      font-size: 13px;
+      border-left: 2px solid var(--edge);
+      margin: 2px 0 14px 8px;
+      padding-left: 17px;
+      color: var(--dim);
+      line-height: 2;
+      overflow-wrap: anywhere;
+    }
+    .article p {
+      margin: 6px 0 12px;
+    }
+    .article b {
+      font-weight: 650;
+    }
+    table {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: 100%;
+      font-size: 14px;
+      border: 1px solid var(--edge);
+      border-radius: 13px;
+      overflow: hidden;
+      line-height: 1.5;
+      margin: 12px 0;
+    }
+    td,
+    th {
+      padding: 10px 13px;
+      text-align: right;
+      border-top: 1px solid var(--edge);
+    }
+    th {
+      background: var(--soft);
+      font-weight: 540;
+      color: var(--dim);
+      border-top: 0;
+      font-size: 13px;
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+    }
+    .diff {
+      width: 100%;
+      gap: 8px;
+      font-size: 14px;
+      border: 1px solid var(--edge);
+      border-radius: 13px;
+      text-align: left;
+      padding: 12px 13px;
+      min-height: 49px;
+    }
+    .diff b {
+      font-size: 13px;
+      font-family: ui-monospace, monospace;
+    }
+    .busy {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 36px;
+      color: var(--dim);
+      font-size: 14px;
+      margin-top: 9px;
+    }
+    .spin {
+      width: 15px;
+      height: 15px;
+      border-radius: 100%;
+      border: 2px solid var(--accent);
+      border-right-color: transparent;
+      animation: spin 1.25s linear infinite;
+      flex: none;
+    }
+    .entry .spin {
+      width: 12px;
+      height: 12px;
+    }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    #dock {
+      background: var(--bg);
+      width: 100%;
+      padding: 4px 12px calc(12px + env(safe-area-inset-bottom));
+      position: relative;
+      z-index: 2;
+    }
+    .composer,
+    .pending,
+    .notice,
+    .approval {
+      max-width: 754px;
+      margin: auto;
+    }
+    .pending {
+      margin: 0 auto -18px;
+      padding: 1px 7px 19px 9px;
+      border-radius: 19px 19px 0 0;
+      font-size: 13px;
+      background: var(--soft);
+    }
+    .pending button {
+      min-height: 45px;
+    }
+    .pending .summary {
+      text-align: left;
+      overflow: hidden;
+      justify-content: start;
+      gap: 7px;
+      flex: 1;
+      padding: 0 4px;
+      color: var(--dim);
+    }
+    .summary strong {
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .qsend {
+      padding: 0 6px;
+      font-weight: 560;
+      color: var(--accent);
+    }
+    .composer {
+      border-radius: 24px;
+      border: 1px solid var(--edge);
+      background: var(--bg);
+      box-shadow:
+        0 2px 12px #1529210d,
+        0 1px 3px #15292109;
+      position: relative;
+      padding: 12px 10px 9px;
+    }
+    .composer:focus-within {
+      border-color: var(--dim);
+    }
+    textarea {
+      width: 100%;
+      resize: none;
+      font-size: 16px;
+      line-height: 24px;
+      display: block;
+    }
+    #draft {
+      padding: 0 6px;
+      margin: 0 0 8px;
+      height: 30px;
+      min-height: 30px;
+      max-height: min(20dvh, 126px);
+    }
+    #buttons {
+      gap: 5px;
+      min-height: 40px;
+    }
+    #buttons button {
+      font-size: 14px;
+      min-height: 40px;
+    }
+    #buttons .icon {
+      background: var(--soft);
+      width: 40px;
+      height: 40px;
+    }
+    #buttons .model {
+      font-size: 13px;
+      color: var(--dim);
+      padding: 0 4px;
+      flex: 0 1 auto;
+    }
+    #buttons .halt {
+      background: var(--ink);
+      color: var(--bg);
+      border-radius: 50%;
+      width: 40px;
+    }
+    #buttons .queue {
+      color: var(--ink);
+      border-radius: 22px;
+      background: var(--soft);
+      padding: 0 13px;
+    }
+    #buttons .action {
+      padding: 0 14px;
+    }
+    #buttons.writing .model {
+      display: none;
+    }
+    #jump {
+      position: absolute;
+      top: -48px;
+      left: 50%;
+      transform: translateX(-50%);
+      border: 1px solid var(--edge);
+      border-radius: 40px;
+      background: var(--bg);
+      box-shadow: var(--shade);
+      padding: 0 14px;
+      font-size: 13px;
+    }
+    #jump[hidden],
+    [hidden] {
+      display: none !important;
+    }
+    .notice {
+      background: var(--amber);
+      color: var(--warn);
+      font-size: 13px;
+      padding: 0 12px;
+      margin-bottom: 7px;
+      border-radius: 13px;
+    }
+    .approval {
+      border: 1px solid var(--edge);
+      padding: 14px;
+      border-radius: 19px;
+      margin-bottom: 9px;
+      font-size: 14px;
+    }
+    .approval code {
+      display: block;
+      margin: 8px 0;
+      background: var(--soft);
+      padding: 8px;
+      border-radius: 6px;
+      white-space: pre-wrap;
+    }
+    .attach {
+      width: 62px;
+      position: relative;
+      margin: 0 0 8px 5px;
+    }
+    .attach .photo {
+      width: 60px;
+      height: 55px;
+      border-radius: 10px;
+    }
+    .attach .icon {
+      width: 24px;
+      min-height: 24px;
+      height: 24px;
+      position: absolute;
+      right: -6px;
+      top: -5px;
+      background: var(--ink);
+      color: var(--bg);
+    }
+    .empty {
+      text-align: center;
+      color: var(--dim);
+      padding: 40px 14px;
+      font-size: 15px;
+    }
+    dialog {
+      padding: 0;
+      border: 0;
+      background: var(--bg);
+      color: var(--ink);
+      width: min(100%, 486px);
+      max-width: 100%;
+      border-radius: 26px;
+      box-shadow: 0 3px 26px #0001;
+      max-height: 90dvh;
+    }
+    dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog::backdrop {
+      background: #0a171d60;
+    }
+    .sheetTitle {
+      margin: 6px 16px 0 21px;
+      gap: 7px;
+      min-height: 52px;
+      font-size: 18px;
+    }
+    .scroll {
+      padding: 8px 20px 22px;
+    }
+    .option {
+      padding: 11px 3px;
+      width: 100%;
+      min-height: 52px;
+      justify-content: start;
+      text-align: left;
+      gap: 13px;
+      border-radius: 10px;
+    }
+    .option small {
+      font-size: 13px;
+      display: block;
+    }
+    .card {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--edge);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .card:last-child {
+      border: 0;
+    }
+    .card > p {
+      font-size: 16px;
+      margin-bottom: 8px;
+    }
+    .card .row {
+      gap: 3px;
+    }
+    .card .icon {
+      width: 40px;
+      color: var(--dim);
+    }
+    .note {
+      font-size: 13px;
+      color: var(--dim);
+      margin: 6px 0 12px;
+    }
+    .editor {
+      background: var(--soft);
+      border-radius: 15px;
+      min-height: 120px;
+      padding: 14px;
+      margin: 4px 0 14px;
+    }
+    .wide {
+      width: 100%;
+    }
+    .round {
+      border-radius: 22px;
+      background: var(--soft);
+      padding: 0 16px;
+    }
+    pre {
+      font:
+        13px/1.72 ui-monospace,
+        monospace;
+      background: var(--soft);
+      padding: 13px;
+      border-radius: 11px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .poster {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: auto;
+    }
+    .poster img {
+      max-height: 70dvh;
+      object-fit: contain;
+    }
+    .poster.zoom > * {
+      width: 180%;
+      max-height: none;
+    }
+    #toast {
+      position: fixed;
+      top: calc(14px + env(safe-area-inset-top));
+      z-index: 9;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--ink);
+      color: var(--bg);
+      padding: 10px 19px;
+      border-radius: 24px;
+      font-size: 14px;
+      white-space: nowrap;
+      box-shadow: var(--shade);
+    }
+    @media (min-width: 801px) {
+      .entry.selected {
+        background: var(--mint);
+      }
+      .entry.selected:before,
+      .entry.selected + .entry:before {
+        visibility: hidden;
+      }
+      #chat header {
+        padding: 14px 25px;
+      }
+      #flow {
+        padding: 0 28px;
+      }
+      #dock {
+        padding: 6px 24px 18px;
+      }
+      .article {
+        padding-top: 30px;
+      }
+    }
+    @media (max-width: 800px) {
+      #list {
+        width: 100%;
+        border: 0;
+      }
+      body.view #list,
+      body:not(.view) #chat {
+        display: none;
+      }
+      #back {
+        display: inline-flex;
+        margin-right: 4px;
+      }
+      #chat header {
+        padding: 7px 7px 7px 6px;
+      }
+      dialog {
+        margin: auto auto 0;
+        border-radius: 25px 25px 0 0;
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+      dialog:before {
+        content: '';
+        height: 4px;
+        width: 34px;
+        flex: none;
+        background: var(--edge);
+        border-radius: 3px;
+        align-self: center;
+        margin-top: 9px;
+      }
+    }
+    @media (max-width: 359px) {
+      .tabbar {
+        padding-left: 10px;
+        gap: 2px;
+      }
+      .tab {
+        padding: 0 7px;
+      }
+      #buttons .action,
+      #buttons .queue {
+        padding: 0 9px;
+      }
+      .pending {
+        gap: 2px;
+      }
+      .summary {
+        gap: 4px !important;
+      }
+      #chat header .icon {
+        width: 36px;
+      }
+      #flow {
+        padding: 0 13px;
+      }
+      .article {
+        font-size: 15px;
+      }
+      .card .icon {
+        width: 34px;
+      }
+      .card .action {
+        padding: 0 10px;
+      }
+    }
+    @media (max-height: 550px) {
+      .composer {
+        padding: 6px 9px;
+      }
+      #draft {
+        margin-bottom: 3px;
+      }
+      #chat header {
+        min-height: 46px;
+        padding-block: 2px;
+      }
+      #dock {
+        padding-bottom: 4px;
+      }
+      .approval {
+        max-height: 30dvh;
+        overflow: auto;
+      }
+      .pending button {
+        min-height: 37px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spin {
+        animation: none;
+      }
+    }
+  </style>
+  <main class="app">
+    <aside id="list">
+      <header class="row">
+        <span class="brand" id="helm"></span><b class="logo fill">PocketHelm</b>
+        <div class="row" id="shortcuts"></div>
+      </header>
+      <label class="row" id="find" hidden
+        ><input type="search" id="search" placeholder="搜索会话或项目" aria-label="搜索会话或项目"
+      /></label>
+      <div class="tabbar" id="tabs"></div>
+      <div id="items" class="fill"></div>
+      <button class="row" id="machine" data-do="machine"></button>
+    </aside>
+    <section id="chat">
+      <header class="row" id="heading"></header>
+      <div id="flow" class="fill"><div class="article" id="history"></div></div>
+      <div id="dock">
+        <button id="jump" hidden data-do="latest">回到最新 ↓</button>
+        <div id="tray"></div>
+        <div class="composer">
+          <div id="attach"></div>
+          <textarea id="draft" rows="1" aria-label="消息输入框"></textarea>
+          <div id="buttons" class="row"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="modal" aria-labelledby="title"></dialog>
+  <div role="status" id="toast" hidden></div>
+  <input hidden type="file" accept="image/png,image/jpeg,image/webp" id="picker" />
+  <script>
+    const $ = (id) => document.getElementById(id)
+    const esc = (t) =>
+      String(t)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+    const paths = {
+      helm: 'M12 2v6m0 8v6M2 12h6m8 0h6M5 5l4 4m6 6 4 4M5 19l4-4m6-6 4-4M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+      search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',
+      write: 'M12 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-6M19 2l3 3-11 11-4 1 1-4z',
+      plus: 'M5 12h14M12 5v14',
+      close: 'M6 6l12 12M6 18 18 6',
+      done: 'M4 13l5 5L20 6',
+      trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+      filter: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+      server: 'M3 4h18v13H3zM12 17v4m-4 0h8M7 8l2 2-2 2m5 0h4',
+      folder: 'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z',
+      more: 'M5 12a.7.7 0 1 1-1.4 0 .7.7 0 1 1 1.4 0M12.7 12a.7.7 0 1 1-1.4 0 .7.7 0 1 1 1.4 0M20.4 12a.7.7 0 1 1-1.4 0 .7.7 0 1 1 1.4 0',
+      pin: 'M9 3h6l-1 7 4 5H6l4-5zM12 15v7',
+      up: 'M12 20V4m-7 7 7-7 7 7',
+      down: 'M12 4v16m-7-7 7 7 7-7',
+      back: 'M15 5l-7 7 7 7',
+      right: 'M9 6l6 6-6 6',
+      expand: 'M6 9l6 6 6-6',
+      collapse: 'M6 15l6-6 6 6',
+      steer: 'M5 20v-5a6 6 0 016-6h9m-6-6 6 6-6 6',
+      queue: 'M3 5h18M3 12h12M3 19h7M15 19h6m-3-3v6',
+      code: 'M9 6l-6 6 6 6m6-12 6 6-6 6',
+      file: 'M13 3H5v18h14V9zM13 3v6h6M9 13h6m-6 4h5',
+      diff: 'M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2zM9 9h6m-3-3v6m-3 4h6',
+      branch: 'M6 3v12m0 0a3 3 0 1 1 0 6 3 3 0 1 1 0-6M18 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6M18 9q0 9-9 9',
+      clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',
+      stop: 'M7 7h10v10H7z',
+      moon: 'M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11',
+      image: 'M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M15 8h.1',
+      sync: 'M21 11a9 9 0 0 0-16-5L3 9m0-5v5h5m-5 4a9 9 0 0 0 16 5l2-3m0 5v-5h-5',
+      term: 'M5 6l6 6-6 6m7 0h7',
+      warn: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3v.2',
+    }
+    const icon = (name, size = 20) =>
+      `<svg width="${size}" height="${size}" aria-hidden="true" viewBox="0 0 24 24" fill="${name === 'stop' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
+    const btn = (action, name, label, size = 21, cls = 'icon') =>
+      `<button class="${cls}" data-do="${action}" title="${label}" aria-label="${label}">${icon(name, size)}</button>`
+    const option = (action, name, label, sub = '') =>
+      `<button class="option" data-do="${action}">${icon(name)}<span class="fill">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${icon('right', 16)}</button>`
+    const scene = `<svg viewBox="0 0 360 196" role="img" aria-label="日落时的群山和湖面" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#f28055"/><stop offset=".58" stop-color="#ffda97"/><stop offset="1" stop-color="#ed8b64"/></linearGradient></defs>
+<path fill="url(#sky)" d="M0 0h360v196H0z"/><circle cx="223" cy="73" r="37" fill="#fff6c3"/>
+<path fill="#df8361" d="M0 30l79 39 34-6 54 30 24-3 23 14 33-10 24 6 89-45v67H0z"/>
+<path fill="#ab5956" d="M0 36l25 6 16 16 42 7 34 21 37 6 61 23 59-8 86-29v40H0"/>
+<path fill="#674357" d="M0 48l17 3 43 29 19 8 21 1 44 17 36 9-180 8zM360 56l-27 10-44 33-54 17 125 10z"/>
+<path fill="#342e46" d="M0 76l55 21 18 11 66 12-139 17zM360 81l-74 32-26 5 100 16z"/>
+<path stroke="#fff2b6" stroke-width="2.2" d="M208 121h28m-23 4h29m-42 4h37m-22 5h20m-31 5h25m-13 7h25m-34 9h9m14 0h10m-22 13h19"/>
+<path stroke="#b96d62" stroke-width="1.2" d="M0 133h122m-25 13h63m122-9h78m-76 14h72m-234 5h50m39-29h19"/>
+<path stroke="#533643" stroke-width="2" fill="none" d="M107 34q6-1 11 4 2-6 8-6m12 15q4-3 9 1 2-6 8-6"/>
+<path fill="#161e30" d="M0 144l76 11 83 41H0zM360 136l-44 14-68 46h112z"/>
+${Array.from({ length: 54 }, (_, i) => {
+  const x = i < 29 ? i * 5 : 360 - (i - 29) * 4.4,
+    d = Math.min(x, 360 - x)
+  return `<path transform="translate(${x} ${158 + d * 0.31}) scale(${(0.46 + Math.sin(i * 31) * 0.18) * (1 - d / 175)})" fill="#161e30" d="M0-116l-11 43 6-2-12 27 10-5-15 33 18-4V0h8v-24l18 4L7-53l10 5L5-75l6 2z"/>`
+}).join('')}</svg>`
+
+    const seeds = [
+      ['优化图片加载速度', 'pocket-img', '正在验证缩略图的内存占用', '14:32', 'run'],
+      ['同步书架阅读进度', 'reader-dev', '需要你确认是否运行数据库迁移', '14:18', 'wait'],
+      ['为搜索结果增加高亮', 'pockethelm', '正在运行搜索相关的回归测试', '13:50', 'run', 'dsh'],
+      ['梳理开发机连接流程', 'pockethelm', '整理了配对、连接和恢复的完整流程。', '11:26'],
+      ['修复深色模式下的图标', 'reader-dev', '已调整工具栏和底部导航的图标颜色。', '10:06'],
+      ['检查 Windows 构建', 'mousebridge', '已补齐缺失的构建配置。', '21:37', 'done', 'dsh'],
+      ['优化会话列表分页', 'pockethelm', '已按会话 ID 去重，保留当前阅读位置。', '19:22'],
+      ['导出图片压缩报告', 'pocket-img', '报告中包含原图和压缩后的大小。', '17:19'],
+    ]
+    function make([title, project, summary, time, status = 'done', engine = 'Codex'], i) {
+      return {
+        title,
+        project,
+        summary,
+        time,
+        status,
+        engine,
+        pin: i === 0,
+        day: i < 5 ? '今天' : '昨天',
+        q: [],
+        added: [],
+        draft: '',
+        file: '',
+        model: engine === 'Codex' ? 'GPT-5.4' : 'DeepSeek',
+        pref: 'send',
+        pos: null,
+      }
+    }
+    let all = seeds.map(make),
+      current = all[0],
+      tab = '全部',
+      filter = '全部',
+      offline = false,
+      serial = 0,
+      timeout
+    const message = (text, file = '') => ({ id: ++serial, text, file })
+    current.q.push(message('再检查一下大图预览'), message('补上低内存设备的测试'))
+    all[2].q.push(message('确认多关键词搜索结果'), message('增加大小写测试'))
+    const running = () => current.status === 'run'
+    const steer = () => running() && current.engine === 'Codex'
+    const locked = () => offline || current.status === 'wait'
+    const enabled = () => !locked() && (current.draft.trim() || current.file)
+    function toast(t) {
+      $('toast').textContent = t
+      $('toast').hidden = false
+      clearTimeout(timeout)
+      timeout = setTimeout(() => ($('toast').hidden = true), 2100)
+    }
+    function sheet(title, html) {
+      $('modal').innerHTML =
+        `<div class="sheetTitle row"><strong id="title" class="fill">${title}</strong>${btn('close', 'close', '关闭')}</div><div class="scroll">${html}</div>`
+      $('modal').showModal()
+    }
+    function directory() {
+      const query = $('search').value.trim().toLowerCase()
+      const tabs = ['全部', '运行中', '待处理']
+      const waits = all.filter((t) => t.status === 'wait').length
+      $('tabs').innerHTML =
+        tabs
+          .map(
+            (t) =>
+              `<button data-do="tab:${t}" class="tab ${tab === t ? 'chosen' : ''}">${t}${t === '待处理' && waits ? `<em>${waits}</em>` : ''}</button>`,
+          )
+          .join('') +
+        `<span class="fill"></span>${btn('filter', 'filter', '筛选会话', 20, filter === '全部' ? 'icon' : 'icon green')}`
+      let html = ''
+      for (const group of ['置顶', '今天', '昨天']) {
+        const rows = all.filter(
+          (t) =>
+            (t.pin ? '置顶' : t.day) === group &&
+            (tab === '全部' || t.status === (tab === '运行中' ? 'run' : 'wait')) &&
+            (filter === '全部' || [t.project, t.engine].includes(filter)) &&
+            [t.title, t.summary, t.project, t.engine, ...t.added.map((m) => m.text)]
+              .join(' ')
+              .toLowerCase()
+              .includes(query),
+        )
+        if (!rows.length) continue
+        html += `<div class="row group">${group === '置顶' ? icon('pin', 14) : ''}${group}</div>`
+        for (const t of rows) {
+          const badge =
+            offline && ['run', 'wait'].includes(t.status)
+              ? '<span class="wait">离线缓存</span>'
+              : t.status === 'paused'
+                ? '<span class="wait">队列已暂停</span>'
+                : t.status === 'run'
+                  ? '<span class="row run green"><i class="spin"></i>运行中</span>'
+                  : t.status === 'wait'
+                    ? `<span class="row wait">${icon('warn', 14)}待确认</span>`
+                    : ''
+          html += `<button class="entry ${t === current ? 'selected' : ''}" data-do="open:${all.indexOf(t)}">
+    <span class="row"><h3 class="cut fill">${esc(t.title)}</h3><time>${t.time}</time></span>
+    <p class="cut">${esc(t.summary)}</p>
+    <span class="row meta">${icon('folder', 14)}<span class="cut">${t.project}</span> · ${t.engine === 'dsh' ? 'DeepSeek' : t.engine}<span class="fill"></span>${badge}</span></button>`
+        }
+      }
+      $('items').innerHTML =
+        (filter === '全部'
+          ? ''
+          : `<button class="round" style="margin:10px 20px 0" data-do="setfilter:全部">${filter === 'dsh' ? 'DeepSeek' : filter} ${icon('close', 15)}</button>`) +
+        (html || '<p class="empty">没有符合条件的会话</p>')
+      $('machine').innerHTML =
+        `${icon('server', 21)}<span class="fill">开发机 · Studio</span><i class="dot" style="${offline ? 'background:var(--warn)' : ''}"></i><small>${offline ? '离线' : '已连接'}</small>${icon('expand', 16)}`
+    }
+    const sample = '列表加载图片很慢，帮我优化下。'
+    const photo = (file, ref) =>
+      `<button aria-label="查看大图" data-do="photo:${ref}" class="photo">${file === 'scene' ? scene : `<img src="${file}" alt="附件">`}</button>`
+    const mine = (m, ref) =>
+      `<div class="mine">${m.file ? photo(m.file, ref) : ''}${m.text ? `<div class="bubble">${esc(m.text)}</div>` : ''}</div>`
+    function transcript() {
+      const t = current
+      $('heading').innerHTML =
+        btn('back', 'back', '返回会话列表', 22).replace('<button', '<button id="back"') +
+        `<div class="fill"><h2 class="cut">${esc(t.title)}</h2><div class="row subtitle">${icon('folder', 14)}${t.project}<span>·</span>${icon('branch', 13)}main</div></div>` +
+        (t.hero ? btn('diff', 'diff', '查看修改') : '') +
+        btn('more', 'more', '更多操作', 23)
+      let body = ''
+      if (t.hero) {
+        body =
+          mine({ file: 'scene', text: sample }, 'scene') +
+          `<button class="progress" data-do="process" aria-expanded="${!!t.process}">${icon('term', 18)}查看了 3 个文件，修改了 2 个 ${icon(t.process ? 'expand' : 'right', 15)}</button>
+ ${t.process ? '<div class="process">读取 Gallery.kt、PhotoCard.kt<br>读取 ImageLoader.kt<br>修改 ImageLoader.kt、PhotoCard.kt</div>' : ''}
+ <p>列表里每张缩略图都解码了整张原图。改成按显示尺寸加载后，单张图片的内存占用减少了 <b class="green">92%</b>。</p>
+ <table><thead><tr><th>指标</th><th>优化前</th><th>优化后</th></tr></thead>
+ <tbody><tr><td>内存占用</td><td>24 MB</td><td>1.9 MB</td></tr><tr><td>加载耗时</td><td>320 ms</td><td>46 ms</td></tr></tbody></table>
+ <button class="diff" data-do="diff">${icon('diff', 18)}<strong class="fill">修改了 2 个文件</strong><b class="green">+24</b><b class="red">−8</b>${icon('right', 16)}</button>`
+      } else if (t.seed) body = mine({ text: t.title }) + `<p>${esc(t.seed)}</p>`
+      else if (!t.added.length) body = '<div class="empty">从一个问题开始</div>'
+      body += t.added
+        .map((m) => (m.reply ? `<p>${esc(m.text)}</p>${m.file ? photo(m.file, m.id) : ''}` : mine(m, m.id)))
+        .join('')
+      if (running())
+        body += `<div class="busy">${offline ? icon('clock', 16) + '上次同步时仍在运行' : '<i class="spin"></i>' + (t.hero && !t.added.length ? '正在运行测试…' : '正在处理…')}</div>`
+      else if (t.status === 'wait') body += '<p>需要执行一次测试迁移，确认新旧书架能正确合并。</p>'
+      else if (t.end) body += `<p>${esc(t.end)}</p>`
+      $('history').innerHTML = body
+    }
+    all[0].hero = true
+    all.slice(1).forEach((t) => (t.seed = t.summary))
+    function tray() {
+      const t = current,
+        q = t.q
+      let html = offline
+        ? '<div class="notice row"><span class="fill">已离线，正在显示缓存</span><button data-do="reconnect">重新连接</button></div>'
+        : ''
+      if (t.status === 'wait')
+        html += `<div class="approval"><strong>允许运行测试迁移吗？</strong><code>./gradlew testMigration</code><div class="row"><button class="round fill" data-do="deny" ${offline ? 'disabled' : ''}>拒绝</button><button class="action fill" data-do="allow" ${offline ? 'disabled' : ''}>仅允许本次</button></div></div>`
+      if (q.length)
+        html += `<div class="pending row"><button class="summary" data-do="queue">${icon('queue', 16)}<strong>${t.status === 'paused' ? '已暂停' : '待发送'} ${q.length}</strong><span class="cut">${esc(q[0].text || '[图片]')}</span>${icon('expand', 15)}</button>
+ ${!locked() && steer() ? `<button data-do="promote:${q[0].id}" class="qsend">${icon('steer', 15)}立即发送</button>` : t.status === 'paused' && !offline ? '<button class="qsend" data-do="resume">继续排队</button>' : ''}</div>`
+      $('tray').innerHTML = html
+      $('draft').value = t.draft
+      $('draft').placeholder = offline
+        ? '离线草稿…'
+        : running()
+          ? steer()
+            ? '补充当前任务…'
+            : '输入下一条任务…'
+          : '输入消息…'
+      $('attach').innerHTML = t.file
+        ? `<div class="attach">${photo(t.file, 'draft')}${btn('unattach', 'close', '移除附件', 16)}</div>`
+        : ''
+      controls()
+    }
+    function controls() {
+      const writing = !!(current.draft.trim() || current.file)
+      const disabled = enabled() ? '' : 'disabled'
+      const direct = `<button class="action" data-do="direct" ${disabled}>${icon('up', 17)}立即发送</button>`
+      const queue = `<button class="queue" data-do="enqueue" ${disabled}>排队</button>`
+      let end = running()
+        ? btn('stop', 'stop', '停止任务', 20, 'halt').replace(
+            '<button',
+            offline ? '<button disabled' : '<button',
+          )
+        : ''
+      if (running() && writing)
+        end += steer()
+          ? current.pref === 'send'
+            ? queue + direct
+            : direct.replace('action', 'queue') + queue.replace('class="queue"', 'class="action"')
+          : queue.replace('排队', '排队发送')
+      if (current.status === 'paused' && current.q.length)
+        end += `<button class="queue" data-do="enqueue" ${disabled}>排队</button>`
+      else if (!running())
+        end += `<button class="action" data-do="start" ${disabled}>${icon('up', 17)}发送</button>`
+      const quick = $('tray').querySelector('[data-do^="promote:"]')
+      if (quick) quick.hidden = writing
+      $('buttons').classList.toggle('writing', writing && running())
+      $('buttons').innerHTML =
+        btn('add', 'plus', '添加图片或调整设置', 22) +
+        `<button class="model" data-do="model"><span class="cut">${current.model}</span>${icon('expand', 14)}</button><span class="fill"></span>` +
+        end
+      $('draft').style.height = 'auto'
+      $('draft').style.height = $('draft').scrollHeight + 'px'
+    }
+    function bottom() {
+      $('flow').scrollTop = $('flow').scrollHeight
+      checkScroll()
+    }
+    function checkScroll() {
+      const f = $('flow')
+      $('jump').hidden = f.scrollHeight - f.scrollTop - f.clientHeight < 50
+    }
+    function render(latest = false) {
+      const old = $('flow').scrollTop
+      directory()
+      transcript()
+      tray()
+      if (latest) bottom()
+      else {
+        $('flow').scrollTop = old
+        checkScroll()
+      }
+    }
+
+    function queueSheet() {
+      const q = current.q
+      if (!q.length) return
+      sheet(
+        `待发送 · ${q.length}`,
+        `<div class="note">${offline ? '离线时只能查看队列。' : steer() ? '立即发送会将选中的消息补充到当前任务。' : '依次在下一轮发送。'}</div>` +
+          q
+            .map(
+              (
+                m,
+                i,
+              ) => `<div class="card">${m.file ? photo(m.file, m.id) : ''}<p>${esc(m.text)}</p><div class="row">
+ ${locked() ? '' : btn('edit:' + m.id, 'write', '编辑消息', 18) + (i ? btn('up:' + m.id, 'up', '上移', 18) : '') + (i < q.length - 1 ? btn('down:' + m.id, 'down', '下移', 18) : '') + btn('remove:' + m.id, 'trash', '移出队列', 18) + `<span class="fill"></span>` + (steer() ? `<button class="action" data-do="promote:${m.id}">${icon('steer', 16)}立即发送</button>` : '')}
+ </div></div>`,
+            )
+            .join(''),
+      )
+    }
+    function select(t) {
+      current.pos = $('flow').scrollTop
+      current = t
+      document.body.classList.add('view')
+      render(t.pos == null)
+      if (t.pos != null) $('flow').scrollTop = t.pos
+      checkScroll()
+    }
+    function send(m, label) {
+      current.added.push(m)
+      current.status = 'run'
+      current.summary = m.text || '[图片]'
+      render(true)
+      toast(label)
+    }
+    function takeDraft() {
+      const m = message(current.draft, current.file)
+      current.draft = ''
+      current.file = ''
+      return m
+    }
+    function doAction([a, id]) {
+      const t = current,
+        q = t.q,
+        i = q.findIndex((x) => x.id === Number(id)),
+        m = q[i]
+      const modal = $('modal')
+      if (a === 'save' && !$('edit').value.trim() && !m?.file) {
+        $('edit').setCustomValidity('请输入消息')
+        $('edit').reportValidity()
+        $('edit').oninput = (e) => e.target.setCustomValidity('')
+        return
+      }
+      if (a === 'create' && offline) return
+      const edited = $('edit')?.value
+      if (a === 'zoom') {
+        document.querySelector('.poster').classList.toggle('zoom')
+        return
+      }
+      if (modal.open) modal.close()
+      switch (a) {
+        case 'back':
+          t.pos = $('flow').scrollTop
+          document.body.classList.remove('view')
+          directory()
+          break
+        case 'open':
+          select(all[id])
+          break
+        case 'find':
+          $('find').hidden = !$('find').hidden
+          $('search').value = ''
+          directory()
+          if (!$('find').hidden) $('search').focus()
+          break
+        case 'tab':
+          tab = id
+          directory()
+          break
+        case 'filter':
+          sheet(
+            '筛选会话',
+            ['全部', 'Codex', 'dsh', ...new Set(all.map((t) => t.project))]
+              .map((x) =>
+                option(
+                  'setfilter:' + x,
+                  x === filter ? 'done' : ['Codex', 'dsh'].includes(x) ? 'term' : 'folder',
+                  x === 'dsh' ? 'DeepSeek' : x,
+                ),
+              )
+              .join(''),
+          )
+          break
+        case 'setfilter':
+          filter = id
+          directory()
+          toast(id === '全部' ? '已显示全部会话' : '筛选 · ' + id)
+          break
+        case 'machine':
+          sheet(
+            '开发机',
+            option(
+              offline ? 'reconnect' : 'offline',
+              'server',
+              'Studio · ' + (offline ? '已离线' : '已连接'),
+              offline ? '模拟重新连接' : '模拟断开连接',
+            ) +
+              option('theme', 'moon', '切换明暗主题') +
+              '<p class="note">这是交互原型，使用本地示例数据。关闭页面即可清空更改。</p>',
+          )
+          break
+        case 'offline':
+          offline = true
+          all.forEach((x) => (x.missed = x.status === 'run'))
+          render()
+          toast('已离线，草稿保留')
+          break
+        case 'reconnect': {
+          const nearEnd = $('jump').hidden
+          offline = false
+          for (const x of all.filter((x) => x.missed)) {
+            const text = x.hero
+              ? '离线期间完成了缩略图测试，正在检查滚动时的图片加载。'
+              : '离线期间完成了第一组测试，正在检查其余用例。'
+            x.added.push({ ...message(text), reply: true })
+            x.summary = text
+            x.missed = false
+          }
+          render(nearEnd)
+          toast('已重新连接，补齐离线期间的消息')
+          break
+        }
+        case 'theme':
+          document.documentElement.dataset.theme =
+            document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+          break
+        case 'new':
+          sheet(
+            '新建会话',
+            `<p class="note">选择引擎和项目，进入会话后输入任务。</p>
+ <label class="option">引擎<select style="height:44px;color:inherit;font:inherit;border:0" class="round" id="engine"><option>Codex</option><option ${filter === 'dsh' ? 'selected' : ''}>dsh</option></select></label>
+ <label class="option">项目<select style="height:44px;color:inherit;font:inherit;border:0" class="round" id="project">${[...new Set(all.map((x) => x.project))].map((x) => `<option ${filter === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+ <button class="action wide" data-do="create" ${offline ? 'disabled' : ''}>${offline ? '请先连接开发机' : '开始对话'}</button>`,
+          )
+          break
+        case 'create': {
+          const next = make(['新会话', $('project').value, '等待输入', '刚刚', 'idle', $('engine').value], 1)
+          all.unshift(next)
+          tab = filter = '全部'
+          $('search').value = ''
+          select(next)
+          $('draft').focus()
+          break
+        }
+        case 'more':
+          sheet(
+            '会话选项',
+            option('pin', 'pin', t.pin ? '取消置顶' : '置顶会话') +
+              option('sync', 'sync', '同步会话') +
+              option('model', 'term', '模型与发送方式', t.model) +
+              option('machine', 'server', '开发机与外观', 'Studio · ' + (offline ? '离线' : '已连接')) +
+              (running() && !offline
+                ? option('finish', 'done', '模拟当前回合完成', '演示队首消息自动发出')
+                : '') +
+              '<div class="note">PocketHelm 交互原型 · 示例消息不会发给模型</div>',
+          )
+          break
+        case 'pin':
+          t.pin = !t.pin
+          directory()
+          toast(t.pin ? '已置顶' : '已取消置顶')
+          break
+        case 'sync':
+          if (offline) doAction(['reconnect'])
+          else toast('已同步到最新消息')
+          break
+        case 'process':
+          t.process = !t.process
+          transcript()
+          checkScroll()
+          break
+        case 'latest':
+          bottom()
+          break
+        case 'add':
+          sheet(
+            '添加到对话',
+            option('pick', 'image', '从设备选择图片', '图片仅在此页面预览') +
+              option('example', 'image', '使用示例图片') +
+              option('model', 'term', '模型与发送方式'),
+          )
+          break
+        case 'pick':
+          $('picker').click()
+          break
+        case 'example':
+          t.file = 'scene'
+          tray()
+          break
+        case 'unattach':
+          t.file = ''
+          tray()
+          break
+        case 'photo': {
+          const file =
+            id === 'scene'
+              ? 'scene'
+              : id === 'draft'
+                ? t.file
+                : (m || t.added.find((x) => x.id === Number(id)))?.file
+          if (file)
+            sheet(
+              '图片预览',
+              `<button class="poster" data-do="zoom" aria-label="缩放图片">${file === 'scene' ? scene : `<img src="${file}" alt="附件">`}</button><p class="note">点按图片放大或还原</p>`,
+            )
+          break
+        }
+        case 'model':
+          sheet(
+            '模型与发送方式',
+            (t.engine === 'Codex' ? ['GPT-5.4', 'GPT-5.4 mini'] : ['DeepSeek'])
+              .map((x) => option('setmodel:' + x, x === t.model ? 'done' : 'term', x))
+              .join('') +
+              (t.engine === 'Codex'
+                ? option(
+                    'pref',
+                    'queue',
+                    t.pref === 'send' ? '将排队设为主按钮' : '将立即发送设为主按钮',
+                    '运行中输入内容后，两种操作都会显示。',
+                  )
+                : '<p class="note">DeepSeek ACP 只支持排队发送。</p>'),
+          )
+          break
+        case 'setmodel':
+          t.model = id
+          controls()
+          break
+        case 'pref':
+          t.pref = t.pref === 'send' ? 'queue' : 'send'
+          controls()
+          toast('已切换主按钮')
+          break
+        case 'diff':
+          sheet(
+            '本轮修改',
+            `<p class="note">2 个文件 · <b class="green">+24</b> <b class="red">−8</b></p>
+ <b>ImageLoader.kt</b><pre><span class="red">− decode(source)</span>
+<span class="green">+ decode(source, targetSize)</span></pre>
+ <b>PhotoCard.kt</b><pre><span class="red">− imageLoader.load(photo)</span>
+<span class="green">+ imageLoader.load(photo, size)</span></pre>
+ <button class="round wide" data-do="quote">引用修改到输入框</button>`,
+          )
+          break
+        case 'quote':
+          t.draft += (t.draft ? '\n' : '') + '请再检查 ImageLoader.kt 的解码尺寸。'
+          tray()
+          $('draft').focus()
+          break
+        case 'queue':
+          queueSheet()
+          break
+        case 'edit':
+          if (m && !locked())
+            sheet(
+              '编辑待发消息',
+              `<textarea id="edit" class="editor" aria-label="编辑待发消息">${esc(m.text)}</textarea><button class="action wide" data-do="save:${id}">保存更改</button>`,
+            )
+          break
+        case 'remove':
+          if (m && !locked())
+            sheet(
+              '移出队列？',
+              `<p class="note">${esc(m.text || '[图片]')}</p><button class="round wide red" data-do="removeOk:${id}">确认移出</button>`,
+            )
+          break
+        case 'save':
+        case 'up':
+        case 'down':
+        case 'removeOk':
+          if (!m || locked()) break
+          if (a === 'save') m.text = edited
+          else if (a === 'removeOk') q.splice(i, 1)
+          else {
+            const n = i + (a === 'up' ? -1 : 1)
+            if (q[n]) [q[n], q[i]] = [m, q[n]]
+          }
+          if (!q.length && t.status === 'paused') t.status = 'done'
+          tray()
+          queueSheet()
+          break
+        case 'promote':
+          if (m && steer() && !offline) {
+            q.splice(i, 1)
+            send(m, '已补充到当前回合')
+          }
+          break
+        case 'enqueue':
+          if ((running() || t.status === 'paused') && enabled()) {
+            q.push(takeDraft())
+            tray()
+            toast('已加入待发队列')
+          }
+          break
+        case 'direct':
+          if (steer() && enabled()) send(takeDraft(), '已补充到当前回合')
+          break
+        case 'start':
+          if (enabled() && !running()) {
+            if (t.status === 'idle') t.title = t.draft.trim().slice(0, 30) || '图片任务'
+            send(takeDraft(), '已发送')
+          }
+          break
+        case 'stop':
+          sheet(
+            '停止当前任务？',
+            `<p class="note">保留输入框的草稿，后续排队消息暂停发送。</p><button class="round red wide" data-do="halt">停止执行</button>`,
+          )
+          break
+        case 'halt':
+          if (offline || !running()) break
+          t.status = q.length ? 'paused' : 'done'
+          t.end = t.summary = '已停止执行'
+          render()
+          break
+        case 'finish':
+        case 'resume':
+          if (offline) break
+          if (a === 'finish' && t.hero && !t.returned) {
+            t.added.push({ ...message('缩略图测试通过。这是优化后的预览图。', 'scene'), reply: true })
+            t.returned = true
+          }
+          if (q.length) send(q.shift(), '已发送队首消息')
+          else {
+            t.status = 'done'
+            t.end = t.summary = '任务已完成'
+            render(true)
+          }
+          break
+        case 'allow':
+        case 'deny':
+          if (t.status !== 'wait' || offline) break
+          t.status = a === 'allow' ? 'run' : 'done'
+          t.end = t.summary = a === 'allow' ? '已允许，正在运行迁移测试' : '已拒绝本次请求'
+          render(true)
+          toast(t.summary)
+          break
+      }
+    }
+    $('helm').innerHTML = icon('helm', 23)
+    $('shortcuts').innerHTML =
+      btn('find', 'search', '搜索') + btn('new', 'write', '新建会话', 19, 'action icon')
+    $('find').insertAdjacentHTML('afterbegin', icon('search', 18))
+    $('find').insertAdjacentHTML('beforeend', btn('find', 'close', '关闭搜索', 17))
+    $('search').oninput = directory
+    $('draft').oninput = (e) => {
+      const follow = $('jump').hidden
+      current.draft = e.target.value
+      controls()
+      if (follow) bottom()
+      else checkScroll()
+    }
+    $('picker').onchange = (e) => {
+      const f = e.target.files[0]
+      if (!f) return
+      e.target.value = ''
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type) || f.size > 10485760) {
+        toast('请选择 10 MB 内的 PNG、JPEG 或 WebP')
+        return
+      }
+      current.file = URL.createObjectURL(f)
+      tray()
+    }
+    $('flow').onscroll = checkScroll
+    // The prototype keeps simulated actions in this document. Never contact a real engine.
+    document.addEventListener('click', (e) => {
+      const target = e.target.closest('[data-do]')
+      if (target && !target.disabled) doAction(target.dataset.do.split(':'))
+      else if (e.target === $('modal')) {
+        const r = e.target.getBoundingClientRect()
+        if (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)
+          e.target.close()
+      }
+    })
+    window.addEventListener('resize', checkScroll)
+    if (location.hash === '#chat' || location.hash === '#queue') document.body.classList.add('view')
+    render(true)
+    if (location.hash === '#queue') queueSheet()
+  </script>
+</html>
