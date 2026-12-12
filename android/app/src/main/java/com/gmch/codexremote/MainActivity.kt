@@ -80,7 +80,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
             vm.tab(0)
         }
     }
-    var newThread by remember { mutableStateOf(false) }
+    var newThread by remember(state.profile.resumeIdentity) { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf<Pair<String, String>?>(null) }
     var rename by remember { mutableStateOf(false) }
     val pages = rememberSaveableStateHolder()
@@ -101,13 +101,19 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 sessions = state.directory(),
                 connected = state.connected, busy = state.busy,
                 canCreate = state.connected && !state.busy, canOpen = !state.busy,
-                open = { id -> state.sessions.find { it.id == id }?.let(vm::openThread) }, create = { newThread = true },
+                open = { id -> state.sessions.find { it.id == id }?.let(vm::openThread) }, create = { newThread = creationDirectory(it, state.profile.root) },
                 reconnect = vm::connect, refresh = vm::refreshSessions, addProject = null,
                 error = state.error, dismissError = vm::dismissError, detail = { title, text -> details = title to text },
-                selectTab = vm::tab, more = state.cursor?.takeIf { it.isNotBlank() }?.let { { vm.moreSessions(); Unit } })
+                selectTab = vm::tab, more = state.cursor?.takeIf { it.isNotBlank() }?.let { { vm.moreSessions(); Unit } },
+                remote = remember(vm, vm.connectionRevision) { CodexSearch(vm::searchSessions, vm::openThread) })
         }
     }
-    if (newThread) NewThreadDialog(state, onClose = { newThread = false }) { cwd, title -> newThread = false; vm.createThread(cwd, title) }
+    newThread?.let { initial ->
+        NewThreadDialog(state, initial, vm::refreshProjects, onClose = { newThread = null }) { cwd, title ->
+            newThread = null
+            vm.createThread(cwd, title)
+        }
+    }
     if (rename) {
         var value by remember { mutableStateOf(state.selected?.title.orEmpty()) }
         AlertDialog(onDismissRequest = { rename = false }, title = { Text("重命名会话") }, text = {
@@ -243,15 +249,18 @@ private fun Field(label: String, value: String, change: (String) -> Unit) {
 
 
 @Composable
-private fun NewThreadDialog(state: UiState, onClose: () -> Unit, onCreate: (String, String) -> Unit) {
-    var path by remember { mutableStateOf(state.projects.firstOrNull() ?: state.profile.root) }
+private fun NewThreadDialog(state: UiState, initial: String, refresh: () -> Unit, onClose: () -> Unit, onCreate: (String, String) -> Unit) {
+    var path by remember(initial) { mutableStateOf(initial) }
+    var filter by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onClose, title = { Text("新建会话") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("${state.profile.name} · YOLO 自动执行", fontSize = 12.sp, color = Green)
             Field("会话名称（可选）", title) { title = it }
             Field("项目绝对路径", path) { path = it }
-            state.projects.take(30).forEach { project ->
+            if (state.projectsError != null) TextButton(refresh) { Text("项目列表未更新，点此重试") }
+            if (state.projects.size > 10) Field("查找项目", filter) { filter = it }
+            state.projects.filter { it.contains(filter.trim(), ignoreCase = true) }.forEach { project ->
                 Row(Modifier.fillMaxWidth().clickable { path = project }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (path == project) Icons.Outlined.CheckCircle else Icons.Outlined.Folder, null, Modifier.size(18.dp), tint = Green)
                     Text(project.substringAfterLast('/'), Modifier.padding(start = 8.dp), fontSize = 13.sp)

@@ -40,6 +40,40 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return SessionPage(page.optJSONArray("data").objects().map(SessionInfo::parse).map { CodexSession(session(it.id), it) },
             cursor(page.string("nextCursor")), SessionCatalogMode.Paged)
     }
+    /** Search title and body independently. Neither cursor belongs to the main list. */
+    suspend fun search(query: String, cursor: SearchCursor?): SearchPage {
+        require(query.isNotBlank())
+        fun params(token: String?) = obj("searchTerm" to query, "limit" to 30, "sortKey" to "updated_at",
+            "sortDirection" to "desc", "cursor" to token,
+            "sourceKinds" to JSONArray(listOf("cli", "vscode", "appServer", "exec", "unknown")))
+        val hits = linkedMapOf<String, SessionInfo>()
+        var titleOnly = false
+        var titles: String? = null
+        var content: String? = null
+        if (cursor == null || cursor.titles != null) {
+            val page = rpc.call("thread/list", params(cursor?.titles))
+            page.getJSONArray("data").objects().map(SessionInfo::parse).forEach { hits[it.id] = it }
+            titles = page.string("nextCursor").takeIf { it.isNotBlank() }
+            check(titles == null || titles != cursor?.titles) { "标题搜索游标重复" }
+        }
+        if (cursor == null || cursor.content != null) {
+            try {
+                val page = rpc.call("thread/search", params(cursor?.content))
+                page.getJSONArray("data").objects().forEach { result ->
+                    val row = SessionInfo.parse(result.getJSONObject("thread"))
+                    hits[row.id] = row.copy(preview = result.string("snippet").ifBlank { row.preview })
+                }
+                content = page.string("nextCursor").takeIf { it.isNotBlank() }
+                check(content == null || content != cursor?.content) { "正文搜索游标重复" }
+            } catch (e: RpcException) {
+                if (e.code != -32601) throw e
+                titleOnly = true
+            }
+        }
+        return SearchPage(hits.values.toList(),
+            if (titles != null || content != null) SearchCursor(titles, content) else null, titleOnly)
+    }
+
     override suspend fun projects(): ProjectCatalog<CodexProject, Nothing> {
         // Preserve the configured root, including the filesystem root itself.
         val path = root.trimEnd('/').ifEmpty { if (root.startsWith('/')) "/" else "" }

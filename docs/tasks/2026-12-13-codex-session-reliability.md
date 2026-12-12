@@ -87,6 +87,12 @@
 - 解析 activeFlags 和 canAcceptDirectInput。工具提问按类型化请求 ID 与会话保存，支持一个请求内的多道单选、自由文本和“其他”回答。权限请求、MCP 与敏感字段仅提供电脑处理提示。外端解决、回合结束和断线移除对应卡片。回答不写进普通草稿。
 - 读取冲突时补读一次，明确终态才封存回合。停止 ACK 后只读核对，不自动重发停止命令。前台短暂返回和定时检查轻量读取最新轮次，变化时同步历史。模型设置按返回值核对。开发机明确返回不兼容策略时提前提示。
 
+### D 批次首轮
+
+- 目录入口和分页不依赖环境键迁移，所以在 C 批次前先做 R16–R20 和 R22。保留项目选择并传给新建页，全局创建默认使用配置根目录。目录列表去掉前 30 项限制，支持筛选。创建已有 ID、标题未确认时打开原会话并提示重命名。
+- 记录已加载页数，刷新时按新游标补齐窗口。若旧尾项因插入而下移，则最多补一页。按 ID 去重，循环游标停止。项目扫描使用独立任务和失败提示。按时间排序与运行中置顶分开。
+- 本机 0.177.1 App Server 验证中，正文查询命中合成消息但未命中仅存在于标题的词。标题查询和正文查询分别保留游标、合并去重。搜索输入变化取消旧请求。普通目录游标不受搜索覆盖。测试使用临时目录和回环模拟应答，结束时中断合成回合并清理，无付费模型调用。
+
 ## Review
 
 - R01 当前协议下的危险转换已移除，待服务端有原子语义再启用。明确移出仍按原生队列 ID 操作，已增加确认和写前复核，不能保证外部并发编辑下的条件删除。
@@ -96,6 +102,13 @@
 - R04、R06、R07、R09、R10、R14 已接入首轮修正。CodexInteractionTest 覆盖终态和停止门闩、请求键及应答、模型值不匹配。恢复的 Android 自动化仅编译，真实时序待复查。
 - R05、R15 部分完成。尚未支持手机答复权限和 MCP 表单、敏感内容、主动切换权限。现有完全访问策略仍有效，未对用户服务器更改权限。
 
+- R16–R20、R22 已实现首轮。CodexDirectoryTest 验证项目、纯时间排序、置顶、三页边界、重复游标、远程标题/正文游标隔离及不支持正文的提示。创建部分成功场景更新了设备测试，未执行。深分页跨越多页或服务端丢失旧游标时仍需后续校准。
+- R38、R39 本轮补充 15 项 JVM 测试和投递、提示、列表的纯逻辑。历史上写死版本的升级用例尚未完整迁移，不把它们计入本次验证。R11–R12、R21、R23–R37 和其他未完成的 B 项继续按设计处理。
+
 ## 发布或完成
 
-未发布。
+2026-12-13 第一轮交付，尚未发布商店。A 批次对应 ccba04f5，B 首轮对应 fbc75003。目录首轮随本记录提交。后续工作继续沿用原始评审编号。
+
+- 执行 `./gradlew --offline --max-workers=2 -PpockethelmPreview=false -PpockethelmTestBuildType=release :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest`。195 项 JVM 用例，194 通过、0 失败、1 项 SshIntegrationTest 因缺授权测试夹具跳过。Lint 0 错误、12 警告。Android instrumentation 仅编译。没有运行真机、安装、真实模型或商店更新。
+- 以 `git ls-files --cached --others --exclude-standard -z -- android scripts` 返回路径字节排序，逐项拼接路径、NUL、内容、NUL。149 项源码快照 SHA-256 为 `f9cbc3c0863642ccf913c685b11b3974b0a773939b1389b20ee0a9bc8795362e`。构建日志在仓库外 `~/.local/state/pockethelm/codex-adjustments/full-build.log`。
+- `artifacts/PocketHelm-2.0.5.apk` 版本 52，正式包名 com.gmch.codexremote，非 debuggable，SHA-256 为 `b741f6ed9beec552110c328ded5b035b71dcd4a7e47632709a1c38bd756039a3`。签名验证通过，证书 SHA-256 与商店版一致，为 `54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5`。配套测试 APK 的 SHA-256 为 `7b6e8f4c594a68ecc87232d2b75d25231c80b926e0d5a6e1f86a74f0107d076d`。

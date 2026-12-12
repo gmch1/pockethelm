@@ -231,13 +231,14 @@ class RemoteNewThreadTest {
         assertEquals(1, calls("turn/start").size)
     }
 
-    @Test fun defaultTitlePersistenceFailureDoesNotPretendCreationSucceeded() = runBlocking {
+    @Test fun defaultTitleFailureKeepsCreatedThreadWithoutCreatingAgain() = runBlocking {
         fresh(); script()
         bridge.scripted["thread/name/set"] = { throw FakeRpcBridge.FakeRpcError(-32603, "持久化失败") }
         instrumentation.runOnMainSync { vm.createThread("/tmp/new-thread", "") }
         settled()
-        assertNull(state.value.selected)
-        assertEquals("持久化失败", state.value.error)
+        assertEquals("new-thread", state.value.selected?.id)
+        assertTrue(state.value.error.orEmpty().contains("会话已创建"))
+        assertEquals(1, calls("thread/start").size)
         assertTrue(calls("turn/start").isEmpty())
     }
 
@@ -324,7 +325,7 @@ class RemoteNewThreadTest {
         }
         var connection = attach()
         try {
-            state.value = state.value.copy(projects = listOf(target.getString("cwd")))
+            state.value = state.value.copy(profile = state.value.profile.copy(root = target.getString("cwd")), projects = listOf(target.getString("cwd")))
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity -> activity.setContent { PocketHelmTheme { RemoteApp(vm) } } }
                 click("新建会话")

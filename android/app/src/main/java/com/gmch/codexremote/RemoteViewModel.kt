@@ -46,6 +46,7 @@ data class UiState(
     val selected: SessionInfo? = null, val items: List<TimelineItem> = emptyList(), val historyCursor: String? = null,
     val outgoing: List<OutgoingMessage> = emptyList(),
     val queue: List<QueuedMessage> = emptyList(), val projects: List<String> = emptyList(),
+    val projectsError: String? = null,
     val draft: String = "", val uncertain: JSONObject? = null, val diff: String = "", val lastSync: Long = 0,
     val targetKeyName: String = "未导入", val jumpKeyName: String = "未导入", val version: String = "",
     val models: List<ModelOption> = emptyList(), val modelsLoading: Boolean = false, val modelsError: String? = null,
@@ -112,6 +113,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var backgroundJob: Job? = null
     private var statusJob: Job? = null
     private var listVersion = 0
+    private var loadedPages = 1
     internal val recovery = SessionRecovery(viewModelScope)
     private val sync = CodexThreadSync(viewModelScope, mutable, workspace, recovery, outgoingLedger,
         { rpc }, ::sessionClient, { epoch }, { selectionVersion }, ::acceptSettings, ::reconcilePending)
@@ -235,7 +237,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
             else {
                 loadSessions(false)
-                if (mutable.value.projects.isEmpty() || System.currentTimeMillis() - projectsSyncedAt > 60_000) loadProjects()
+                if (mutable.value.projects.isEmpty() || System.currentTimeMillis() - projectsSyncedAt > 60_000) refreshProjects()
             }
         }
     }
@@ -325,9 +327,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             appliedEnvironmentRevision = next.revision
             if (profileChanged) {
                 photoCache = PhotoCache()
+                loadedPages = 1
+                projectsSyncedAt = 0
                 selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
                 mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
-                    projects = emptyList(), cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
+                    projects = emptyList(), projectsError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
                     previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
                     modelSettings = null, settingsNotice = null, quota = null, quotaError = null) }
@@ -593,10 +597,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val generation = epoch
         val request = ++listVersion
         val reader = sessionClient(connection)
-        val page = reader.sessions(SessionQuery(if (more) reader.cursor(mutable.value.cursor) else null, 30))
+        val state = mutable.value
+        val window = readDirectoryWindow(DirectoryWindow(state.sessions, state.cursor, loadedPages), more) { cursor ->
+            val page = reader.sessions(SessionQuery(reader.cursor(cursor), 30))
+            page.items.map { it.native } to page.next?.token
+        }
         if (generation != epoch || request != listVersion) return
         val previous = mutable.value.sessions.associateBy { it.id }
-        val base = page.items.map { it.native }.map { session ->
+        loadedPages = window.pages
+        val base = window.sessions.map { session ->
             val old = previous[session.id]
             if (old != null && old.updatedAt == session.updatedAt && old.runtime == session.runtime)
                 session.copy(lastTurnStatus = old.lastTurnStatus, activeTurnId = old.activeTurnId) else session
@@ -607,8 +616,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val protected = state.approvals.mapTo(mutableSetOf()) { it.threadId } + state.pendingSessions +
                 state.prompts.map { it.threadId }
             val keep = state.sessions.filter { it.runtime == "active" || it.id in protected }
-            val merged = if (more) state.sessions + base else base + keep
-            state.copy(sessions = merged.distinctBy { it.id }, sessionsCached = false, cursor = page.next?.token,
+            val merged = base + keep
+            state.copy(sessions = merged.distinctBy { it.id }, sessionsCached = false, cursor = window.cursor,
                 lastSync = listSyncedAt)
         }
         refreshSessionStatuses(base, connection, generation, request)
@@ -641,14 +650,29 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    internal suspend fun searchSessions(query: String, cursor: SearchCursor?): SearchPage {
+        val connection = client()
+        val reader = sessionClient(connection)
+        val page = withContext(RecoveryDeadline(System.nanoTime() + 30_000_000_000L)) {
+            reader.search(query, cursor)
+        }
+        check(connection === rpc) { "连接已更换，请重新搜索" }
+        return page
+    }
+
     fun moreSessions() = action { if (mutable.value.cursor != null) loadSessions(true) }
 
-    private suspend fun loadProjects() {
+    fun refreshProjects() {
+        if (!mutable.value.connected) return
         val generation = epoch
-        val projects = sessionClient().projects()
-        if (generation != epoch) return
-        projectsSyncedAt = System.currentTimeMillis()
-        mutable.update { it.copy(projects = projects.projects.map { p -> p.path }) }
+        val reader = sessionClient()
+        recovery.launch("projects", RecoveryTarget(mutable.value.profile.resumeIdentity, "codex", generation, "projects"),
+            { generation == epoch }, failed = { e -> mutable.update { it.copy(projectsError = e.message ?: "无法读取项目") } }) {
+            val projects = reader.projects()
+            if (generation != epoch) return@launch
+            projectsSyncedAt = System.currentTimeMillis()
+            mutable.update { it.copy(projects = projects.projects.map { p -> p.path }, projectsError = null) }
+        }
     }
 
     fun openThread(session: SessionInfo) {
@@ -745,7 +769,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun retryQueue() = sync.retryQueue()
 
     fun createThread(cwd: String, name: String) = action {
-        val created = sessionClient().create(EngineCreateRequest(UUID.randomUUID().toString(), cwd, name))
+        val created = try {
+            sessionClient().create(EngineCreateRequest(UUID.randomUUID().toString(), cwd, name))
+        } catch (e: EngineCreationUnconfirmed) {
+            val ref = e.session ?: throw e
+            val known = SessionInfo(ref.nativeId, "新会话", cwd, "", "idle", System.currentTimeMillis() / 1000)
+            mutable.update { it.copy(sessions = (listOf(known) + it.sessions).distinctBy { row -> row.id }) }
+            openThread(known)
+            mutable.update { it.copy(error = "会话已创建，名称尚未确认。请在当前会话中重命名，无需重复创建。") }
+            return@action
+        }
         val session = created.session.native
         pauseRecovery(); editorRead?.cancel(); selectionVersion++
         discardAttachmentDraft("新建会话")
@@ -901,7 +934,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         fun checkTarget() {
             val state = mutable.value
             check(state.selected?.id == expected.id && state.connected) { "会话已切换，草稿已保留" }
-            if (steer) check(state.selected?.activeTurnId == expected.activeTurnId) { "当前回合已变化，草稿已保留" }
+            if (steer) check(state.selected.activeTurnId == expected.activeTurnId) { "当前回合已变化，草稿已保留" }
             validateCodexIntent(intent, checkNotNull(state.selected), expected.activeTurnId,
                 state.stopping, state.historyCached)
         }

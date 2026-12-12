@@ -210,9 +210,9 @@ internal fun WorkspaceError(error: String?, dismiss: () -> Unit, detail: (String
 internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     sessions: List<WorkspaceSession>, connected: Boolean, busy: Boolean,
     canCreate: Boolean, canOpen: Boolean,
-    open: (String) -> Unit, create: () -> Unit, reconnect: () -> Unit, refresh: suspend () -> Boolean,
+    open: (String) -> Unit, create: (String) -> Unit, reconnect: () -> Unit, refresh: suspend () -> Boolean,
     addProject: (() -> Unit)?, error: String?, dismissError: () -> Unit, detail: (String, String) -> Unit,
-    selectTab: (Int) -> Unit, more: (() -> Unit)? = null, topExtra: @Composable () -> Unit = {}) {
+    selectTab: (Int) -> Unit, more: (() -> Unit)? = null, remote: CodexSearch? = null, topExtra: @Composable () -> Unit = {}) {
     // Transient gesture state must not be restored after navigation. Only manual
     // requests own the spinner; paging, automatic ticks and connecting do not.
     val pull = remember(engine, connected) { PullToRefreshState() }
@@ -245,6 +245,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var projectPath by rememberSaveable { mutableStateOf("") }
     var newestFirst by rememberSaveable { mutableStateOf(true) }
+    var prioritize by rememberSaveable { mutableStateOf(false) }
     var onlyRunning by rememberSaveable { mutableStateOf(false) }
     var showProjects by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
@@ -255,7 +256,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     val searchingWithKeyboard = showSearch && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val compactSearch = searchingWithKeyboard && LocalConfiguration.current.screenHeightDp < 480
     LaunchedEffect(showSearch) { if (showSearch) searchFocus.requestFocus() }
-    val criteria = listOf(search, projectPath, newestFirst, onlyRunning)
+    val criteria = listOf(search, projectPath, newestFirst, onlyRunning, prioritize)
     var appliedCriteria by remember { mutableStateOf(criteria) }
     LaunchedEffect(criteria) {
         // Apply the reset on the next measure, overriding LazyColumn's stable-key
@@ -266,11 +267,38 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
             appliedCriteria = criteria
         }
     }
-    // A stored selection that no longer exists must not dead-end the list into an empty filter.
-    val activeProject = projectPath.takeIf { group -> sessions.any { it.group == group } } ?: ""
-    val filtered = selectSessions(sessions, search, activeProject, onlyRunning, newestFirst)
-    val projects = remember(sessions) {
-        sessions.groupBy { it.group }.map { (group, rows) ->
+    // An empty result must not silently change the project used for creation.
+    val activeProject = projectPath
+    val term = search.trim()
+    val searchingRemote = remote != null && connected && term.isNotEmpty()
+    var hits by remember(remote, term, connected) { mutableStateOf<SearchPage?>(null) }
+    var queryError by remember(remote, term, connected) { mutableStateOf<String?>(null) }
+    var searching by remember(remote, term, connected) { mutableStateOf(false) }
+    var pageRequest by remember(remote, term, connected) { mutableIntStateOf(0) }
+    LaunchedEffect(remote, term, connected, pageRequest) {
+        if (!searchingRemote) return@LaunchedEffect
+        searching = true
+        queryError = null
+        try {
+            if (pageRequest == 0) delay(300)
+            val before = hits
+            val page = remote.read(term, before?.next)
+            hits = page.copy(matches = (before?.matches.orEmpty() + page.matches).distinctBy { it.id },
+                titleOnly = before?.titleOnly == true || page.titleOnly)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { queryError = "远程搜索未完成" }
+        finally { searching = false }
+    }
+    val matches = hits?.matches.orEmpty()
+    val remoteRows = matches.map { it.workspace() }
+    val catalog = (sessions + remoteRows).distinctBy { it.id }
+    val sources = if (searchingRemote) {
+        (selectSessions(sessions, term, "", false, true) + remoteRows).distinctBy { it.id }
+    } else sessions
+    val filtered = selectSessions(sources, if (searchingRemote) "" else term, activeProject, onlyRunning, newestFirst,
+        prioritize || engine == "dsh" && newestFirst)
+    val projects = remember(catalog) {
+        catalog.groupBy { it.group }.map { (group, rows) ->
             val row = rows.first()
             WorkspaceProject(group, row.path, row.project.ifBlank { row.path.trimEnd('/').substringAfterLast('/') }, rows.size)
         }.sortedWith(compareByDescending<WorkspaceProject> { it.count }.thenBy { it.name })
@@ -300,8 +328,8 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                 } else {
                     EngineTabs(engine, onEngine)
                     Spacer(Modifier.weight(1f))
-                    IconButton({ showSearch = true }, enabled = sessions.isNotEmpty()) { Icon(Icons.Outlined.Search, "搜索会话") }
-                    IconButton(create, enabled = canCreate) {
+                    IconButton({ showSearch = true }, enabled = sessions.isNotEmpty() || remote != null && connected) { Icon(Icons.Outlined.Search, "搜索会话") }
+                    IconButton({ create(activeProject) }, enabled = canCreate) {
                         Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(17.dp)),
                             contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.Add, "新建会话", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
@@ -345,12 +373,17 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         DropdownMenuItem({ Text("较早活动优先") }, { showMenu = false; newestFirst = false },
                             trailingIcon = { if (!newestFirst) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                         HorizontalDivider()
+                        if (engine == "codex") DropdownMenuItem({ Text("待处理和运行中置顶") },
+                            { showMenu = false; prioritize = !prioritize },
+                            trailingIcon = { if (prioritize) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                         DropdownMenuItem({ Text("只看执行中") }, { showMenu = false; onlyRunning = !onlyRunning },
                             trailingIcon = { if (onlyRunning) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                     }
                 }
             }
-            Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (queryError != null) TextButton({ pageRequest++ }, enabled = !searching) { Text("远程搜索未完成，点此重试") }
+            if (hits?.titleOnly == true) Text("当前主机仅支持远程标题搜索", Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
             if (!connected) OfflineBanner(busy, reconnect)
             WorkspaceError(error, dismissError, detail)
             topExtra()
@@ -361,6 +394,10 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 72.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(when {
+                                searching -> "正在搜索开发机…"
+                                queryError != null -> "已加载的会话中没有匹配项"
+                                searchingRemote && hits?.next != null -> "当前页没有匹配项，可继续加载"
+                                !searchingRemote && filtersActive && more != null -> "已加载的会话中没有匹配项，可继续加载"
                                 filtersActive -> "没有匹配的会话"
                                 sessions.isNotEmpty() -> "没有匹配的会话"
                                 busy -> "正在加载会话…"
@@ -373,10 +410,17 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         }
                     }
                     items(filtered, key = { it.id }) { row ->
-                        ConversationRow(row, canOpen) { open(row.id) }
+                        ConversationRow(row, canOpen) {
+                            val match = matches.firstOrNull { it.id == row.id }
+                            if (match != null && remote != null && sessions.none { it.id == row.id }) remote.open(match)
+                            else open(row.id)
+                        }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
-                    if (more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy && !refreshing) { Text("加载更多会话") } }
+                    if (searchingRemote && hits?.next != null && queryError == null) item {
+                        TextButton({ pageRequest++ }, Modifier.fillMaxWidth(), enabled = !searching) { Text("加载更多搜索结果") }
+                    }
+                    if (!searchingRemote && more != null) item { TextButton(more, Modifier.fillMaxWidth(), enabled = connected && !busy && !refreshing) { Text("加载更多会话") } }
                     item { Spacer(Modifier.height(8.dp)) }
                 }
                 if (connected && (refreshing || pull.distanceFraction > 0f)) {
