@@ -8,6 +8,7 @@ import com.gmch.codexremote.application.CodexSubmission
 import com.gmch.codexremote.application.CodexDispatch
 import com.gmch.codexremote.application.CodexThreadSync
 import com.gmch.codexremote.data.CodexEditorStore
+import com.gmch.codexremote.data.UploadJournal
 import com.gmch.codexremote.data.ConversationCache
 import android.net.Uri
 import com.gmch.codexremote.app.EnvironmentStore
@@ -59,7 +60,8 @@ data class UiState(
     val queueError: String? = null, val stopping: Boolean = false,
     val pendingSessions: Set<String> = emptySet(),
     val previousDiffs: Map<String, String> = emptyMap(),
-    val attachments: List<ChatAttachment> = emptyList(), val attachmentsBusy: Boolean = false
+    val attachments: List<ChatAttachment> = emptyList(), val attachmentsBusy: Boolean = false,
+    val uploadStatus: String? = null
 )
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
@@ -89,7 +91,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var selectionVersion = 0
     private val workspace = CodexWorkspace()
     private val timeline get() = workspace.thread(checkNotNull(mutable.value.selected).id).items
-    private val editors = CodexEditorStore(vault)
+    private val editors = CodexEditorStore(vault, java.io.File(app.noBackupFilesDir, "draft-photos"))
     private val windows = ConversationCache(app, vault)
     private var editorRead: Job? = null
     private val submitting = mutableMapOf<OutgoingKey, String>()
@@ -100,6 +102,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val imageProcessor by lazy { ImageProcessor(app) }
     private val attachmentSerial = java.util.concurrent.atomic.AtomicLong(0)
     // attachmentId -> dev-machine path written this scope. A retried batch reuses its path.
+    private val journals = mutableMapOf<String, UploadJournal>()
+    private fun journal() = journals.getOrPut(mutable.value.profile.identity) {
+        UploadJournal(vault, mutable.value.profile.identity)
+    }
     private val writtenFiles = LinkedHashMap<String, String>()
     // Ids whose message may already reference the file (dispatch started, outcome known or
     // unknown): never fs/remove'd. Once a send settles, entries leave writtenFiles instead.
@@ -309,9 +315,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 // Local cards die with the connection; the server keeps the request for
                 // other clients and a stale answer must never reach a new connection.
                 approvals = emptyList(), prompts = emptyList(),
-                // Attachment drafts are memory-scoped: a reconnect does not restore them,
-                // and the file registry dies with the connection scope.
-                attachments = emptyList(), attachmentsBusy = false)
+                attachmentsBusy = false, uploadStatus = null)
         }
         writtenFiles.clear()
     }
@@ -331,6 +335,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 projectsSyncedAt = 0
                 selectionVersion++; editorRead?.cancel(); workspace.clear(); outgoingBySession.clear()
                 mutable.update { it.copy(sessions = emptyList(), selected = null, items = emptyList(), queue = emptyList(),
+                    attachments = emptyList(), uploadStatus = null,
                     projects = emptyList(), projectsError = null, cursor = null, draft = "", uncertain = null, editorError = null, recoveredQueue = null, diff = "",
                     previousDiffs = emptyMap(), outgoing = emptyList(), pendingSessions = emptySet(), editorLoading = false, draftRevision = "",
                     sessionsCached = false, historyCached = false, models = emptyList(), modelsError = null,
@@ -398,6 +403,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     rpc = connection
                     val initialized = withContext(RecoveryDeadline(connectionDeadline)) { connection.initialize() }
                     ensureActive()
+                    val journal = journal()
+                    withTimeoutOrNull(6000) { journal.cleanup(connection) }
+                    ensureActive()
+                    if (epoch != generation) return@launch
                     mutable.update { it.copy(connected = true, status = "已连接", version = initialized.string("userAgent")) }
                     refreshModels(); refreshQuota()
                     recoverCurrent()
@@ -717,10 +726,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 mutable.update { state -> state.copy(
                     draft = if (state.draftRevision.isBlank()) editor.text else state.draft,
                     draftRevision = state.draftRevision.ifBlank { editor.revision },
+                    attachments = editor.attachments,
+                    error = if (editor.expired) "部分图片草稿已过期，请检查后再发送" else state.error,
                     editorLoading = false, editorError = null, uncertain = editor.pending, recoveredQueue = editor.recovered,
                     pendingSessions = if (editor.pending != null) state.pendingSessions + id else state.pendingSessions - id) }
                 editor.pending?.let {
                     val restored = CodexSubmission.restore(it)
+                    protectedIds.addAll(restored.attachmentIds)
                     if (restored.clientId.isNotBlank() && outgoingBySession[key].orEmpty().none { row -> row.clientId == restored.clientId }) {
                         val label = listOf(restored.text, List(restored.attachmentIds.size) { "[图片]" }.joinToString(" "))
                             .filter(String::isNotBlank).joinToString(" ")
@@ -834,12 +846,23 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val generation = epoch
         val selection = selectionVersion
         val sessionId = mutable.value.selected?.id ?: return
+        val location = address(sessionId)
         val serial = attachmentSerial.incrementAndGet()
         mutable.update { it.copy(attachmentsBusy = true, error = null) }
         viewModelScope.launch {
             val processed = withContext(Dispatchers.IO) { imageProcessor.process(uri, displayName, mime) }
             // Only this pick may clear its own busy flag (the entry gate rejects parallel
             // picks), but appending additionally requires the original scope.
+            if (attachmentSerial.get() != serial) return@launch
+            val image = processed.getOrNull()
+            if (image != null) {
+                try { editors.addPhoto(location, image) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    if (attachmentSerial.get() == serial) mutable.update { it.copy(attachmentsBusy = false, error = "图片草稿保存失败，请重选") }
+                    return@launch
+                }
+            }
             if (attachmentSerial.get() != serial) return@launch
             mutable.update { state ->
                 if (epoch != generation || selectionVersion != selection || state.selected?.id != sessionId)
@@ -862,47 +885,25 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun removeAttachment(id: String) = action {
         if (mutable.value.sending) return@action
         mutable.value.attachments.firstOrNull { it.id == id } ?: return@action
+        val session = mutable.value.selected?.id ?: return@action
+        editors.removePhoto(address(session), id)
+        if (mutable.value.selected?.id != session) return@action
         mutable.update { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }, error = null) }
         if (id in protectedIds) return@action
-        val path = writtenFiles.remove(id)
-        if (path != null && mutable.value.connected) {
-            val cleanupKey = "attachment-cleanup:${mutable.value.profile.identity}"
-            recordAttachmentCleanup(cleanupKey, path, true)
-            try { client().call("fs/remove", obj("path" to path)); recordAttachmentCleanup(cleanupKey, path, false) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Cleanup is best-effort; the file sits in /tmp. */ }
-        }
+        writtenFiles.remove(id)
+        rpc?.let { journal().cleanup(it, setOf(id)) }
     }
 
-    // Only exact, definitely-unsent paths enter this metadata-only cleanup journal.
-    private fun recordAttachmentCleanup(key: String, path: String, add: Boolean) {
-        val paths = runCatching { JSONArray(vault.get(key) ?: "[]") }.getOrDefault(JSONArray())
-        val values = (0 until paths.length()).map { paths.getString(it) }.toMutableSet()
-        if (add) values.add(path) else values.remove(path)
-        vault.put(key, JSONArray(values.toList()).toString())
-    }
-
-    /** Drops the in-memory attachment batch on scope switches; unsent written files are
-     *  removed exactly, dispatched/protected ones keep their files for the server. */
+    /** Only release the current UI references. The encrypted draft stays with its thread. */
     private fun discardAttachmentDraft(@Suppress("UNUSED_PARAMETER") reason: String) {
         attachmentSerial.incrementAndGet()
-        val doomed = writtenFiles.filterKeys { it !in protectedIds }
-        writtenFiles.keys.removeAll { it !in protectedIds }
-        mutable.update { it.copy(attachments = emptyList(), attachmentsBusy = false) }
-        if (doomed.isEmpty() || !mutable.value.connected) return
-        val connection = client()
-        val cleanupKey = "attachment-cleanup:${mutable.value.profile.identity}"
-        viewModelScope.launch {
-            try {
-                doomed.values.forEach { recordAttachmentCleanup(cleanupKey, it, true) }
-                doomed.values.forEach { path ->
-                    connection.call("fs/remove", obj("path" to path))
-                    recordAttachmentCleanup(cleanupKey, path, false)
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Best-effort cleanup of unsent files. */ }
-
-        }
+        val doomed = writtenFiles.keys.filterNot { it in protectedIds }.toSet()
+        writtenFiles.keys.removeAll(doomed)
+        mutable.update { it.copy(attachments = emptyList(), attachmentsBusy = false, uploadStatus = null) }
+        val connection = rpc ?: return
+        if (doomed.isEmpty()) return
+        val journal = journal()
+        viewModelScope.launch { journal.cleanup(connection, doomed) }
     }
 
     /** Commands capture the selection at the tap. A slow read/write in another thread never
@@ -961,10 +962,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             attachments.mapTo(linkedSetOf()) { it.id }, submittedAt, queued = intent == MessageDelivery.Queue)
         val buffer = workspace.thread(selected.id)
         photoCache.remember(clientId, attachments)
-        val request = CodexDispatch(submission, selected, attachments, intent, editors, location)
+        val uploadJournal = journal()
+        val request = CodexDispatch(submission, selected, attachments, intent, editors, location, uploadJournal)
         submitting[key] = clientId
         addOutgoing(key, request.bubble(mutable.value.items))
-        mutable.update { it.copy(sending = true, error = null, attachmentsBusy = attachments.isNotEmpty()) }
+        mutable.update { it.copy(sending = true, error = null, uploadStatus = null, attachmentsBusy = attachments.isNotEmpty()) }
         try {
             val connection = client()
             val sender = sessionClient(connection)
@@ -977,8 +979,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         checkTarget()
                         true
                     }
-                }, writtenFiles) {
-                mutable.update { it.copy(uncertain = submission.receipt(), pendingSessions = it.pendingSessions + selected.id) }
+                }, writtenFiles, protectedIds, progress = { index ->
+                    if (generation == epoch && selection == selectionVersion)
+                        mutable.update { it.copy(uploadStatus = "正在上传图片 $index / ${attachments.size}") }
+                }) {
+                mutable.update { it.copy(uploadStatus = null, uncertain = submission.receipt(), pendingSessions = it.pendingSessions + selected.id) }
                 protectedIds.addAll(submission.attachmentIds)
             }
             if (generation == epoch && submitting[key] == clientId) {
@@ -1001,6 +1006,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             writtenFiles.keys.removeAll(submission.attachmentIds)
         } catch (e: Exception) {
             if (request.definitelyUnsent(e)) {
+                if (selection != selectionVersion && generation == epoch) {
+                    val connection = rpc
+                    if (connection != null) viewModelScope.launch { uploadJournal.cleanup(connection, submission.attachmentIds) }
+                }
                 if (request.phase != CodexDispatch.Phase.Preparing) withContext(NonCancellable) {
                     resolveSubmission(key, location, submission, delivered = false)
                 }
@@ -1010,7 +1019,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             if (generation == epoch && submitting.remove(key, clientId)) {
                 if (mutable.value.selected?.id == selected.id)
-                    mutable.update { it.copy(sending = false,
+                    mutable.update { it.copy(sending = false, uploadStatus = null,
                         attachmentsBusy = if (selection == selectionVersion) false else it.attachmentsBusy) }
             }
         }
@@ -1029,11 +1038,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (state.selected?.id != key.sessionId) return@update if (key in submitting) state
                 else state.copy(pendingSessions = state.pendingSessions - key.sessionId)
             if (state.uncertain?.string("clientId") != submission.clientId)
-                return@update if (released) state.copy(sending = false) else state
+                return@update if (released) state.copy(sending = false, uploadStatus = null) else state
             val clear = delivered && submission.ownsDraft(state.draft, state.draftRevision)
             state.copy(uncertain = null, pendingSessions = state.pendingSessions - key.sessionId,
                 recoveredQueue = if (archived) state.uncertain else state.recoveredQueue,
-                sending = if (released) false else state.sending,
+                sending = if (released) false else state.sending, uploadStatus = if (released) null else state.uploadStatus,
                 attachmentsBusy = if (released && !submission.fromQueue && submission.attachmentIds.isNotEmpty()) false else state.attachmentsBusy,
                 draft = if (clear) "" else state.draft,
                 draftRevision = if (clear) "" else state.draftRevision,

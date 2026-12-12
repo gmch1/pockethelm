@@ -2,7 +2,7 @@ package com.gmch.codexremote
 
 /**
  * In-memory image attachment used by the chat composer.
- * Bytes are always processed JPEG output — never the source file, never persisted; the
+ * Bytes are always processed JPEG output — never the source file. Only encrypted, time-limited drafts are persisted; the
  * stable [id] keys uploads, remote temp paths and retry reuse across one scope.
  */
 data class ChatAttachment(

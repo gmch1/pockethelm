@@ -135,6 +135,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad)))
         ExecutionControls(state, vm)
         CodexQueue(rows.waiting, state, loadPhoto, vm)
+        state.uploadStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = colors.primary) }
         CodexEditor(state, vm, session)
     }
     if (approvalSheet && approvals.isNotEmpty())
@@ -152,7 +153,7 @@ private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInf
         steer = { vm.send(steer = true, expected = session) },
         turnReady = session.activeTurnId.isNotBlank() && !state.historyCached,
         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
-        canAttach = state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
+        canAttach = !state.editorLoading && state.editorError == null && state.attachments.size < ImagePolicy.MESSAGE_MAX, attach = pick,
         removeAttachment = vm::removeAttachment, inFlight = session.runtime == "active",
         stop = if (state.connected && session.activeTurnId.isNotBlank()) ({ vm.interrupt(session) }) else null,
         stopping = state.stopping, connected = state.connected, loading = state.editorLoading,

@@ -48,6 +48,8 @@
 
 ### 数据与迁移
 
+**用户后续调整**：升级只要求保留配对。保留 profile、device-identity-v2 和既有主机信任记录。旧编辑器和窗口不主动迁移。下述迁移与旧回执要求仅为最初设计记录，以此调整为准。
+
 - 新的作用域键包含环境 ID、端点、工作根目录、引擎及原生线程 ID。使用不可混淆的编码或已有的环境摘要。旧的端点键先检查归属，唯一可归属才迁移。写新键并验证后再标记迁移成功，旧值无法判断时允许用户在原环境认领，禁止跨环境自动套用。
 - 新字段采用向后可读的可选值。旧回执没有旧队列 ID 或阶段时标为未知，不用文本推断。若未来支持原子转换，持久化原始输入、原始顺序、源与目标 ID、阶段、回执，按操作 ID 查结果。
 - 列表用查询条件和分页游标分开保存。刷新首屏保留阅读锚点和已加载窗口，按 ID 去重。归档、关闭、改名等事件优先更新已知行，缺口限频补读。搜索结果和普通列表不共享游标。
@@ -112,3 +114,11 @@
 - 执行 `./gradlew --offline --max-workers=2 -PpockethelmPreview=false -PpockethelmTestBuildType=release :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest`。195 项 JVM 用例，194 通过、0 失败、1 项 SshIntegrationTest 因缺授权测试夹具跳过。Lint 0 错误、12 警告。Android instrumentation 仅编译。没有运行真机、安装、真实模型或商店更新。
 - 以 `git ls-files --cached --others --exclude-standard -z -- android scripts` 返回路径字节排序，逐项拼接路径、NUL、内容、NUL。149 项源码快照 SHA-256 为 `f9cbc3c0863642ccf913c685b11b3974b0a773939b1389b20ee0a9bc8795362e`。构建日志在仓库外 `~/.local/state/pockethelm/codex-adjustments/full-build.log`。
 - `artifacts/PocketHelm-2.0.5.apk` 版本 52，正式包名 com.gmch.codexremote，非 debuggable，SHA-256 为 `b741f6ed9beec552110c328ded5b035b71dcd4a7e47632709a1c38bd756039a3`。签名验证通过，证书 SHA-256 与商店版一致，为 `54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5`。配套测试 APK 的 SHA-256 为 `7b6e8f4c594a68ecc87232d2b75d25231c80b926e0d5a6e1f86a74f0107d076d`。
+
+
+### C 与 H · 环境和草稿
+
+- R11 两个引擎都使用同一环境摘要，包含端点、环境 ID、工作根、运行实例，字段使用长度前缀。用户只要求保留配对，未删除旧数据，也不把旧草稿或回执套到新环境。
+- R12 处理后的草稿图按环境和会话加密保存，读取和写入时回收超过 24 小时或总计超过 96 MiB 的图片，显示上传张数和过期提示。明确失败保留输入，重复发送复用同一连接已上传的文件。
+- R31 写入开发机前记录自有图片 ID，待派发时先将其从可清理集合移除，避免清理不确定结果。断线重连限时消费遗留记录，清理仅限生成的图片名。
+- R38 升级用例改为通过 fromVersion、toVersion 参数核对配对配置、设备身份及主机信任记录。未指定时明确跳过。通用编辑器测试标记为无引导能力分支。

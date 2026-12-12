@@ -46,7 +46,7 @@ class ComposerActionDeviceTest {
         fail("Expected $label withStop=$withStop enabled=$enabled; got " +
             actions().map { listOf(it.contentDescription, it.isEnabled, it.className, it.isClickable, it.parent?.isEnabled) })
     }
-    @Test fun draftAndAttachmentKeepIndependentStopAndSendGates() {
+    @Test fun composerWithoutSteerKeepsIndependentStopAndSendGates() {
         val draft = mutableStateOf("")
         val attachments = mutableStateOf(emptyList<ChatAttachment>())
         val active = mutableStateOf(true)

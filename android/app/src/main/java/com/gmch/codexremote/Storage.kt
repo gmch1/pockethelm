@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import android.content.Context
+import com.gmch.codexremote.data.*
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -58,7 +59,10 @@ data class ConnectionProfile(
     val root: String = "", val binary: String = "codex", val socket: String = "",
     val useDeviceKey: Boolean = true, val environmentId: String = "", val configVersion: Int = 0
 ) {
-    val identity get() = "${if (useJump) "$jumpUser@$jumpHost:$jumpPort/" else ""}$user@$host:$port|$socket"
+    val identity: String by lazy { "scope3-" + digestParts(
+        if (useJump) jumpHost else "", if (useJump) jumpUser else "", if (useJump) jumpPort.toString() else "",
+        host, port.toString(), user, socket, environmentId, root, binary
+    ) }
     fun validate() {
         if (useDeviceKey) {
             require(configVersion == 2 && environmentId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "请使用新版连接码重新配对" }

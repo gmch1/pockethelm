@@ -2,6 +2,7 @@ package com.gmch.codexremote.application
 
 import com.gmch.codexremote.*
 import com.gmch.codexremote.data.CodexEditorStore
+import com.gmch.codexremote.data.UploadJournal
 import com.gmch.codexremote.engines.codex.CodexAttachment
 import com.gmch.codexremote.engines.codex.CodexEngineClient
 import com.gmch.codexremote.engines.contract.*
@@ -15,6 +16,7 @@ internal class CodexDispatch(
     private val intent: MessageDelivery,
     private val editors: CodexEditorStore,
     private val address: CodexEditorStore.Address,
+    private val journal: UploadJournal,
 ) {
     enum class Phase { Preparing, Protected, Dispatched, Accepted }
     var phase = Phase.Preparing
@@ -31,7 +33,7 @@ internal class CodexDispatch(
      * from a request whose response was lost after the write boundary. */
     suspend fun send(
         sender: CodexEngineClient, attachment: CodexAttachment, current: () -> Boolean,
-        uploaded: MutableMap<String, String>, onDispatch: () -> Unit
+        uploaded: MutableMap<String, String>, protected: Set<String>, progress: (Int) -> Unit, onDispatch: () -> Unit
     ): EngineReceipt {
         val ref = sender.session(target.id)
         fun validate() = check(current()) { "会话已切换，消息尚未发送" }
@@ -45,11 +47,16 @@ internal class CodexDispatch(
             }
         } else check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
         validateCodexIntent(intent, metadata, target.activeTurnId)
-        val files = images.map { image ->
+        val files = images.mapIndexed { index, image ->
             validate()
-            val path = uploaded[image.id] ?: sender.upload(image).also {
+            val path = uploaded[image.id] ?: run {
+                progress(index + 1)
+                if (image.id !in protected) journal.beforeUpload(image.id)
                 validate()
-                uploaded[image.id] = it
+                val result = sender.upload(image)
+                validate()
+                uploaded[image.id] = result
+                result
             }
             EngineAttachment(ref, path, image.fileName, image.mime, image.bytes.toLong())
         }
@@ -58,6 +65,7 @@ internal class CodexDispatch(
         val result = sender.sendAttached(msg, attachment) {
             validate()
             withContext(NonCancellable) {
+                journal.relinquish(submission.attachmentIds)
                 editors.protect(address, submission)
                 phase = Phase.Protected
             }

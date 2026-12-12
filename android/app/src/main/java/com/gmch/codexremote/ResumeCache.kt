@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.io.File
 
 // Include the provisioned environment and root, not just an SSH endpoint reused by another host.
-internal val ConnectionProfile.resumeIdentity: String get() = "$identity|$environmentId|$root"
+internal val ConnectionProfile.resumeIdentity: String get() = identity
 internal const val BACKGROUND_GRACE_MS = 30_000L
 
 /** Read-only presentation data. No connection, execution ID, quota, queue or confirmed settings. */

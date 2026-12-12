@@ -1,6 +1,8 @@
 package com.gmch.codexremote.data
 
 import com.gmch.codexremote.Vault
+import com.gmch.codexremote.ChatAttachment
+import java.io.File
 import com.gmch.codexremote.application.CodexSubmission
 import com.gmch.codexremote.string
 import kotlinx.coroutines.Dispatchers
@@ -8,13 +10,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** Single ordered I/O lane. Acknowledgements clear only the exact persisted editor revision.
- * The original encrypted pending and draft keys remain readable across the upgrade. */
-internal class CodexEditorStore(private val vault: Vault) {
+ * Image manifests and their encrypted files are updated in the same I/O lane. */
+internal class CodexEditorStore(private val vault: Vault, directory: File) {
+    private val images = DraftImages(directory, vault)
     data class Address(val draft: String, val pending: String) {
+        val photos = "$draft:images"
         val revision = "$draft:revision"
         val recovered = "$pending:recovered"
     }
-    data class Editor(val text: String, val revision: String, val pending: JSONObject?, val recovered: JSONObject?)
+    data class Editor(val text: String, val revision: String, val pending: JSONObject?, val recovered: JSONObject?,
+        val attachments: List<ChatAttachment>, val expired: Boolean)
     private val disk = Dispatchers.IO.limitedParallelism(1)
 
     suspend fun load(key: Address) = withContext(disk) {
@@ -25,8 +30,12 @@ internal class CodexEditorStore(private val vault: Vault) {
             // ownership of this text merely because the two strings happen to match.
             java.util.UUID.randomUUID().toString().also { vault.put(key.revision, it) }
         } else ""
-        Editor(draft, revision, pending, vault.get(key.recovered)?.let(::JSONObject))
+        val (attachments, expired) = images.load(key.photos)
+        Editor(draft, revision, pending, vault.get(key.recovered)?.let(::JSONObject), attachments, expired)
     }
+
+    suspend fun addPhoto(key: Address, image: ChatAttachment) = withContext(disk) { images.store(key.photos, image) }
+    suspend fun removePhoto(key: Address, id: String) = withContext(disk) { images.remove(key.photos, setOf(id)) }
 
     suspend fun edit(key: Address, text: String, revision: String) = withContext(disk) {
         vault.commitValues(mapOf(key.draft to text, key.revision to revision))
@@ -54,6 +63,7 @@ internal class CodexEditorStore(private val vault: Vault) {
         // Manual release must leave a durable copy, even when a different draft is open.
         val archive = submission.fromQueue && !delivered
         if (archive) changes[key.recovered] = raw
+        if (delivered && !submission.fromQueue) images.remove(key.photos, submission.attachmentIds)
         vault.commitValues(changes)
         archive
     }
