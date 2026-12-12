@@ -10,7 +10,7 @@ FILES = ('.gitignore', 'README.md', 'SECURITY.md', 'android/build.gradle.kts',
     'android/settings.gradle.kts', 'android/gradle.properties', 'android/gradlew', 'android/gradlew.bat',
     'android/app/build.gradle.kts')
 TREES = ('android/app/src', 'android/gradle/wrapper', 'scripts', 'config')
-SUFFIXES = {'.py', '.txt', '.kt', '.xml', '.properties', '.jar', '.json'}
+SUFFIXES = {'.py', '.txt', '.kt', '.java', '.xml', '.properties', '.jar', '.json'}
 
 
 def source_files():

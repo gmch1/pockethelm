@@ -214,3 +214,9 @@ dsh 0.3.0-rc.1 继续走 ACP。通过 Room 保存本机已结算的提问与本�
 - **2026-12-13 已发布 PocketHelm 2.0.0 / versionCode 47**。正式包名 `com.gmch.codexremote`，不可调试，签名证书 SHA-256 `54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5` 与原版一致。发行 APK `artifacts/PocketHelm-2.0.0.apk`，SHA-256 `135a00405772a3965068a9a770c23864efb127b4ee368328c36c2bb90d83ca67`。
 - 上传结果 published，版本说明与上传内容一致。公开 v1、v2 索引均指向版本 47，商店推荐版本 2.0.0，完整下载文件与已测 APK 逐字节相同，下载包再次验签通过。v2 的 entry.jar 签名和索引 SHA-256 校验通过，自签证书指纹与原仓库一致。旧 v1 索引沿用 SHA‑1，当前 JDK 默认按未签名处理。用前一版仓库证书独立核对 v1 目录、清单摘要与签名通过，未修改仓库或系统加密设置。
 - 证据包括 device-rerun.log、release-ui.txt、release-data.txt、upload.json、index-v1.jar、entry.jar、index-v2.json、store-verified.json、check-index.py、download.apk。此次只发布商店，未提交或推送源码。
+
+### 发布后源码交付
+
+用户随后授权提交并推送 `feat/pockethelm-v2`。发行源码提交为 `c9fdb0424cbe6c9e9eedc3ad828ac8d8075d56e2`，逐文件比对 android/、scripts/ 全部 138 份内容，均与 2.0.0/47 的 verified-local.json 一致。
+
+V7 已关闭。原源码审阅包的后缀白名单遗漏 Java，导致导出缺少 Room 使用的 ConversationDatabase.java。后续提交仅修正导出脚本与本记录。重新执行 `python3 scripts/export_source.py --out <仓库外路径>`，导出 143 个文件，android/app/src 下 111 个文件均与发行提交逐字节一致。scripts 顶层 Python 测试 9/9 通过。无 APK 变更。
