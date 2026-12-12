@@ -1,6 +1,11 @@
 package com.gmch.codexremote
 
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.lifecycle.viewModelScope
@@ -232,8 +237,22 @@ class RemoteSendRealtimeTest {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "任务Q")
             }))
             assertTrue(await { it.draft == "任务Q" })
-            composerNode("独立停止") { it.contentDescription?.toString() == "停止执行" && it.isEnabled }
-            composerNode("立即发送") { it.contentDescription?.toString() == "立即发送" && it.isEnabled }
+            assertComposerAction("发送消息", "排队发送")
+            val arrow = composerNode("长按发送") { it.contentDescription?.toString() == "发送消息" &&
+                it.isEnabled && it.isLongClickable }
+            val bounds = Rect().also(arrow::getBoundsInScreen)
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                finally { event.recycle() }
+                if (action == MotionEvent.ACTION_DOWN) delay(ViewConfiguration.getLongPressTimeout() + 250L)
+            }
+            composerNode("排队选项") { it.text?.toString() == "排队发送" || it.contentDescription?.toString() == "排队发送" }
+            assertEquals(0, queues.get())
+            assertEquals("任务Q", state.value.draft)
             clickComposerAction("排队发送")
             assertTrue(await { !it.busy && it.outgoing.isEmpty() && it.queue.isNotEmpty() })
 
@@ -285,17 +304,14 @@ class RemoteSendRealtimeTest {
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
-            val queue = composerNode("排队发送") { it.contentDescription?.toString() == "排队发送" && it.isEnabled }
-            val direct = composerNode("立即发送") { it.contentDescription?.toString() == "立即发送" && it.isEnabled }
-            val left = android.graphics.Rect().also(queue::getBoundsInScreen)
-            val right = android.graphics.Rect().also(direct::getBoundsInScreen)
-            assertTrue(right.centerX() > left.centerX())
+            assertComposerAction("发送消息", "排队发送")
+            assertComposerAction("发送消息", "停止执行")
             val pic = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
             java.io.File(instrumentation.targetContext.cacheDir, "steer.png").outputStream().use {
                 pic.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
             }
             pic.recycle()
-            clickComposerAction("立即发送")
+            clickComposerAction("发送消息")
             assertTrue(await { !it.sending && it.draft.isEmpty() && it.outgoing.singleOrNull()?.receipt == "已插入" })
             assertEquals(1, calls.get())
             val params = sent.get()

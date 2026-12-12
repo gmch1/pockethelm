@@ -69,7 +69,11 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                     DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
                     DropdownMenuItem({ Text(if (session.id in state.pins) "取消本机置顶" else "在本机置顶") },
                         { menu = false; vm.togglePin(session.id) })
-                    DropdownMenuItem({ Text(if (state.preferQueue) "将立即发送设为主按钮" else "将排队设为主按钮") },
+                    if (session.runtime == "active" && session.activeTurnId.isNotBlank()) {
+                        DropdownMenuItem({ Text("停止执行") }, { menu = false; vm.interrupt(session) },
+                            enabled = state.connected && !state.stopping && !state.historyCached)
+                    }
+                    DropdownMenuItem({ Text(if (state.preferQueue) "运行时默认立即发送" else "运行时默认排队") },
                         { menu = false; vm.toggleFollowUp() })
                     DropdownMenuItem({ Text("复制会话 ID") },
                         { menu = false; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id)) })
@@ -188,7 +192,7 @@ private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInf
     ChatComposer(state.draft, vm::draft, state.sending,
         canSend = state.deliveryBlock() == null,
         send = { vm.send(steer = false, expected = session) },
-        preferQueue = state.preferQueue,
+        preferQueue = state.preferQueue, turnId = session.activeTurnId,
         steer = { vm.send(steer = true, expected = session) },
         turnReady = session.activeTurnId.isNotBlank() && !state.historyCached,
         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
@@ -235,12 +239,12 @@ internal fun ConversationRow(row: WorkspaceSession, enabled: Boolean, open: () -
     }
 }
 
-internal fun processGroups(rows: List<ChatRow>): Map<String, List<ChatRow>> = buildMap {
+internal fun processGroups(rows: List<ChatRow>, paths: ReplyImagePaths? = null): Map<String, List<ChatRow>> = buildMap {
     var first = 0
     while (first < rows.size) {
-        if (chatRowRenderKind(rows[first]) != "processRow") { first++; continue }
+        if (chatRowRenderKind(rows[first], paths) != "processRow") { first++; continue }
         var end = first + 1
-        while (end < rows.size && end - first < 20 && chatRowRenderKind(rows[end]) == "processRow") end++
+        while (end < rows.size && end - first < 20 && chatRowRenderKind(rows[end], paths) == "processRow") end++
         if (end > first + 1) put(rows[first].key, rows.subList(first, end))
         first = end
     }

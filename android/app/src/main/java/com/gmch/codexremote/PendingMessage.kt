@@ -84,11 +84,13 @@ fun readingRows(rows: List<ChatRow>): List<ChatRow> =
  * local bubble — the old TimelineCard had this branch and the restyle lost it. Pure so
  * JVM tests lock the branch order; [com.gmch.codexremote.ChatTimeline] dispatches on it.
  */
-internal fun chatRowRenderKind(row: ChatRow): String = when {
+internal fun chatRowRenderKind(row: ChatRow, paths: ReplyImagePaths? = null): String = when {
     row.outgoing != null -> "userBubble"
     row.queued != null -> "userBubble"
     row.item?.kind == "userMessage" -> "userBubble"
-    row.item?.kind in setOf("imageGeneration", "imageView") -> "image"
+    // imageView is a tool observation. A private workspace or temporary input is not a failed reply.
+    row.item?.kind == "imageView" -> if (paths?.nativeImage(row.item.entityId) != null) "image" else "processRow"
+    row.item?.kind == "imageGeneration" -> "image"
     row.item?.kind == "reasoning" -> "reasoningHeader"
     row.item?.kind in setOf("agentMessage", "plan") -> "agentParagraph"
     row.item != null -> "processRow"

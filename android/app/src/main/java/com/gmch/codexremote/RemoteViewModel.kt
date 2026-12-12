@@ -904,8 +904,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             return withContext(RecoveryDeadline(System.nanoTime() + 23_000_000_000L)) {
                 val reader = sessionClient(connection)
                 val bytes = if (replyPaths == null) reader.readPhoto(key) else {
-                    val file = reader.fileInfo(replyPaths, key, true)
-                    cache.read("reply:${file.version}") { reader.bytes(file, ImagePolicy.OUTPUT_MAX_BYTES) }
+                    val digest = replyPaths.exportDigest(key)
+                    if (digest == null) {
+                        val file = reader.fileInfo(replyPaths, key, true)
+                        cache.read("reply:${file.version}") { reader.bytes(file, ImagePolicy.OUTPUT_MAX_BYTES) }
+                    } else cache.read("export:$scope:$digest") {
+                        reader.readReplyImage(replyPaths, key)
+                    }
                 }
                 bytes?.takeIf { scope == attachmentScope() && connection === rpc }
             }

@@ -134,15 +134,14 @@ class SessionRecoveryDeviceTest {
                     assertFalse(flow.value.busy)
                     assertEquals("turn-A", flow.value.selected?.activeTurnId)
                     type("保留这条补充要求")
-                    node("立即发送")
-                    node("排队发送")
-                    node("停止执行")
+                    node("发送消息")
                     instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
                         File(instrumentation.targetContext.cacheDir, "v2-controlled.png").outputStream().use {
                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                         }
                         bitmap.recycle()
                     }
+                    click("更多")
                     click("停止执行")
                     withTimeout(3000) { while (server.interrupts.get() < 1) delay(10) }
                     withContext(Dispatchers.Main) { vm.interrupt().join() }

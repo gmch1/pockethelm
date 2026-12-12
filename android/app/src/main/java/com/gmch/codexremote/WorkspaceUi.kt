@@ -653,7 +653,9 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     var jump by remember { mutableStateOf<String?>(null) }
     val photoViewer = loadPhoto?.let { rememberPhotoViewer(it) }
     val all = remember(items, outgoing, queue) { readingRows(buildChatRows(items, outgoing, queue)) }
-    val groups = remember(all, foldProcesses) { if (foldProcesses) processGroups(all) else emptyMap() }
+    val groups = remember(all, foldProcesses, replyPhotos?.paths) {
+        if (foldProcesses) processGroups(all, replyPhotos?.paths) else emptyMap()
+    }
     val rows = remember(all, groups) {
         if (groups.isEmpty()) all else {
             val hidden = groups.values.flatMap { it.drop(1) }.mapTo(hashSetOf()) { it.key }
@@ -704,7 +706,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                 TimelineView.Content -> {}
             }
             items(rows, key = { it.key }) { row ->
-                when (chatRowRenderKind(row)) {
+                when (chatRowRenderKind(row, replyPhotos?.paths)) {
                     "userBubble" -> {
                         val photos = row.photos?.takeIf { loadPhoto != null }
                         val caption = photos?.caption ?: row.text
@@ -724,13 +726,15 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     }
                     "image" -> {
                         val image = row.item!!
-                        val file = replyPhotos?.paths?.resolve(image.entityId)
+                        val file = replyPhotos?.paths?.nativeImage(image.entityId)
                         Column {
                             Text(image.text, style = MaterialTheme.typography.labelMedium)
                             if (file != null) {
                                 PhotoGallery(listOf(file), image.id, replyPhotos.viewer, reply = true)
                                 FileCard(file)
-                            } else if (image.entityId.isNotBlank()) Text("该图片不在当前可预览的目录")
+                            } else if (image.entityId.isNotBlank()) {
+                                Text("图片尚未导出。请让助手将图片保存到当前项目的 artifacts 目录并重新发送。")
+                            }
                         }
                     }
                     "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
@@ -861,7 +865,10 @@ internal fun ProcessRow(item: TimelineItem, detail: (String, String) -> Unit) {
         else -> Icons.Outlined.Extension
     }
     if (item.originalLength > 0) LongMessage(item, processRowTitle(item.kind, item.text))
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看完整内容") { detail(processRowTitle(item.kind, item.text), item.text) }
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看完整内容") {
+        val description = if (item.kind == "imageView") "助手在开发机查看了内部图片。需要这张图时，可让助手将它导出到当前项目的 artifacts 目录。" else item.text
+        detail(processRowTitle(item.kind, item.text), description)
+    }
         .padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(15.dp),
             tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -882,6 +889,7 @@ internal fun processRowTitle(kind: String, text: String): String {
     }
     return when (kind) {
         "commandExecution" -> "执行命令"; "fileChange" -> "文件修改"
+        "imageView" -> "查看图片"
         "mcpToolCall", "dynamicToolCall" -> "工具调用"; "webSearch" -> "搜索"
         "collabAgentToolCall" -> "子任务"; "contextCompaction" -> "整理上下文"
         else -> kind

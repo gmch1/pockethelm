@@ -576,17 +576,18 @@
       border-radius: 50%;
       width: 40px;
     }
-    #buttons .queue {
-      color: var(--ink);
-      border-radius: 22px;
-      background: var(--soft);
-      padding: 0 13px;
-    }
     #buttons .action {
-      padding: 0 14px;
+      width: 40px;
+      padding: 0;
+      touch-action: none;
+      user-select: none;
+      -webkit-touch-callout: none;
     }
-    #buttons.writing .model {
-      display: none;
+    #buttons .hint {
+      font-size: 12px;
+      color: var(--dim);
+      text-align: right;
+      padding-right: 5px;
     }
     #jump {
       position: absolute;
@@ -832,9 +833,9 @@
       .tab {
         padding: 0 7px;
       }
-      #buttons .action,
-      #buttons .queue {
-        padding: 0 9px;
+      #buttons .hint {
+        font-size: 11px;
+        white-space: normal;
       }
       .pending {
         gap: 2px;
@@ -1148,31 +1149,70 @@ ${Array.from({ length: 54 }, (_, i) => {
     function controls() {
       const writing = !!(current.draft.trim() || current.file)
       const disabled = enabled() ? '' : 'disabled'
-      const direct = `<button class="action" data-do="direct" ${disabled}>${icon('up', 17)}立即发送</button>`
-      const queue = `<button class="queue" data-do="enqueue" ${disabled}>排队</button>`
-      let end = running()
-        ? btn('stop', 'stop', '停止任务', 20, 'halt').replace(
-            '<button',
-            offline ? '<button disabled' : '<button',
-          )
-        : ''
-      if (running() && writing)
-        end += steer()
-          ? current.pref === 'send'
-            ? queue + direct
-            : direct.replace('action', 'queue') + queue.replace('class="queue"', 'class="action"')
-          : queue.replace('排队', '排队发送')
-      if (current.status === 'paused' && current.q.length)
-        end += `<button class="queue" data-do="enqueue" ${disabled}>排队</button>`
-      else if (!running())
-        end += `<button class="action" data-do="start" ${disabled}>${icon('up', 17)}发送</button>`
+
+      const alternate = steer() && current.pref === 'queue'
+      const action = running()
+        ? steer() && !alternate
+          ? 'direct'
+          : 'enqueue'
+        : current.status === 'paused'
+          ? 'enqueue'
+          : 'start'
+      const hint =
+        offline || !writing
+          ? ''
+          : steer()
+            ? alternate
+              ? '默认排队 · 长按立即发送'
+              : '长按发送可排队'
+            : action === 'enqueue'
+              ? '发送后排队'
+              : ''
+      const end =
+        running() && !writing
+          ? btn('stop', 'stop', '停止任务', 20, 'halt').replace(
+              '<button',
+              offline ? '<button disabled' : '<button',
+            )
+          : `<button class="action" aria-label="发送消息" title="${hint || '发送消息'}" data-do="${action}" ${disabled}>${icon('up', 21)}</button>`
       const quick = $('tray').querySelector('[data-do^="promote:"]')
       if (quick) quick.hidden = writing
-      $('buttons').classList.toggle('writing', writing && running())
       $('buttons').innerHTML =
         btn('add', 'plus', '添加图片或调整设置', 22) +
-        `<button class="model" data-do="model"><span class="cut">${current.model}</span>${icon('expand', 14)}</button><span class="fill"></span>` +
+        `<button class="model" data-do="model"><span class="cut">${current.model}</span>${icon('expand', 14)}</button>
+      <span class="fill cut hint">${hint}</span>` +
         end
+      const arrow = $('buttons').querySelector('.action')
+      if (arrow && steer() && enabled()) {
+        let timer
+        function choose() {
+          clearTimeout(timer)
+          if (!arrow.isConnected || $('modal').open) return
+          sheet(
+            '发送方式',
+            alternate
+              ? option('direct', 'steer', '立即发送', '只补充当前回合')
+              : option('enqueue', 'queue', '排队发送', '当前回合结束后执行'),
+          )
+        }
+        arrow.onpointerdown = (e) => {
+          if (e.button !== 0) return
+          arrow.setPointerCapture(e.pointerId)
+          timer = setTimeout(choose, 520)
+        }
+        arrow.onpointerup = arrow.onpointercancel = arrow.onlostpointercapture = () => clearTimeout(timer)
+        arrow.oncontextmenu = (e) => {
+          e.preventDefault()
+          choose()
+        }
+        arrow.onkeydown = (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            choose()
+          }
+        }
+      }
+
       $('draft').style.height = 'auto'
       $('draft').style.height = $('draft').scrollHeight + 'px'
     }
@@ -1351,7 +1391,8 @@ ${Array.from({ length: 54 }, (_, i) => {
         case 'more':
           sheet(
             '会话选项',
-            option('pin', 'pin', t.pin ? '取消置顶' : '置顶会话') +
+            (running() && !offline ? option('stop', 'stop', '停止执行', '保留输入草稿') : '') +
+              option('pin', 'pin', t.pin ? '取消置顶' : '置顶会话') +
               option('sync', 'sync', '同步会话') +
               option('model', 'term', '模型与发送方式', t.model) +
               option('machine', 'server', '开发机与外观', 'Studio · ' + (offline ? '离线' : '已连接')) +
@@ -1421,8 +1462,8 @@ ${Array.from({ length: 54 }, (_, i) => {
                 ? option(
                     'pref',
                     'queue',
-                    t.pref === 'send' ? '将排队设为主按钮' : '将立即发送设为主按钮',
-                    '运行中输入内容后，两种操作都会显示。',
+                    t.pref === 'send' ? '运行时默认排队' : '运行时默认立即发送',
+                    '轻点箭头使用默认方式，长按可选择另一种。',
                   )
                 : '<p class="note">DeepSeek ACP 只支持排队发送。</p>'),
           )
@@ -1434,7 +1475,7 @@ ${Array.from({ length: 54 }, (_, i) => {
         case 'pref':
           t.pref = t.pref === 'send' ? 'queue' : 'send'
           controls()
-          toast('已切换主按钮')
+          toast('已切换默认发送方式')
           break
         case 'diff':
           sheet(
@@ -1570,6 +1611,7 @@ ${Array.from({ length: 54 }, (_, i) => {
     // The prototype keeps simulated actions in this document. Never contact a real engine.
     document.addEventListener('click', (e) => {
       const target = e.target.closest('[data-do]')
+      if ($('modal').open && !e.target.closest('dialog')) return
       if (target && !target.disabled) doAction(target.dataset.do.split(':'))
       else if (e.target === $('modal')) {
         const r = e.target.getBoundingClientRect()

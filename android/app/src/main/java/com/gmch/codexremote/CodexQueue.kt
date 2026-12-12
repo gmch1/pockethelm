@@ -54,7 +54,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     if (!expanded) return
     fun close() { expanded = false; confirm = null }
     val canRemove = state.connected && !state.busy && !state.sending && !state.historyCached && state.queueError == null
-    ModalBottomSheet(onDismissRequest = ::close) {
+    ModalBottomSheet(onDismissRequest = ::close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Text(label, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
         state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = colors.error) }
         Text("复制不会发送，也不会移出队列。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),

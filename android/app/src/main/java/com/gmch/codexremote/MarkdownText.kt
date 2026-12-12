@@ -68,6 +68,11 @@ private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
                 add(style.copy(text = label.takeUnless { it == destination || it == path }.orEmpty(), photo = path))
                 return@forEach
             }
+            if (child is Image && (child.destination.startsWith('/') || child.destination.startsWith("~/") ||
+                    child.destination.startsWith("file:") || child.destination.startsWith("sandbox:"))) {
+                add(style.copy(text = "图片尚未导出，请让助手将图片保存到项目的 artifacts 目录并重新发送。"))
+                return@forEach
+            }
             val document = destination?.let(paths::document)
             if (document != null) {
                 add(style.copy(text = inlineMarkdown(child).joinToString("") { it.text }, file = document))

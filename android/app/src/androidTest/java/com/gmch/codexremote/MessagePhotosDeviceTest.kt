@@ -123,6 +123,80 @@ class MessagePhotosDeviceTest {
         }
     }
 
+    @Test fun toolObservationAndPublishedReplyHaveDistinctUi(): Unit = runBlocking {
+        val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
+        val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
+        val bridge = FakeRpcBridge(vm).also { it.install() }
+        @Suppress("UNCHECKED_CAST")
+        val flow = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(vm) as MutableStateFlow<UiState>
+        val assets = inst.context.assets
+        // A host export can be supplied to the instrumentation APK for a byte-exact replay.
+        val fixture = "pockethelm-preview-fixture.png"
+        val bytes = if (fixture in assets.list("").orEmpty()) assets.open(fixture).use { it.readBytes() }
+            else photo(0xff83b9dc.toInt()).data
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val cwd = "/home/test/projects/demo"
+        val dir = "/home/test/.local/state/pockethelm/screenshots"
+        val project = "$cwd/docs/design/pockethelm-server/preview.png"
+        val published = "$dir/$sha.png"
+        val generated = "$cwd/artifacts/示例 #1 50%.png"
+        val files = setOf(project, published, generated)
+        val reads = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        bridge.scripted["fs/getMetadata"] = {
+            val path = it.getJSONObject("params").getString("path")
+            paths.add(path)
+            if (path == published && published in reads) throw FakeRpcBridge.FakeRpcError(-32000, "removed")
+            obj("isFile" to (path in files), "isDirectory" to (path !in files), "isSymlink" to false,
+                "sizeBytes" to bytes.size, "modifiedAtMs" to 17)
+        }
+        bridge.scripted["fs/readFile"] = {
+            reads.add(it.getJSONObject("params").getString("path"))
+            obj("dataBase64" to Base64.getEncoder().encodeToString(bytes))
+        }
+        val tool = TimelineItem.parse(obj("type" to "imageView", "path" to "/tmp/helm-ui.sample/board.png", "id" to "tool"))
+        val state = UiState(profile = ConnectionProfile(root = "/home/test/projects"), foreground = true,
+            connected = true, selected = SessionInfo("s", "图片交付", cwd, "", "idle", 0), items = listOf(tool))
+        try {
+            flow.value = state
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+                waitFor("查看图片")
+                assertNull(find("该图片不在当前可预览的目录"))
+                assertNull(find("查看图片 1"))
+                assertTrue(paths.isEmpty())
+                val messages = listOf(
+                    obj("type" to "agentMessage", "id" to "md", "text" to "![新版原型](docs/design/pockethelm-server/preview.png)"),
+                    obj("type" to "imageGeneration", "id" to "gen", "savedPath" to generated),
+                    obj("type" to "agentMessage", "id" to "pub", "text" to "![交付](~/.local/state/pockethelm/screenshots/$sha.png)")
+                )
+                for ((index, json) in (messages + messages.last()).withIndex()) {
+                    val item = TimelineItem.parse(json)
+                    val restored = ResumeSnapshot.parse(ResumeSnapshot("test", items = listOf(item)).json()).items.single()
+                    flow.value = state.copy(items = listOf(restored), lastSync = 123L + index)
+                    touch("查看图片 1")
+                    waitFor("图片预览 1")
+                    if (index == 2) {
+                        delay(300)
+                        shot("published-fullscreen")
+                    }
+                    tap("关闭预览")
+                    flow.value = state
+                    waitFor("查看图片")
+                }
+                assertEquals(files, reads.toSet())
+                assertEquals(1, paths.count { it == published })
+                assertTrue(paths.all { path -> files.any { it == path || it.startsWith("$path/") } })
+            }
+        } finally {
+            withContext(Dispatchers.Main) { vm.disconnect(); vm.viewModelScope.cancel() }
+            bridge.close()
+            app.noBackupFilesDir.deleteRecursively()
+            inst.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
+            bridge.assertClean()
+        }
+    }
+
     @Test fun editorToServerHistoryRetainsGalleryAndCaption(): Unit = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
         val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
@@ -239,6 +313,9 @@ class MessagePhotosDeviceTest {
                 withTimeout(5000) { while (fileReads.get() != 2 || find("图片不可用 · 点按重试") != null) delay(40) }
                 assertEquals(2, missingReads.get())
                 inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                // The collapsing sheet also contains "待发送 1" and an identically labelled photo.
+                // Wait for the actual conversation window before targeting its confirmed thumbnail.
+                waitFor("查看待发送消息")
                 waitFor("待发送 1")
                 touch("查看图片 1")
                 waitFor("图片预览 1")

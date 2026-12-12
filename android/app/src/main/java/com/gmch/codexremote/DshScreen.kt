@@ -51,7 +51,13 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
         }
         chat -> WorkspaceScaffold(state.selected!!.title, state.selected!!.cwd, chat = true,
             busy = state.busy, back = vm::back, refresh = vm::refresh,
-            overflow = listOf("引擎信息" to { showVersion = true })) {
+            overflow = buildList {
+                val id = state.runningCommands[state.selected!!.id]
+                if (state.promptInFlight && state.connected && !state.sending && id != null && id !in state.stoppingCommands) {
+                    add("停止执行" to { vm.stop(id); Unit })
+                }
+                add("引擎信息" to { showVersion = true })
+            }) {
             WorkspaceError(state.error, vm::dismissError) { title, text -> detail = title to text }
             pages.SaveableStateProvider("chat:${state.selected!!.id}") {
                 Column(Modifier.fillMaxSize()) {
@@ -100,7 +106,7 @@ internal fun DshScreen(vm: DshViewModel, app: AppViewModel) {
                         stopping = commandId != null && commandId in state.stoppingCommands,
                         connected = state.connected, loading = state.connected && !state.sessionReady,
                         pending = state.outgoing.any { it.state == OutgoingState.UNCERTAIN },
-                        queueHint = "补充内容在本机等待")
+                        queueHint = "发送后排队")
                 }
             }
         }

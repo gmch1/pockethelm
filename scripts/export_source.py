@@ -8,7 +8,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ('.gitignore', 'README.md', 'SECURITY.md', 'android/build.gradle.kts',
     'android/settings.gradle.kts', 'android/gradle.properties', 'android/gradlew', 'android/gradlew.bat',
-    'android/app/build.gradle.kts')
+    'android/app/build.gradle.kts', 'server/go.mod', 'server/go.sum')
 TREES = ('android/app/src', 'android/gradle/wrapper', 'scripts', 'config')
 SUFFIXES = {'.py', '.txt', '.kt', '.java', '.xml', '.properties', '.jar', '.json'}
 
@@ -17,6 +17,8 @@ def source_files():
     files = [ROOT / name for name in FILES]
     for name in TREES:
         files.extend(p for p in (ROOT/name).rglob('*') if p.is_file() and p.suffix in SUFFIXES)
+    for name in ('server/cmd', 'server/internal'):
+        files.extend((ROOT/name).rglob('*.go'))
     for p in sorted(set(files)):
         if p.is_symlink() or ROOT not in p.resolve().parents: raise ValueError('Symlink/outside source file rejected')
         if '__pycache__' in p.parts: continue

@@ -122,7 +122,7 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
             }
             val status = if (type == "dynamicToolCall" && j.opt("success") == false) "failed" else j.string("status")
             return TimelineItem(j.string("id"), type, boundedText(text), status, j.string("clientId"),
-                entityId = imagePath, timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input),
+                entityId = if (type == "imageGeneration" && !j.isNull("failure")) "" else imagePath, timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input),
                 turnId = j.string("turnId"), originalLength = if (text.length > MAX_ITEM_TEXT) text.length else 0, files = changes)
         }
     }

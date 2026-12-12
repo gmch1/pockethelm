@@ -20,6 +20,24 @@ internal class ReplyImagePaths(root: String, cwd: String) {
     }
 
     fun resolve(destination: String): String? = absolute(destination)?.takeIf(::allows)
+    // Engine fields are filesystem paths. In particular, #, ? and % are literal filename characters.
+    fun nativeImage(value: String): String? {
+        val path = when {
+            value.startsWith('/') -> value
+            value.startsWith("~/") -> (home ?: return null) + value.drop(1)
+            value.substringBefore('/').contains(':') -> return resolve(value)
+            else -> (project ?: return null) + "/" + value.removePrefix("./")
+        }
+        return path.takeIf(::allows)
+    }
+
+    // Only the explicit content-addressed export directory uses immutable names.
+    fun exportDigest(absolute: String): String? {
+        val base = home ?: return null
+        if (absolute.substringBeforeLast('/') != "$base/.local/state/pockethelm/screenshots") return null
+        return exportName.matchEntire(absolute.substringAfterLast('/'))?.groupValues?.get(1)
+    }
+
     fun document(destination: String): String? = absolute(destination)?.takeIf(::allowsFile)
 
     private fun absolute(destination: String): String? {
@@ -66,6 +84,7 @@ internal class ReplyImagePaths(root: String, cwd: String) {
     }
 
     companion object {
+        private val exportName = Regex("""([a-f0-9]{64})[.](?:png|jpeg|gif|webp)""")
         val extension = Regex("""\.(?:png|jpe?g|webp|gif)$""", RegexOption.IGNORE_CASE)
         val textTypes = setOf("txt","md","kt","java","py","js","ts","css","html","log","csv","xml","diff","patch","rs","go","cpp","c","h","swift","dart")
         val binaryTypes = setOf("apk","pdf","zip","docx","xlsx","pptx")

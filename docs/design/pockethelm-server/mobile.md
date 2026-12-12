@@ -8,7 +8,7 @@
 
 ## 从最常见的三个动作开始
 
-1. **正在运行时想补一句**。进入「优化图片加载速度」，输入文字。右侧同时出现「排队」和「立即发送」，停止是独立的方形图标。点右上角更多，可切换主按钮。操作名称和目标一起变化。
+1. **正在运行时想补一句**。进入「优化图片加载速度」，输入文字。输入区右侧只显示一个发送箭头。轻点默认补充当前回合，长按后点「排队发送」才进入队列。在「更多 → 模型与发送方式」可调整默认方式。空输入时箭头切换为停止，编辑草稿时仍能从「更多」停止任务。
 2. **已排队的第二条更急**。保持输入框里有另一份草稿，点「待发送 2」，可修改、上下移、移出或立即发送指定项。改发只使用该项内容，原输入不动。清空输入后摘要右侧才提供首项快捷发送。停止执行后暂停队列，用户主动继续。
 3. **回来查看结果**。更多 → 开发机与外观 → 模拟断开连接。输入草稿，点重新连接。原型在同一回合补入示例消息，保留草稿。更多 → 模拟当前回合完成可查看返回的示例图与下一条自动派发。实际补读依赖服务端存储和引擎核对。
 
@@ -54,7 +54,7 @@
 - **目录**。顶部只放搜索、新建和状态筛选。项目和引擎作为行内信息，可独立筛选。默认按置顶和时间分组，正文节选一行。底部显示开发机和连接状态，点击切换或重连。离线缓存不显示为仍在运行。
 - **对话**。用户消息右对齐，助手使用整行正文。命令和读取记录收起成一行，错误与待操作请求始终可见。工具过程可展开，改动摘要可进入按文件审阅。参照 [dsh 的过程折叠](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx)。
 - **阅读**。首次打开到最新。上翻后按消息 ID 和行内偏移保存阅读位置，新事件只显示「回到最新」。重连和键盘弹出不得把阅读者拉回底部。参照 [dsh 阅读位置管理](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-chat/src/client/chat/use-chat-reading.ts)。
-- **待发与输入**。参照 [Codex Android 交互评审](../../tasks/2026-12-13-codex-android-parity.md)、[dsh 待发区](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-conversation/src/client/queue/QueueDock.tsx)及[输入策略](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-conversation/src/client/input/submission-policy.ts)。只对有能力且回合已确认的操作显示「立即发送」。ACP 运行时只显示排队。Codex 外部队列只读，原型仅展示服务自管队列。
+- **待发与输入**。参照 [Codex Android 交互评审](../../tasks/2026-12-13-codex-android-parity.md)、[dsh 待发区](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-conversation/src/client/queue/QueueDock.tsx)及[输入策略](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-conversation/src/client/input/submission-policy.ts)。只对有能力且回合已确认的操作显示「立即发送」。ACP 运行时显示「发送后排队」，沿用单个发送箭头。Codex 外部队列只读，原型仅展示服务自管队列。
 - **正式版验收**。另测 200% 字号、输入法和系统返回、无障碍焦点、屏幕旋转、长表格与多图、同一回合持续输出、过期审批、跨设备编辑和回执迟到。模拟页面不能代替实际引擎与 Android 验收。
 
 ### 重现原型检查

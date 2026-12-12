@@ -354,7 +354,14 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     }
 
     suspend fun readReplyImage(paths: ReplyImagePaths, absolute: String): ByteArray? =
-        try { bytes(fileInfo(paths, absolute, true), ImagePolicy.OUTPUT_MAX_BYTES) }
+        try {
+            val data = bytes(fileInfo(paths, absolute, true), ImagePolicy.OUTPUT_MAX_BYTES)
+            val expected = paths.exportDigest(absolute)
+            if (data == null || expected == null) data else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val actual = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                data.takeIf { actual.joinToString("") { "%02x".format(it) } == expected }
+            }
+        }
         catch (_: IllegalArgumentException) { null }
         catch (e: CancellationException) { throw e }
         catch (_: IllegalStateException) { null }

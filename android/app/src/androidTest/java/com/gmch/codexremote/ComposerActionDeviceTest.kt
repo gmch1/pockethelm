@@ -22,7 +22,7 @@ class ComposerActionDeviceTest {
         }
         walk(inst.uiAutomation.rootInActiveWindow); return result
     }
-    private fun expect(label: String, enabled: Boolean? = null, withStop: Boolean = false) {
+    private fun expect(label: String, enabled: Boolean? = null) {
         val until = System.nanoTime() + 8_000_000_000L
         fun matches(): Boolean {
             inst.waitForIdleSync()
@@ -35,7 +35,7 @@ class ComposerActionDeviceTest {
                 button = button.parent ?: return false
                 if (!button.refresh()) return false
             }
-            val labels = if (withStop) setOf(label, "停止执行") else setOf(label)
+            val labels = setOf(label)
             return nodes.size == labels.size && nodes.map { it.contentDescription.toString() }.toSet() == labels &&
                 (enabled == null || button.isEnabled == enabled)
         }
@@ -43,10 +43,10 @@ class ComposerActionDeviceTest {
             if (matches()) return
             Thread.sleep(80)
         }
-        fail("Expected $label withStop=$withStop enabled=$enabled; got " +
+        fail("Expected $label enabled=$enabled; got " +
             actions().map { listOf(it.contentDescription, it.isEnabled, it.className, it.isClickable, it.parent?.isEnabled) })
     }
-    @Test fun composerWithoutSteerKeepsIndependentStopAndSendGates() {
+    @Test fun composerWithoutSteerShowsOnlyOneAction() {
         val draft = mutableStateOf("")
         val attachments = mutableStateOf(emptyList<ChatAttachment>())
         val active = mutableStateOf(true)
@@ -61,13 +61,13 @@ class ComposerActionDeviceTest {
             } } }
             expect("停止执行", true)
             inst.runOnMainSync { draft.value = "后续任务" }
-            expect("发送消息", false, withStop = true)
+            expect("发送消息", false)
             inst.runOnMainSync { canSend.value = true }
-            expect("发送消息", true, withStop = true)
+            expect("发送消息", true)
             inst.runOnMainSync { draft.value = " \n\t" }
             expect("停止执行", true)
             inst.runOnMainSync { attachments.value = listOf(ChatAttachment("image", byteArrayOf(1), "test.jpg")) }
-            expect("发送消息", true, withStop = true)
+            expect("发送消息", true)
             inst.runOnMainSync { attachments.value = emptyList(); canStop.value = false }
             expect("停止执行", false)
             inst.runOnMainSync { active.value = false; canSend.value = false }
