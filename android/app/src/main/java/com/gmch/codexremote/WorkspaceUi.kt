@@ -719,7 +719,19 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                             else -> emptyList()
                         }
                         UserBubble(caption, receipt, row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN),
-                            actions, caption.length > 24_000, photos?.ids.orEmpty(), row.clientId, photoViewer, detail)
+                            actions, caption.length > 24_000 && row.item == null, photos?.ids.orEmpty(), row.clientId, photoViewer, detail)
+                        row.item?.takeIf { it.originalLength > 0 || caption.length > 24_000 }?.let { LongMessage(it, "你的消息") }
+                    }
+                    "image" -> {
+                        val image = row.item!!
+                        val file = replyPhotos?.paths?.resolve(image.entityId)
+                        Column {
+                            Text(image.text, style = MaterialTheme.typography.labelMedium)
+                            if (file != null) {
+                                PhotoGallery(listOf(file), image.id, replyPhotos.viewer, reply = true)
+                                FileCard(file)
+                            } else if (image.entityId.isNotBlank()) Text("该图片不在当前可预览的目录")
+                        }
                     }
                     "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
                     "agentParagraph" -> AgentParagraph(row.item!!,
@@ -766,7 +778,7 @@ internal fun UserBubble(text: String, receipt: String, receiptFailed: Boolean,
                 Modifier.padding(horizontal = if (hasPhotos) 6.dp else 2.dp, vertical = if (hasPhotos) 4.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (text.isNotBlank()) SelectionContainer(Modifier.weight(1f, fill = false)) {
-                    Text(text.take(24_000), fontSize = 14.sp, lineHeight = 21.sp,
+                    Text(boundedText(text, 24_000), fontSize = 14.sp, lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (actions.isNotEmpty()) Box {
@@ -830,12 +842,10 @@ internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Uni
 internal fun AgentParagraph(item: TimelineItem, agent: String, replyPhotos: ReplyPhotos? = null, detail: (String, String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         SelectionContainer {
-            MarkdownText(item.text.ifBlank { "执行中…" }.take(24_000), item.id, replyPhotos)
+            MarkdownText(boundedText(item.text.ifBlank { "执行中…" }, 24_000), item.id, replyPhotos)
         }
-        if (item.text.length > 24_000) TextButton({ detail(agent, item.text) },
-            contentPadding = PaddingValues(top = 4.dp, start = 0.dp)) {
-            Text("展开完整内容", fontSize = 11.sp)
-        }
+        if (item.text.length > 24_000 || item.originalLength > 0) LongMessage(item, agent)
+        if (item.kind == "plan") PlanActions(item)
     }
 }
 
@@ -850,6 +860,7 @@ internal fun ProcessRow(item: TimelineItem, detail: (String, String) -> Unit) {
         "mcpToolCall", "dynamicToolCall" -> Icons.Outlined.GridView
         else -> Icons.Outlined.Extension
     }
+    if (item.originalLength > 0) LongMessage(item, processRowTitle(item.kind, item.text))
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看完整内容") { detail(processRowTitle(item.kind, item.text), item.text) }
         .padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(15.dp),

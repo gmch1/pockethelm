@@ -34,7 +34,7 @@ import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import java.net.URI
 
 internal data class MarkdownRun(val text: String, val bold: Boolean = false, val italic: Boolean = false,
-    val code: Boolean = false, val strike: Boolean = false, val link: String? = null, val photo: String? = null)
+    val code: Boolean = false, val strike: Boolean = false, val link: String? = null, val photo: String? = null, val file: String? = null)
 internal data class MarkdownBlock(val kind: String, val runs: List<MarkdownRun> = emptyList(),
     val depth: Int = 0, val marker: String = "", val heading: Int = 0, val quoted: Boolean = false,
     val code: String = "", val language: String = "", val rows: List<List<List<MarkdownRun>>> = emptyList(),
@@ -66,6 +66,11 @@ private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
             if (path != null) {
                 val label = inlineMarkdown(child).joinToString("") { it.text }.trim()
                 add(style.copy(text = label.takeUnless { it == destination || it == path }.orEmpty(), photo = path))
+                return@forEach
+            }
+            val document = destination?.let(paths::document)
+            if (document != null) {
+                add(style.copy(text = inlineMarkdown(child).joinToString("") { it.text }, file = document))
                 return@forEach
             }
             if (child is MdText) {
@@ -110,6 +115,13 @@ internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List
     return try {
         val result = mutableListOf<MarkdownBlock>()
         var remainingPhotos = 8
+        fun references(runs: List<MarkdownRun>, depth: Int) {
+            val pathsToShow = runs.filter { it.photo != null }.distinctBy { it.photo }.take(remainingPhotos)
+            val filesToShow = runs.filter { it.file != null }.distinctBy { it.file }
+            if (pathsToShow.isNotEmpty()) result += MarkdownBlock("photos", pathsToShow, depth)
+            if (filesToShow.isNotEmpty()) result += MarkdownBlock("files", filesToShow, depth)
+            remainingPhotos -= pathsToShow.size
+        }
         fun walk(node: Node, depth: Int = 0, quoted: Boolean = false, marker: String = "") {
             when (node) {
                 is MdParagraph -> {
@@ -117,6 +129,8 @@ internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List
                     val photos = runs.filter { it.photo != null }.distinctBy { it.photo }
                     if (runs.any { it.text.isNotBlank() } || photos.isEmpty())
                         result += MarkdownBlock("text", runs, depth, marker, quoted = quoted)
+                    val files = runs.filter { it.file != null }.distinctBy { it.file }
+                    if (files.isNotEmpty()) result += MarkdownBlock("files", files, depth)
                     if (photos.isNotEmpty()) {
                         val shown = photos.take(remainingPhotos)
                         if (shown.isNotEmpty()) result += MarkdownBlock("photos", shown, depth)
@@ -125,7 +139,11 @@ internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List
                             listOf(MarkdownRun(photos.drop(shown.size).joinToString("\n") { it.photo.orEmpty() })), depth)
                     }
                 }
-                is Heading -> result += MarkdownBlock("text", inlineMarkdown(node), depth, marker, node.level, quoted)
+                is Heading -> {
+                    val runs = inlineMarkdown(node, paths = paths)
+                    result += MarkdownBlock("text", runs, depth, marker, node.level, quoted)
+                    references(runs, depth)
+                }
                 is FencedCodeBlock -> result += MarkdownBlock("code", depth = depth, marker = marker, quoted = quoted,
                     code = node.literal.removeSuffix("\n"), language = node.info.take(40))
                 is IndentedCodeBlock -> result += MarkdownBlock("code", depth = depth, marker = marker, quoted = quoted, code = node.literal.removeSuffix("\n"))
@@ -142,14 +160,17 @@ internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List
                 is TableBlock -> {
                     val rows = mutableListOf<List<List<MarkdownRun>>>()
                     var alignments = emptyList<TextAlign>()
+                    var overflow = false
                     fun collect(n: Node) {
                         if (n !is TableRow) {
                             n.children().forEach(::collect)
                             return
                         }
-                        val cells = n.children().filterIsInstance<TableCell>()
+                        val all = n.children().filterIsInstance<TableCell>()
+                        if (all.size > 12) overflow = true
+                        val cells = all.take(12)
+                        if (cells.isEmpty()) return
                         if (rows.isEmpty()) {
-                            require(cells.size in 1..12)
                             alignments = cells.map { cell ->
                                 when (cell.alignment) {
                                     TableCell.Alignment.CENTER -> TextAlign.Center
@@ -158,16 +179,24 @@ internal fun parseMarkdown(source: String, paths: ReplyImagePaths? = null): List
                                 }
                             }
                         }
-                        require((rows.size + 1) * alignments.size <= 512)
-                        rows += List(alignments.size) { col -> cells.getOrNull(col)?.let { inlineMarkdown(it) }.orEmpty() }
+                        if ((rows.size + 1) * alignments.size > 512) { overflow = true; return }
+                        rows += List(alignments.size) { col -> cells.getOrNull(col)?.let { inlineMarkdown(it, paths = paths) }.orEmpty() }
                     }
                     collect(node)
                     result += MarkdownBlock("table", depth = depth, rows = rows, alignments = alignments)
+                    references(rows.flatten().flatten(), depth)
+                    if (overflow) {
+                        val raw = node.children().flatMap { it.children() }.joinToString("\n") { row ->
+                            row.children().joinToString(" | ") { cell -> inlineMarkdown(cell).joinToString("") { it.text } }
+                        }
+                        result += MarkdownBlock("overflow", code = raw)
+                    }
                 }
                 else -> node.children().forEach { walk(it, depth, quoted, marker) }
             }
         }
-        walk(markdownParser.parse(text)); require(result.size <= 512); result
+        walk(markdownParser.parse(text))
+        if (result.size <= 512) result else result.take(512) + MarkdownBlock("overflow", code = text)
     } catch (_: Exception) { listOf(MarkdownBlock("text", listOf(MarkdownRun(text)))) }
 }
 
@@ -275,6 +304,12 @@ internal fun MarkdownText(source: String, messageId: String = "", replyPhotos: R
                 }
                 "photos" -> if (replyPhotos != null) Box(indent) {
                     PhotoGallery(block.runs.mapNotNull { it.photo }, messageId, replyPhotos.viewer, reply = true)
+                }
+                "files" -> block.runs.forEach { it.file?.let { file -> FileCard(file) } }
+                "overflow" -> {
+                    var open by remember { mutableStateOf(false) }
+                    TextButton({ open = true }) { Text("内容较长，查看完整文本") }
+                    if (open) TextReader(block.code, "完整文本") { open = false }
                 }
                 "table" -> MarkdownTable(block, indent)
                 else -> Row(indent.then(if (block.quoted) Modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp) else Modifier)) {

@@ -189,11 +189,13 @@ internal class CodexConversation {
         } else items[next.id] = next
     }
 
-    fun delta(id: String, kind: String, text: String) {
+    fun delta(id: String, kind: String, text: String, turn: String = "") {
         if (id.isBlank()) return
         val old = items[id] ?: TimelineItem(id, kind, "")
         if (old.status == "completed") return
-        items[id] = old.copy(text = (old.text + text).takeLast(120_000))
+        val length = maxOf(old.text.length, old.originalLength) + text.length
+        items[id] = old.copy(text = boundedText(old.text + text), turnId = turn.ifBlank { old.turnId },
+            originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0)
     }
 }
 

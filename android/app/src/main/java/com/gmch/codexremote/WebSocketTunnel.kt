@@ -11,7 +11,7 @@ import java.util.Base64
 /** RFC 6455 client over an SSH exec channel. The SSH channel already authenticates/encrypts the transport. */
 class WebSocketTunnel(private val source: InputStream, private val sink: OutputStream) {
     private val random = SecureRandom()
-    private val limit = 16 * 1024 * 1024
+    private val limit = 32 * 1024 * 1024 // A 20 MiB download includes Base64 framing.
     fun handshake() {
         val key = Base64.getEncoder().encodeToString(ByteArray(16).also(random::nextBytes))
         sink.write(("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +

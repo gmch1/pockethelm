@@ -85,23 +85,46 @@ data class SessionInfo(
 }
 
 data class TimelineItem(val id: String, val kind: String, val text: String, val status: String = "", val clientId: String = "",
-                        val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null) {
+                        val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null,
+                        val turnId: String = "", val originalLength: Int = 0, val files: List<FilePatch> = emptyList()) {
     companion object {
         fun parse(j: JSONObject): TimelineItem {
             val type = j.string("type")
             val input = if (type == "userMessage") j.optJSONArray("content").objects() else emptyList()
+            val imagePath = when (type) {
+                "imageView" -> j.string("path")
+                "imageGeneration" -> j.string("savedPath")
+                else -> ""
+            }
+            val changes = if (type == "fileChange") j.optJSONArray("changes").objects().map {
+                FilePatch(it.string("path"), it.string("diff").take(120_000))
+            } else emptyList()
             val text = when (type) {
                 "userMessage" -> input.joinToString("\n", transform = ::imageItemLabel)
                 "agentMessage", "plan" -> j.string("text")
                 "reasoning" -> j.optJSONArray("summary").strings().joinToString("\n")
-                "commandExecution" -> "$ ${j.string("command")}\n${j.string("aggregatedOutput")}"
+                "commandExecution" -> commandDetail(j)
+                "imageView" -> "查看图片"
+                "imageGeneration" -> when {
+                    !j.isNull("failure") -> "图片生成失败"
+                    imagePath.isNotBlank() -> "生成图片"
+                    j.string("status") == "inProgress" -> "正在生成图片"
+                    else -> "图片暂不可用"
+                }
+                "dynamicToolCall" -> listOf(j.string("tool"), j.optJSONArray("contentItems")?.toString().orEmpty()).joinToString("\n")
+                "collabAgentToolCall" -> listOf(j.string("tool"), j.string("prompt"), j.opt("agentsStates")?.toString().orEmpty()).joinToString("\n")
+                "subAgentActivity" -> "子任务 · ${j.string("agentPath")}\n${j.string("kind")}"
+                "functionCallOutput" -> "${j.string("name")}\n${j.string("output")}"
                 "fileChange" -> j.optJSONArray("changes").objects().joinToString("\n\n") { "${it.string("path")}\n${it.string("diff")}" }
                 "mcpToolCall" -> "${j.string("server")} / ${j.string("tool")}\n${j.opt("result")?.takeUnless { it == JSONObject.NULL } ?: ""}${j.opt("error")?.takeUnless { it == JSONObject.NULL } ?: ""}"
                 "webSearch" -> "搜索：${j.string("query")}"
-                "contextCompaction" -> "正在整理上下文"
+                "contextCompaction" -> "上下文整理"
                 else -> j.toString(2)
             }
-            return TimelineItem(j.string("id"), type, text.takeLast(120_000), j.string("status"), j.string("clientId"), timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input))
+            val status = if (type == "dynamicToolCall" && j.opt("success") == false) "failed" else j.string("status")
+            return TimelineItem(j.string("id"), type, boundedText(text), status, j.string("clientId"),
+                entityId = imagePath, timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input),
+                turnId = j.string("turnId"), originalLength = if (text.length > MAX_ITEM_TEXT) text.length else 0, files = changes)
         }
     }
 }

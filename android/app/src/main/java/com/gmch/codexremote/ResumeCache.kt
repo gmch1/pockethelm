@@ -24,7 +24,7 @@ internal data class ResumeSnapshot(
         "selected" to selected?.let(::sessionJson),
         "items" to JSONArray(boundedItems(items).map { obj("id" to it.id, "kind" to it.kind, "text" to it.text,
             "status" to it.status, "clientId" to it.clientId, "entityId" to it.entityId, "timestampMs" to it.timestampMs,
-            "photoIds" to it.photos?.let { photos -> JSONArray(photos.ids) },
+            "turnId" to it.turnId, "originalLength" to it.originalLength, "photoIds" to it.photos?.let { photos -> JSONArray(photos.ids) },
             "caption" to it.photos?.caption) }))
 
     companion object {
@@ -36,9 +36,9 @@ internal data class ResumeSnapshot(
             return items.takeLast(80).asReversed().mapNotNull { item ->
                 if (remaining <= 0) null else {
                     val limit = minOf(12_000, remaining)
-                    val text = if (item.text.length > limit) item.text.take(limit) + "\n[本地预览已截断，联网后更新]" else item.text
+                    val text = if (item.text.length > limit) boundedText(item.text, limit) else item.text
                     remaining -= text.length
-                    item.copy(text = text, photos = item.photos?.let { photos ->
+                    item.copy(text = text, originalLength = if (item.text.length > limit) maxOf(item.originalLength, item.text.length) else item.originalLength, photos = item.photos?.let { photos ->
                         photos.copy(caption = photos.caption.take(limit), ids = photos.ids.take(ImagePolicy.MESSAGE_MAX))
                     })
                 }
@@ -50,7 +50,7 @@ internal data class ResumeSnapshot(
                 j.optJSONArray("sessions").objects().take(60).map(SessionInfo::parse), j.optJSONArray("projects").strings().take(100),
                 j.optJSONObject("selected")?.let(SessionInfo::parse),
                 j.optJSONArray("items").objects().takeLast(80).map { TimelineItem(it.getString("id"), it.getString("kind"), it.getString("text"), it.string("status"), it.string("clientId"), it.string("entityId"), messageTimestamp(it.opt("timestampMs")),
-                    it.optJSONArray("photoIds")?.strings()?.let { ids -> MessagePhotos(ids, it.string("caption")) }) })
+                    it.optJSONArray("photoIds")?.strings()?.let { ids -> MessagePhotos(ids, it.string("caption")) }, it.string("turnId"), it.optInt("originalLength")) })
         }
     }
 }

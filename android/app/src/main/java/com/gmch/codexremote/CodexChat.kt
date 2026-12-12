@@ -24,6 +24,8 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
     val approvals = state.approvals.filter { it.threadId == session.id }
     val colors = MaterialTheme.colorScheme
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var review by remember { mutableStateOf(false) }
+    if (review) ReviewSheet(state, vm) { review = false }
     var archive by remember { mutableStateOf(false) }
     if (archive) AlertDialog(onDismissRequest = { archive = false },
         title = { Text("归档此会话？") }, text = { Text("会话将从开发机的普通列表移除，草稿保留。可以在列表菜单恢复。") },
@@ -70,6 +72,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                         if (session.archived) vm.unarchive(session.id) else archive = true
                     }, enabled = state.connected && !state.busy && session.runtime != "active")
                     DropdownMenuItem({ Text("重命名会话") }, { menu = false; rename() }, enabled = state.connected)
+                    DropdownMenuItem({ Text("按文件审阅修改") }, { menu = false; review = true })
                     if (state.previousDiffs.isNotEmpty()) DropdownMenuItem({ Text("查看历史修改") }, {
                         menu = false
                         detail("历史修改", state.previousDiffs.entries.reversed().joinToString("\n\n") { (id, text) ->
@@ -140,15 +143,17 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             vm.photoLoader()
         }
         val paths = remember(state.profile.root, session.cwd) { ReplyImagePaths(state.profile.root, session.cwd) }
-        val replyLoad = remember(paths, loadPhoto) { vm.photoLoader(paths) }
+        val replyLoad = remember(paths, loadPhoto, state.lastSync) { vm.photoLoader(paths) }
         val rows = remember(state.items, state.outgoing, state.queue) {
             codexRows(state.items, state.outgoing, state.queue)
         }
+        CompositionLocalProvider(LocalCodexContent provides vm) {
         ChatTimeline("Codex", state.items, rows.outgoing, emptyList(), state.historyCursor != null,
             state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
             history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
             dismissFailed = vm::dismissFailed, foldProcesses = true, loadPhoto = loadPhoto,
             replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad)))
+        }
         ExecutionControls(state, vm)
         CodexQueue(rows.waiting, state, loadPhoto, vm)
         state.uploadStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = colors.primary) }

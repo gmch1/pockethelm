@@ -835,6 +835,30 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
         loadSessions(false)
     }
+    internal fun appendDraft(text: String) {
+        val s = mutable.value
+        if (s.selected == null || s.editorLoading || s.editorError != null) return
+        draft(listOf(s.draft, text).filter(String::isNotEmpty).joinToString("\n\n"))
+    }
+
+    internal fun quoteChange(file: ReviewFile, index: Int): Boolean {
+        val s = mutable.value
+        if (file !in reviewFiles(s.items) || s.historyCached || s.editorLoading || s.editorError != null) return false
+        appendDraft(file.citation(index))
+        return true
+    }
+
+    internal fun preparePlan(item: TimelineItem) = action {
+        val s = mutable.value
+        val id = s.selected?.id ?: return@action
+        val scope = attachmentScope()
+        check(!s.historyCached && s.selected.runtime != "active" && item in s.items && item.kind == "plan")
+        val prompt = client().call("thread/prepareApprovedPlan", obj("threadId" to id, "markdown" to item.text))
+            .getString("prompt")
+        check(scope == attachmentScope() && item in mutable.value.items) { "计划已变化，请重新确认" }
+        appendDraft(prompt)
+    }
+
     fun draft(text: String) {
         val id = mutable.value.selected?.id ?: return
         val revision = UUID.randomUUID().toString()
@@ -861,15 +885,43 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 return null
             return withContext(RecoveryDeadline(System.nanoTime() + 23_000_000_000L)) {
                 val reader = sessionClient(connection)
-                val bytes = if (replyPaths == null) reader.readPhoto(key) else reader.readReplyImage(replyPaths, key)
+                val bytes = if (replyPaths == null) reader.readPhoto(key) else {
+                    val file = reader.fileInfo(replyPaths, key, true)
+                    cache.read("reply:${file.version}") { reader.bytes(file, ImagePolicy.OUTPUT_MAX_BYTES) }
+                }
                 bytes?.takeIf { scope == attachmentScope() && connection === rpc }
             }
         }
         return { clientId, index, id ->
             if (replyPaths == null) cache.load(clientId, index, id, ::fetch)
             else if (!replyPaths.allows(id)) null
-            else cache.read("reply:$clientId:$id") { fetch(id) }
+            else fetch(id)
         }
+    }
+
+    internal suspend fun readFullMessage(item: TimelineItem): String {
+        val scope = attachmentScope()
+        val id = checkNotNull(mutable.value.selected).id
+        val result = sessionClient().fullItem(id, item)
+        check(scope == attachmentScope())
+        return result
+    }
+
+    internal suspend fun fileInfo(path: String): RemoteFile {
+        val state = mutable.value
+        val paths = ReplyImagePaths(state.profile.root, checkNotNull(state.selected).cwd)
+        val scope = attachmentScope()
+        val info = sessionClient().fileInfo(paths, path, paths.allows(path))
+        check(scope == attachmentScope())
+        return info
+    }
+
+    internal suspend fun readFile(file: RemoteFile, limit: Long): ByteArray {
+        val scope = attachmentScope()
+        check(file == fileInfo(file.path)) { "文件已更新，请重新打开" }
+        val data = sessionClient().bytes(file, limit) ?: error("文件超限或内容已变化")
+        check(scope == attachmentScope())
+        return data
     }
 
     fun addAttachment(uri: Uri, displayName: String, mime: String?, scope: String = attachmentScope()) {

@@ -110,7 +110,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     private fun page(session: EngineSessionRef, value: JSONObject) = HistoryPage(session,
         value.optJSONArray("data").objects().mapNotNull { entry -> entry.optJSONObject("item")?.let { raw ->
             val item = TimelineItem.parse(raw)
-            item.copy(timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs)
+            item.copy(turnId = entry.string("turnId", item.turnId), timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs)
         } }.reversed().map { it.engineItem() },
         value.string("nextCursor").takeIf { it.isNotBlank() }?.let { HistoryCursor(session, it) })
     override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage {
@@ -124,6 +124,24 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             })
         return decoded ?: page(session, result)
     }
+    suspend fun fullItem(thread: String, item: TimelineItem): String {
+        require(item.turnId.isNotBlank() && item.id.isNotBlank())
+        val response = rpc.call("thread/items/read", obj("threadId" to thread, "turnId" to item.turnId,
+            "itemIds" to JSONArray().put(item.id)))
+        val raw = response.getJSONArray("data").objects().firstOrNull {
+            it.string("turnId") == item.turnId && it.optJSONObject("item")?.string("id") == item.id
+        }?.getJSONObject("item") ?: error("原消息已不可用")
+        check(raw.string("type") == item.kind)
+        val text = when (item.kind) {
+            "agentMessage", "plan" -> raw.string("text")
+            "userMessage" -> raw.optJSONArray("content").objects().joinToString("\n", transform = ::imageItemLabel)
+            "commandExecution" -> commandDetail(raw)
+            else -> error("当前内容仅有节选")
+        }
+        check(text.length >= item.originalLength) { "服务端只提供了部分内容" }
+        return text
+    }
+
     /** Read-only bounded recovery of exact client IDs outside the visible 80-item window. */
     suspend fun findUserMessages(ref: EngineSessionRef, clientIds: Set<String>, turnId: String = ""): List<CodexUserMessageEvidence> {
         validateTarget(ref, null)
@@ -142,7 +160,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                 if (raw.string("type") == "userMessage" && raw.string("clientId") in clientIds) {
                     val item = TimelineItem.parse(raw)
                     if (item.id.isNotBlank()) found[item.clientId] = CodexUserMessageEvidence(
-                        item.copy(timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
+                        item.copy(turnId = entry.string("turnId", item.turnId), timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
                         ids.take(index), ids.drop(index + 1))
                 }
             }
@@ -160,7 +178,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                 if (raw.string("type") == "userMessage" && raw.string("clientId") in clientIds) {
                     val item = TimelineItem.parse(raw)
                     if (item.id.isNotBlank()) found[item.clientId] = CodexUserMessageEvidence(
-                        item.copy(timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
+                        item.copy(turnId = entry.string("turnId", item.turnId), timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs),
                         pageIds.drop(index + 1).reversed(), pageIds.take(index) + newerIds)
                 }
             }
@@ -291,29 +309,40 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return readImageFile(ImagePolicy.codexPath(id))
     }
 
-    suspend fun readReplyImage(paths: ReplyImagePaths, absolute: String): ByteArray? {
-        if (!paths.allows(absolute)) return null
-        // The server reports symlinks for the final component only. Check the
-        // directories too, so a workspace link cannot redirect a preview.
+    suspend fun fileInfo(paths: ReplyImagePaths, absolute: String, image: Boolean): RemoteFile {
+        require(if (image) paths.allows(absolute) else paths.allowsFile(absolute)) { "文件不在允许的输出目录" }
         var dir = ""
         for (part in absolute.drop(1).split('/').dropLast(1)) {
             dir += "/$part"
             val metadata = rpc.call("fs/getMetadata", obj("path" to dir), timeout = 8_000)
-            if (!metadata.optBoolean("isDirectory") || metadata.optBoolean("isSymlink", true)) return null
+            check(metadata.optBoolean("isDirectory") && !metadata.optBoolean("isSymlink", true)) { "目录不可用" }
         }
-        return readImageFile(absolute)
+        return metadata(absolute)
     }
 
-    private suspend fun readImageFile(absolute: String): ByteArray? {
-        val path = obj("path" to absolute)
-        val info = rpc.call("fs/getMetadata", path, timeout = 8_000)
-        val size = info.optLong("sizeBytes", -1)
-        if (!info.optBoolean("isFile") || info.optBoolean("isSymlink", true) ||
-            size !in 1L..ImagePolicy.OUTPUT_MAX_BYTES) return null
-        val data = rpc.call("fs/readFile", path, timeout = 15_000).string("dataBase64")
-        if (data.length > ((size + 2) / 3) * 4) return null
+    private suspend fun metadata(path: String): RemoteFile {
+        val data = rpc.call("fs/getMetadata", obj("path" to path), timeout = 8_000)
+        check(data.optBoolean("isFile") && !data.optBoolean("isSymlink", true)) { "文件已移动或不可读取" }
+        return RemoteFile(path, data.optLong("sizeBytes", -1), data.optLong("modifiedAtMs", 0))
+    }
+
+    suspend fun readReplyImage(paths: ReplyImagePaths, absolute: String): ByteArray? =
+        try { bytes(fileInfo(paths, absolute, true), ImagePolicy.OUTPUT_MAX_BYTES) }
+        catch (_: IllegalArgumentException) { null }
+        catch (e: CancellationException) { throw e }
+        catch (_: IllegalStateException) { null }
+
+    private suspend fun readImageFile(absolute: String): ByteArray? =
+        try { bytes(metadata(absolute), ImagePolicy.OUTPUT_MAX_BYTES) }
+        catch (e: CancellationException) { throw e }
+        catch (_: IllegalStateException) { null }
+
+    internal suspend fun bytes(file: RemoteFile, limit: Long): ByteArray? {
+        if (file.size !in 1..limit) return null
+        val data = rpc.call("fs/readFile", obj("path" to file.path), timeout = 45_000).string("dataBase64")
+        if (data.length > ((file.size + 2) / 3) * 4) return null
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            java.util.Base64.getDecoder().decode(data).takeIf { it.size.toLong() == size }
+            java.util.Base64.getDecoder().decode(data).takeIf { it.size.toLong() == file.size }
         }
     }
 

@@ -104,6 +104,8 @@ fun processRowLabel(item: TimelineItem): String {
     val running = processStatusRunning(item.status)
     val failed = processStatusFailed(item.status)
     val summary = processRowSummary(item.text, stripPrompt = item.kind == "commandExecution")
+    if (item.status.isNotBlank() && !running && !failed && item.status !in setOf("completed", "success"))
+        return (if (item.status in setOf("interrupted", "cancelled", "canceled")) "已中断" else "状态未知") + " · " + summary
     val prefix = when (item.kind) {
         "commandExecution" -> when {
             running -> "运行中 "; failed -> "失败："

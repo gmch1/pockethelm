@@ -2,7 +2,7 @@ package com.gmch.codexremote
 
 import java.net.URI
 
-/** Resolve paths on the paired development machine. Never feed file: links to Android. */
+/** All paths refer to the paired development machine. Never open file: URIs on Android. */
 internal class ReplyImagePaths(root: String, cwd: String) {
     private val project = cwd.trimEnd('/').takeIf { dir ->
         val base = root.trimEnd('/')
@@ -10,20 +10,21 @@ internal class ReplyImagePaths(root: String, cwd: String) {
             dir.removePrefix(base).split('/').none { it.startsWith('.') }
     }
     private val home = Regex("^/(?:home|Users)/[^/]+").find(root)?.value
-    // Keep pairing exports and other private state outside the preview roots.
-    // Older releases linked to these three screenshot folders directly.
-    private val folders = buildList {
-        project?.let { add(it) }
-        add("/mnt/data")
+    private val folders = listOfNotNull(project, "/mnt/data", home?.let { "$it/.local/state/pockethelm/screenshots" })
+    private val imageFolders = buildList {
         home?.let { base ->
-            for (name in listOf("screenshots", "latest-tables", "refresh-images", "steer-followups"))
+            for (name in listOf("latest-tables", "refresh-images", "steer-followups"))
                 add("$base/.local/state/pockethelm/$name")
+            add("$base/.codex/generated_images")
         }
     }
 
-    fun resolve(destination: String): String? {
+    fun resolve(destination: String): String? = absolute(destination)?.takeIf(::allows)
+    fun document(destination: String): String? = absolute(destination)?.takeIf(::allowsFile)
+
+    private fun absolute(destination: String): String? {
         val value = destination.trim()
-        if (value.length !in 1..1024 || !extension.containsMatchIn(value)) return null
+        if (value.length !in 1..1024) return null
         val uri = runCatching { URI(value.replace(" ", "%20")) }.getOrNull() ?: return null
         if (uri.rawAuthority != null || uri.rawQuery != null || uri.rawFragment != null || uri.isOpaque) return null
         val path = uri.path ?: return null
@@ -33,21 +34,30 @@ internal class ReplyImagePaths(root: String, cwd: String) {
             "sandbox" -> if (!path.startsWith("/mnt/data/")) return null
             else -> return null
         }
-        val absolute = when {
+        return when {
             path.startsWith('/') -> path
             path.startsWith("~/") -> (home ?: return null) + path.drop(1)
             else -> (project ?: return null) + "/" + path.removePrefix("./")
         }
-        return absolute.takeIf(::allows)
+    }
+
+    private fun inside(path: String, roots: List<String>) = roots.any { base ->
+        path.startsWith("$base/") && path.removePrefix("$base/").split('/').none { it.startsWith('.') }
     }
 
     fun allows(path: String): Boolean {
         if (!validAbsolute(path) || !extension.containsMatchIn(path)) return false
-        if (ImagePolicy.idFromPath(path) != null) return true
-        val folder = folders.firstOrNull { path.startsWith("$it/") }
-            ?: return false
-        return path.removePrefix("$folder/").split('/').none { it.startsWith('.') }
+        if (ImagePolicy.idFromPath(path) != null || inside(path, imageFolders + folders)) return true
+        // Evidence exported by any task has a dedicated screenshots/ subdirectory.
+        val sub = home?.let { "$it/.local/state/pockethelm/" } ?: return false
+        if (!path.startsWith(sub)) return false
+        val segments = path.removePrefix(sub).split('/')
+        return segments.size >= 3 && segments[0] != "connect" && segments[1] == "screenshots" &&
+            segments.none { it.startsWith('.') }
     }
+
+    fun allowsFile(path: String) = validAbsolute(path) && inside(path, folders) &&
+        path.substringAfterLast('.').lowercase() in (textTypes + binaryTypes)
 
     private fun validAbsolute(path: String): Boolean {
         if (!path.startsWith('/') || path.length > 1536 || path.any { it.isISOControl() || it == '\\' }) return false
@@ -57,5 +67,7 @@ internal class ReplyImagePaths(root: String, cwd: String) {
 
     companion object {
         val extension = Regex("""\.(?:png|jpe?g|webp|gif)$""", RegexOption.IGNORE_CASE)
+        val textTypes = setOf("txt","md","kt","java","py","js","ts","css","html","log","csv","xml","diff","patch","rs","go","cpp","c","h","swift","dart")
+        val binaryTypes = setOf("apk","pdf","zip","docx","xlsx","pptx")
     }
 }

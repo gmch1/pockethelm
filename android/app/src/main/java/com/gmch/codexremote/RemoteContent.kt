@@ -1,0 +1,126 @@
+package com.gmch.codexremote
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+
+internal val LocalCodexContent = staticCompositionLocalOf<RemoteViewModel?> { null }
+
+internal data class RemoteFile(val path: String, val size: Long, val modified: Long) {
+    val name get() = path.substringAfterLast('/')
+    val version get() = "$modified:$size:$path"
+    val text get() = name.substringAfterLast('.').lowercase() in ReplyImagePaths.textTypes
+    val downloadable get() = size in 1..MAX_FILE
+    companion object { const val MAX_FILE = 20L * 1024 * 1024 }
+}
+
+@Composable
+internal fun FileCard(path: String) {
+    val vm = LocalCodexContent.current ?: return
+    var open by remember(path) { mutableStateOf(false) }
+    OutlinedButton({ open = true }, Modifier.fillMaxWidth()) {
+        Text("查看文件  ${path.substringAfterLast('/')}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    if (open) FileDialog(vm, path) { open = false }
+}
+
+@Composable
+private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var info by remember(path) { mutableStateOf<RemoteFile?>(null) }
+    var status by remember(path) { mutableStateOf("正在读取文件信息…") }
+    var busy by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf<String?>(null) }
+    val owner = remember(path) { vm.attachmentScope() }
+    fun runTask(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                check(vm.attachmentScope() == owner) { "连接已变化，请重新打开" }
+                action()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "读取失败" }
+            finally { busy = false }
+        }
+    }
+    LaunchedEffect(path) {
+        runTask {
+            val file = vm.fileInfo(path)
+            info = file
+            status = if (file.downloadable) "${file.size} 字节 · 保存在开发机" else "文件为空或超过 20 MiB，无法直接保存"
+        }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val file = info
+        if (uri != null && file != null) runTask {
+            status = "正在保存…"
+            val data = vm.readFile(file, RemoteFile.MAX_FILE)
+            withContext(Dispatchers.IO) {
+                checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
+            }
+            status = "文件已保存"
+        }
+    }
+    AlertDialog(onDismissRequest = { if (!busy) close() },
+        title = { Text(path.substringAfterLast('/')) },
+        text = {
+            Column {
+                SelectionContainer { Text(path, style = MaterialTheme.typography.bodySmall) }
+                Text(status)
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                info?.takeIf { it.text && it.size in 1..1_048_576 }?.let { file ->
+                    TextButton({ runTask { text = vm.readFile(file, 1_048_576).toString(Charsets.UTF_8) } },
+                        enabled = !busy) { Text("预览文本") }
+                }
+            }
+        },
+        confirmButton = { TextButton({ info?.let { save.launch(it.name) } }, enabled = info?.downloadable == true && !busy) { Text("保存到手机") } },
+        dismissButton = { TextButton(close) { Text(if (busy) "取消" else "关闭") } })
+    text?.let { TextReader(it, "文本预览") { text = null } }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TextReader(text: String, title: String, close: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = close) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
+        val chunks = remember(text) { text.chunked(4000) }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(16.dp)) {
+            items(chunks) { chunk -> SelectionContainer { Text(chunk) } }
+        }
+    }
+}
+
+@Composable
+internal fun LongMessage(item: TimelineItem, label: String) {
+    val vm = LocalCodexContent.current
+    var open by remember(item.id) { mutableStateOf(false) }
+    TextButton({ open = true }) { Text(if (item.originalLength > 0) "读取原文 · 预览已截断" else "展开完整内容") }
+    if (open) {
+        var full by remember(item.id) { mutableStateOf(item.text) }
+        var title by remember(item.id) { mutableStateOf(label) }
+        LaunchedEffect(item.id) {
+            if (item.originalLength > 0) {
+                title = "正在读取完整内容…"
+                try {
+                    full = checkNotNull(vm).readFullMessage(item)
+                    title = label
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { title = "无法取回完整内容，以下为节选" }
+            }
+        }
+        TextReader(full, title) { open = false }
+    }
+}

@@ -37,7 +37,9 @@ internal data class ProjectCatalog<out P : EngineProject, out S : EngineSession>
 data class MessagePhotos(val ids: List<String>, val caption: String)
 
 internal data class EngineTimelineItem(val id: String, val kind: String, val text: String,
-    val status: String = "", val clientId: String = "", val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null)
+    val status: String = "", val clientId: String = "", val entityId: String = "", val timestampMs: Long = 0, val photos: MessagePhotos? = null,
+    val turnId: String = "", val originalLength: Int = 0,
+    val files: List<com.gmch.codexremote.FilePatch> = emptyList())
 /** Items are oldest-to-newest within this window; this is not a full-history reset. */
 internal data class HistoryPage(val session: EngineSessionRef, val items: List<EngineTimelineItem>,
     val next: HistoryCursor?)

@@ -88,6 +88,7 @@ internal fun chatRowRenderKind(row: ChatRow): String = when {
     row.outgoing != null -> "userBubble"
     row.queued != null -> "userBubble"
     row.item?.kind == "userMessage" -> "userBubble"
+    row.item?.kind in setOf("imageGeneration", "imageView") -> "image"
     row.item?.kind == "reasoning" -> "reasoningHeader"
     row.item?.kind in setOf("agentMessage", "plan") -> "agentParagraph"
     row.item != null -> "processRow"

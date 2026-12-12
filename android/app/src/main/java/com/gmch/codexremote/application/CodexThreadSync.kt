@@ -286,8 +286,10 @@ internal class CodexThreadSync(
         val buffer = if (selected) workspace.thread(threadId) else workspace.known(threadId) ?: return
         when (method) {
             "item/started", "item/completed" -> p.optJSONObject("item")?.let {
-                val raw = TimelineItem.parse(it)
-                val entry = raw.copy(timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { ts -> ts > 0 } ?: raw.timestampMs)
+                val parsed = TimelineItem.parse(it)
+                val raw = if (parsed.status.isBlank() && parsed.kind in setOf("contextCompaction", "webSearch"))
+                    parsed.copy(status = if (method == "item/completed") "completed" else "inProgress") else parsed
+                val entry = raw.copy(turnId = p.string("turnId"), timestampMs = messageTimestamp(p.opt("startedAtMs")).takeIf { ts -> ts > 0 } ?: raw.timestampMs)
                 val key = OutgoingKey(mutable.value.profile.identity, threadId)
                 val receipt = outgoingBySession[key]?.find { row ->
                     row.clientId == entry.clientId && row.state != OutgoingState.QUEUED
@@ -295,10 +297,25 @@ internal class CodexThreadSync(
                 buffer.item(entry, receipt?.precedingItemIds)
                 if (selected) paint()
             }
+            "item/fileChange/outputDelta", "item/mcpToolCall/progress", "item/reasoning/summaryTextDelta",
+            "item/reasoning/summaryPartAdded" -> {
+                val kind = when {
+                    method.contains("fileChange") -> "fileChange"
+                    method.contains("mcpToolCall") -> "mcpToolCall"
+                    else -> "reasoning"
+                }
+                val text = when {
+                    method.endsWith("progress") -> "\n" + p.string("message")
+                    method.endsWith("PartAdded") -> "\n"
+                    else -> p.string("delta")
+                }
+                buffer.delta(p.string("itemId"), kind, text, p.string("turnId"))
+                if (selected) paint()
+            }
             "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/plan/delta" -> {
                 val kind = if (method.contains("commandExecution")) "commandExecution"
                     else if (method.contains("plan")) "plan" else "agentMessage"
-                buffer.delta(p.string("itemId"), kind, p.string("delta"))
+                buffer.delta(p.string("itemId"), kind, p.string("delta"), p.string("turnId"))
                 if (selected) paint()
             }
             "turn/diff/updated" -> {
