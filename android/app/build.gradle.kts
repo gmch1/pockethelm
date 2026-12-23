@@ -13,8 +13,8 @@ android {
         applicationId = if (preview) "com.gmch.codexremote.preview" else "com.gmch.codexremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 54
-        versionName = if (preview) "2.0.7-preview.1" else "2.0.7"
+        versionCode = 58
+        versionName = if (preview) "2.0.11-preview.1" else "2.0.11"
         manifestPlaceholders["appLabel"] = if (preview) "PocketHelm 2" else "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -46,6 +46,7 @@ android {
     packaging { resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES") }
 }
 dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.room:room-runtime:2.8.4")
     annotationProcessor("androidx.room:room-compiler:2.8.4")
     implementation("org.commonmark:commonmark:0.32.0")

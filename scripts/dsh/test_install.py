@@ -16,6 +16,25 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("exec '/opt/node tools/bin/dsh' --profile acp", body)
         self.assertTrue(body.startswith('#!/bin/bash\n'))
 
+    def test_shared_host_opt_in_survives_launcher_refresh_and_can_be_disabled(self):
+        from unittest.mock import patch
+        from install import install, LAUNCHER_RELATIVE
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / 'private home'
+            launcher = home / LAUNCHER_RELATIVE
+            config = {'dsh': {'binary': '/bin/true', 'provider': 'test', 'model': 'test'},
+                      'engineEndpoints': {DSH_ROUTE: [str(launcher)]}}
+            with patch('install.Path.home', return_value=home):
+                install(config, shared_host=True, launcher_only=True)
+                enabled = launcher.read_text()
+                self.assertIn('shared_host.py', enabled)
+                self.assertTrue(launcher.with_name('shared_host.py').exists())
+                install(config, launcher_only=True)
+                self.assertEqual(launcher.read_text(), enabled)
+                install(config, shared_host=False, launcher_only=True)
+                self.assertNotIn('shared_host.py', launcher.read_text())
+                self.assertFalse((home / '.dsh').exists())
+
     def test_plain_path_is_not_quoted(self):
         body = launcher_script('/usr/bin/dsh')
         self.assertIn('export PATH=/usr/bin:$PATH', body)

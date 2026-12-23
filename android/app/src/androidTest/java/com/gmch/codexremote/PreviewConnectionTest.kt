@@ -51,11 +51,10 @@ class PreviewConnectionTest {
                 withTimeout(90000) {
                     dsh.state.first { state ->
                         check(state.error == null) { "dsh handshake failed" }
-                        state.connected && state.sessionsFresh
+                        state.connected && state.webOrigin != null
                     }
                 }
-                assertFalse(dsh.state.value.promptInFlight)
-                assertTrue(dsh.state.value.outgoing.isEmpty())
+                assertTrue(dsh.state.value.webOrigin!!.startsWith("http://127.0.0.1:"))
             } finally {
                 withContext(Dispatchers.Main) {
                     dsh.disconnectManually()

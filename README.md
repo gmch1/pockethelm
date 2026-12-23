@@ -1,23 +1,36 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.7（54）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.11（58）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
 新建默认完全访问，可改为只读或工作区写入。已有会话沿用开发机权限。切到后台后只在连接仍存续时提供可选本机提醒，连接释放后任务继续在开发机执行。
 
-## 开发分支 · 历史消息与 DeepSeek 网页版
+## 2.0.11 · 修复 DeepSeek 登录后白屏与代理连接死锁
+
+- 修复 Compose `AndroidView` 未为 `WebView` 设置 `MATCH_PARENT` 导致 `dsh` 登录后 `html/body/#root { height: 100% }` 塌缩为 `0px` 白屏的问题；空白页检测同步核对根元素渲染高度。
+- 修复 `DshWebProxy` 并发满 8 连接直接丢弃新连接的问题（改为限流排队），并将开发机 `web-entry` 从 `ncat` 改为可正确传递对端关闭 EOF 的 Python 桥接脚本，避免 `CLOSE-WAIT` 连接死锁。[验证记录](docs/tasks/2026-12-23-dsh-webview-height-and-proxy.md)
+
+## 2.0.10 · DeepSeek
+
+仅保留网页入口。[配置和升级注意事项](#deepseek-dsh-集成)。下列旧版本说明仅适用于对应商店版本。
+
+## 2.0.9 · DeepSeek 网页兼容性
+
+修复部分旧版 WebView 登录后白屏和反复重连的问题。网页空白持续 12 秒后可手动重新加载。若系统不支持启动脚本，请更新 Android System WebView 或点「旧版」。[验证记录](docs/tasks/2026-12-17-dsh-blank.md)
+
+## 2.0.8 · 历史消息与 DeepSeek 网页版
 
 - 打开 Codex 会话时先显示最新消息，再尽量补齐最近 12 条提问。往上翻或浏览「你的消息」时自动加载更早的内容。日志很长时会分批读取。[实现与验证](docs/tasks/2026-12-13-history-window.md)
-- DeepSeek 会话被其他客户端占用时，可以点「打开网页版」，也可以稍后重试。第一次填写这台开发机的网页地址，在系统浏览器登录并选择原来的会话。地址按开发机分别保存，草稿不会自动传给网页。手机必须能访问这个网址。[调查与接入方案](docs/tasks/2026-12-13-dsh-open.md)
+- DeepSeek 默认在 App 内打开 dsh 网页。开发机需安装 ncat，并在完成 SSH 配对部署后执行 `python3 scripts/dsh/install_web.py <本机的网页监听 IPv4 地址> <端口>`。仅支持本机 HTTP 上游。网页 HTTP 和 WebSocket 通过 SSH 转发。首次使用要按网页提示登录，切换开发机会清除上一个网页登录。网页没有自动导入手机草稿。点「旧版」可使用原来的原生列表与草稿，返回列表点「切换到内嵌网页」可切回。下文手机队列和 ACP 功能说明适用于旧版。
 
-## 开发分支 · 发送后直接看到队列
+## 2.0.8 · 发送后直接看到队列
 
 轻点发送箭头默认排队。空闲时第一条自动开始，忙时新消息排到队尾。输入框上方会展示待发数量、顺序、消息内容和状态。最近两条直接可见，键盘弹起时显示最新一条。点标题查看完整队列。
 
 - 长按消息或点右侧「⋯」可编辑、调整顺序或移出。启用开发机服务后，服务仍持有的待发消息可选择「插入当前任务」，输入框里的另一份草稿会保留。已交给 Codex 的消息不能改发。
 - 对新输入，长按箭头仍能选择立即发送。以前手动选择过默认发送方式的用户保留自己的设置。
-- DeepSeek 的待发消息暂存在手机上。可以修改内容，或选「下一条发送」让它排到最前面，当前任务不会被打断。
+- DeepSeek 旧版的待发消息暂存在手机上。可以修改内容，或选「下一条发送」让它排到最前面，当前任务不会被打断。
 
 [交互原型](docs/design/pockethelm-server/mobile.md) · [验证记录](docs/tasks/2026-12-13-visible-queue.md)
 
@@ -241,32 +254,10 @@ YOLO 意味着有效设备凭据拥有执行账号的广泛能力。项目根目
 
 ## DeepSeek dsh 集成
 
-PocketHelm 提供独立的 DeepSeek dsh 入口（界面标记「DeepSeek · 实验」）。仅面向 [dsh 0.3.0-rc.1 的 ACP v1](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/acp/acp/README.zh.md)。CLI 需要 Node `^24.22.3 || >=26.13.1`。升级后重跑协议检查和真机冒烟。复用现有扫码设备身份和 SSH 链路，不把 dsh 凭据或 API key 下发给手机。
+自 2.0.10 起，DeepSeek 只在 App 内显示 dsh 网页，会话、草稿、消息队列和审批由网页处理。升级前请先处理原生界面里未发送的草稿和待核对的消息。新界面不会删除、迁移或发送原生数据，也不再提供查看这些数据的入口。
 
-```text
-手机 → 原有 SSH 链路 → forced-command dispatcher → pockethelm-dsh-v1 → acp-entry → dsh --profile acp
-```
+1. 在开发机启动 dsh Web 服务。用现有 SSH 配对配置运行 `python3 scripts/dsh/install_web.py <本机的网页监听 IPv4 地址> <端口>`。仅支持开发机本机的 HTTP 上游，SSH 入口固定为 `pockethelm-dsh-web-v1`。
+2. 在 App 中选择 DeepSeek，首次使用按网页提示登录。网页登录和 SSH 配对独立，切换开发机会清除 WebView 中上一个环境的登录。无须在手机填写服务器地址。
+3. 如果出现空白提示，可以继续等待或点「重新加载」。若系统无法注入启动脚本，请更新 Android System WebView。普通浏览器不会加载 App 内的兼容脚本。
 
-dsh 是公开 ACP 协议，**不需要桥接器**：手机直接与 dsh 的 JSON-RPC stdio 服务对话（换行分帧）。开发机部署：
-
-```sh
-python3 scripts/dsh/install.py
-# 生成 launcher ~/.local/share/pockethelm/dsh/acp-entry（node PATH 注入、managed patch 保护）
-# 将私有配置 engineEndpoints 中的 pockethelm-dsh-v1 写入共享路由，同时保留 Codex 入口
-```
-
-- 部署前需有一次可写 `DSH_HOME` 的 `dsh --profile acp` 首跑完成 profile 初始化；用户层 `cordis.patch.yml` 必须写完整 acp 配置（同 id 条目整体替换，不是合并），provider/model 用本机实际可用路由。
-- 既有配对设备无需重新扫码。网页登录和手机 SSH 配对彼此独立。客户端不使用浏览器登录令牌。ACP 的 `agentInfo.version` 代表协议实现，开发机软件版本以 `dsh --version` 为准。
-- 已加载的会话可能不在服务端分页中，App 会合并本机活动会话并去重。恢复期间可编辑草稿，恢复成功后才允许发送、继续队列或修改设置。模型列表变更按整份 `configOptions` 刷新，选择从下一模型步骤生效，可能影响当前轮次。
-
-目前支持：平铺会话列表（服务端摘要仅 sessionId/cwd，标题由客户端从目录合成，无时间字段，不显示时间）、手输绝对路径新建会话（附最近路径）、发送并实时查看流式输出、工具一行折叠、本地串行排队（dsh 每会话仅一个在途 prompt；同会话严格 FIFO，排队项可移出/提前，跨会话互不阻塞）、打断（使用 `$/cancel_request` 精确取消本机发出的在途请求，避免迟到的会话级取消影响新任务）、模型与推理档位按会话切换并断言服务端生效、权限请求应答（仅 allow-once/reject-once，cancelled 不视为拒绝）。
-
-边界：
-
-- **历史不回放**：dsh ACP 不提供回放，应用恢复本机已结算的近期内容，并标明断线期间可能存在缺口。未派发和待确认的内容不会被合入历史，不能由缓存触发发送。
-- **无会话删除/重命名**：dsh 未实现 ACP delete；close 仅从进程卸载会话（磁盘保留，重连后列表可见）。真机测试的 `[测试]` 会话因此残留，属已知引擎限制。
-- 断线时已派发的请求进入「结果待确认」，未派发的本机队列转为发送失败。即使 `session/prompt` 返回内部错误，输入仍可能留在服务端；客户端保留核对保护，暂停队列，不自动重发。无命令查询接口，只能手动核对后解除。`end_turn` 零输出按「已结束，无输出」防御显示（服务端会把 blocked/error 压平为 end_turn）。
-- 图片发送二期（能力协商值仅记录不显示入口）；额度展示、目录浏览器、usage 明细未接入。
-- ACP 面等同开发账号全权（与 Codex YOLO 同级），forced-command 路由是唯一入口约束。
-
-测试：`python3 -m unittest discover -s scripts/dsh`；协议/链路探针 `python3 scripts/dsh/probe.py`（默认使用独立目录，不提交提示词。加 `--via-jump` 仅验证连接和列表，只有显式指定 `--run-turn` 才运行模型测试，事先须核实费用）。真机 `DshDeviceIntegrationTest` 覆盖配对连接、`[测试]` 会话全流程（真实回合、排队、打断、续发、切换、close 重现、投影保留）。任务记录见 `docs/tasks/2026-11-11-dsh-acp-engine.md`。
+开发机上的 ACP 安装脚本供历史客户端使用。当前 Android 端不再连接 ACP，也不会在网页断线后切换通道重发。

@@ -83,13 +83,13 @@ class ResumeLifecycleTest {
             state<DshState>(d).value = DshState(connected = true)
             field(d, "visible").set(d, true)
         }
-        bridges += FakeRpcBridge(c).also { it.install() }; bridges += FakeRpcBridge(d).also { it.install() }
+        bridges += FakeRpcBridge(c).also { it.install() }
         main { c.background(); d.background() }
         assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
         withTimeout(BACKGROUND_GRACE_MS + 5_000) {
             while (c.state.value.connected || d.state.value.connected) delay(100)
         }
-        assertNull(field(c, "rpc").get(c)); assertNull(field(d, "rpc").get(d))
+        assertNull(field(c, "rpc").get(c)); assertNull(field(d, "proxy").get(d))
     }
 
     @Test fun codexListAppearsBeforeSlowStatusEnrichment() = runBlocking {
@@ -113,19 +113,19 @@ class ResumeLifecycleTest {
         seedProfile(); val c = codex(); val d = dsh(); restored(c)
         main {
             state<UiState>(c).value = UiState(profile = profile, saved = true, connected = true, foreground = true)
-            state<DshState>(d).value = DshState(connected = true, sessionsFresh = true, recoveryPhase = RecoveryPhase.Ready,
-                sessions = listOf(DshSessionRow("d", "/work")))
+            state<DshState>(d).value = DshState(connected = true, webOrigin = "http://127.0.0.1:43123")
             field(d, "active").set(d, true); field(d, "visible").set(d, true)
         }
         val cb = FakeRpcBridge(c).also { it.install(); bridges += it }
-        val db = FakeRpcBridge(d).also { it.install(); bridges += it }
-        val crpc = field(c, "rpc").get(c); val drpc = field(d, "rpc").get(d)
+        val db = DshWebProxy(0) {}
+        field(d, "proxy").set(d, db)
+        val crpc = field(c, "rpc").get(c); val drpc = field(d, "proxy").get(d)
         main { c.leave(); d.leave() }
         delay(BACKGROUND_GRACE_MS + 500)
         assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
-        assertSame(crpc, field(c, "rpc").get(c)); assertSame(drpc, field(d, "rpc").get(d))
-        assertEquals("d", d.state.value.sessions.single().id)
-        assertTrue(cb.unexpected.isEmpty()); assertTrue(db.unexpected.isEmpty())
+        assertSame(crpc, field(c, "rpc").get(c)); assertSame(drpc, field(d, "proxy").get(d))
+        assertEquals("http://127.0.0.1:43123", d.state.value.webOrigin)
+        assertTrue(cb.unexpected.isEmpty()); db.close()
     }
 
     @After fun cleanup() {

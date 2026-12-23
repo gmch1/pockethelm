@@ -19,7 +19,7 @@ internal fun builtinEngines(owner: ViewModelStoreOwner, scope: CoroutineScope): 
 /** Composition root only: shared app/controller code never imports these ViewModels. */
 internal fun builtinEngines(scope: CoroutineScope, codex: RemoteViewModel, dsh: DshViewModel) = EngineUiRegistry(listOf(
     EngineUiEntry(CodexHost(codex, scope)) { app -> RemoteApp(codex, app) },
-    EngineUiEntry(DshHost(dsh, scope)) { app -> DshScreen(dsh, app) },
+    EngineUiEntry(DshHost(dsh, scope)) { app -> DshWebShell(dsh, app) },
 ))
 
 private class CodexHost(private val vm: RemoteViewModel, scope: CoroutineScope) : EngineHost {
@@ -52,7 +52,6 @@ private class DshHost(private val vm: DshViewModel, scope: CoroutineScope) : Eng
     override fun disconnect() = vm.disconnectManually()
     override fun prepareEnvironmentChange() = vm.environmentChanging()
     override fun reloadEnvironment() { vm.reloadEnvironment() }
-    override fun sessionClient() = if (vm.state.value.connected) vm.engineClient() else null
     override fun dismissError() = vm.dismissError()
     override fun dismissChallenge() = vm.dismissChallenge()
 }
