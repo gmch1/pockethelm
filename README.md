@@ -1,10 +1,16 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.11（58）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.12（59）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
 新建默认完全访问，可改为只读或工作区写入。已有会话沿用开发机权限。切到后台后只在连接仍存续时提供可选本机提醒，连接释放后任务继续在开发机执行。
+
+## 2.0.12 · 文件传输、性能与稳定性综合加固
+
+- 修复服务端文件与图片回传多处解析和传输限制：新增开发机 512 KiB 分块流式下载（`host/fileInfo` / `host/readFileChunk`），支持符号链接祖先目录、行锚点与常见无后缀/深层文件，支持大图预览直接保存到手机并修复流式保存内存峰值。
+- 显著降低闪存与 SSD 写放大及主线程卡顿：服务端轮询摘要迁至内存并定期裁剪旧已完成记录；Android 端引入草稿防抖刷盘、流式快照降频与去重、`Vault` 密文校验缓存及 `RpcClient` 单 FIFO 异步解耦。
+- 加固连接、审批与 DSH 网页体验：只读超时不再踢断连接、修复休眠会话离线队列恢复及高并发流式事件过滤；DSH 切设置与旋屏保留页面、补齐文件下载支持；统一精简全端界面文案。[验证记录](docs/tasks/2026-12-25-audit-hardening.md)
 
 ## 2.0.11 · 修复 DeepSeek 登录后白屏与代理连接死锁
 

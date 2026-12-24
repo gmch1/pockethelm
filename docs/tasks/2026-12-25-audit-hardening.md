@@ -1,6 +1,6 @@
 # 全仓审计高危缺陷与性能综合加固（2026-12-25）
 
-状态：已完成（已提交并推送 `fix/2026-12-25-audit-hardening`）
+状态：已发布（2.0.12 / 59，开发机 `pockethelmd` 已更新并在线）
 
 ## 需求与验收
 
@@ -113,4 +113,16 @@
 
 ## 发布或完成
 
-- 完成时间：2026-12-25，已提交并推送分支 `fix/2026-12-25-audit-hardening`（本次未发版至商店）。
+- **开发机服务更新（2026-12-25 05:38 北京时间）**：
+  - 执行 `python3 scripts/host/install.py --check` 与 `python3 scripts/host/install.py`，原子替换 `~/.local/share/pockethelm/host/pockethelmd`（SHA-256：`7b926c0ea36d6dac7409a1eb1f6c909e4da90fbd4c826d6fcc1d06df03c89b9d`）并同步更新 `~/.local/share/pockethelm/dsh/shared_host.py`。
+  - 核验 `pockethelmd.service` 为 `ActiveState=active`、`SubState=running`、`UnitFileState=enabled`、`NRestarts=0`；`pockethelmd status` 返回“PocketHelm 服务已连接 Codex”；分发入口同时保留 `pockethelm-server-v1` 与 `pockethelm-dsh-web-v1` 路由。
+- **正式签名包构建与真机验收（2.0.12 / 59）**：
+  - 版本升至 `2.0.12`（`versionCode=59`），更新 [README.md](../../README.md)。源码快照覆盖 `android`、`scripts`、`server` 共 188 项文件，路径-内容哈希摘要 `563679f739ff75e5b7778f7ef7ba4ff8207afa1c9406506b1de9ce336e0b5eb8`。
+  - `./gradlew --max-workers=2 -PpockethelmPreview=false -PpockethelmTestBuildType=release :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest` 通过。
+  - 包名 `com.gmch.codexremote`，不可调试（无 `application-debuggable`），签名摘要 `54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5`（与 2.0.11 一致）。
+  - 正式包 SHA-256：`44171d387f4da32ad3add47067632afc37bf4dcb4aac305866de7b0fd5c64b49`（16,345,226 字节，副本位于 `artifacts/PocketHelm-2.0.12.apk`）；release 测试包 SHA-256：`c2135e65893f93a89a225552246859e5f9d2ebf96c10fe2c954cd457f28722c6`。
+  - 专用测试机（`M2104K10AC` / Android 13）完成 `2.0.11 (58) → 2.0.12 (59)` 覆盖升级测试（`StoreUpgradeDeviceTest#seedPairing` + `verifyPairing` **2/2 PASS**，配对/身份/信任完整保留）以及正式签名包 10 项界面与功能测试（含真实跳板 SSH `pockethelm-dsh-web-v1` 登录页、满高渲染、空白重载、长按补充、引擎切换、新建会话首条发送及全部 `MessagePhotosDeviceTest`，**10/10 PASS**，OEM 弹窗 0 次；测试包已自动卸载）。
+- **商店发布与核验（2026-12-25 05:42 北京时间，`2026-12-24T21:42:58Z`）**：
+  - 原商店条目已更新至 **2.0.12（59）**；上传回执、发布说明、推荐版本、v1 与 v2 索引证书签名及公开完整下载包核验全部通过，本地构建产物、真机测试包与公开下载包 SHA-256 逐字节一致（`44171d387f4da32ad3add47067632afc37bf4dcb4aac305866de7b0fd5c64b49`）。
+  - 私有证据保存在 `~/.local/state/pockethelm/release-2.0.12/`（含 `build.log`、`verified-local.json`、`seedPairing.txt`、`verifyPairing.txt`、`device.txt`、`upload.json`、`store-verified.json`、`modern-index-signature.log`、`download.apk`）。
+- 完成时间：2026-12-25 05:44，已提交并合入 `main` 推送远程。
