@@ -855,10 +855,12 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 	if status != "idle" && status != "notLoaded" {
 		return
 	}
-	q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
-	external, valid := q["data"].([]any)
-	if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
-		return
+	if status == "idle" {
+		q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
+		external, valid := q["data"].([]any)
+		if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
+			return
+		}
 	}
 	unlock := s.lock(t)
 	defer unlock()
@@ -876,6 +878,11 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 		}
 		thread = object(meta["thread"])
 		if str(thread["id"]) != t || thread["archived"] == true || str(object(thread["status"])["type"]) != "idle" {
+			return
+		}
+		q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
+		external, valid := q["data"].([]any)
+		if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
 			return
 		}
 	}

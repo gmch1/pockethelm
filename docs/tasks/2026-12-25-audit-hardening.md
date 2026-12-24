@@ -89,7 +89,27 @@
 - 位置、触发条件及影响：`android/app/src/main/java/com/gmch/codexremote/RemoteViewModel.kt` 中 `send()` 在设置 `submitting[key] = clientId` 与 `sending = true` 之前调用 `flushDraftNow()` 挂起落盘；在真实设备磁盘 I/O 较慢时，点击发送后瞬间存在重复发送窗口，且 `RemoteNewThreadTest` 的 8 个首条发送用例因 `sending` 尚未置 `true` 提前退出等待而失败。
 - 修复与验证：将 `flushDraftNow()` 移至 `submitting[key] = clientId`、`inFlightAttachments`、`addOutgoing` 与 `sending = true` 之后的 `try` 块首行，确保同步占位防连点且先刷盘再调用 `request.send()`。重跑 Android 单元测、`compileReleaseKotlin`/`lintVitalRelease` 及真机 `RemoteNewThreadTest` + `RemoteSendRealtimeTest`（42/42 PASS）与 `HostServiceDeviceTest`（1/1 PASS）全部通过。
 
-整体结论：review 与真机验证全部通过，所有问题均已修复并关闭。
+### R11 二次整体 review：`Server.poll()` 对 `notLoaded` 会话先调 `thread/queue/list` 阻塞离线续发
+- 状态：已关闭。
+- 位置、触发条件及影响：`server/internal/host/server.go` 中 `poll()` 在 R4 调整锁顺序后，对 `status == "notLoaded"` 会话也在 `thread/resume` 之前调用了 `thread/queue/list`；真实 Codex daemon 会拒绝未加载会话的队列查询，导致被回收或重启后的会话排队消息永远无法自动续发。
+- 修复与验证：仅在 `status == "idle"` 时在锁外查询 `thread/queue/list`；`status == "notLoaded"` 时加锁校验 `threadEpoch`/`firstId` 并 `thread/resume` 确认 `idle`/`!archived` 后再查 `thread/queue/list` 并派发。新增 `TestPollResumesNotLoadedBeforeQueueList` 并通过 `go test -race -count=1 ./...`；同步清理 `server_test.go` 冗余读文件行。
+
+### R12 二次整体 review：直连模式文件保存漏预校验与分块响应缺失字段默认放行
+- 状态：已关闭。
+- 位置、触发条件及影响：`RemoteViewModel.downloadFileToLocal()` 在非宿主直连模式下未在下载前执行 `check(file == fileInfo(file.path))`，丢失了弹窗打开到点击保存期间的变更/软链替换校验；`CodexEngineClient.readChunkedBytes()` / `downloadToFile()` 在响应缺省 `sizeBytes`/`modifiedAtMs` 时以 `file.size`/`file.modified` 作为默认值导致静默放行。
+- 修复与验证：在 `downloadFileToLocal()` 非分块分支补齐 `fileInfo` 预校验；分块校验改为 `chunk.has(...)` 显式存在性检查。
+
+### R13 二次整体 review：`CodexConversation.delta()` 单条超限 flush 破坏消息顺序
+- 状态：已关闭。
+- 位置、触发条件及影响：`CodexWorkspace.kt` 中 `delta()` 在单个 `pendingDeltas` 条目超过 `MAX_ITEM_TEXT * 2` 时仅调用 `flushDelta(id)`，若此前已有其他尚未写入 `backingItems` 的 `pendingDeltas` 条目，会导致后续刷新顺序倒置。
+- 修复与验证：改为调用 `flushDeltas()` 按原有插入顺序统一刷盘。
+
+### R14 二次整体 review：`selectHost` / `togglePin` 失败回滚可能覆盖更新后的状态
+- 状态：已关闭。
+- 位置、触发条件及影响：`RemoteViewModel.kt` 中 `selectHost()` 与 `togglePin()` 异步持久化失败回滚时仅判断 `identity` 未比对当前值，连续切换时旧请求失败会覆盖新状态。
+- 修复与验证：补齐 `it.useHost == enabled` 与 `it.pins == pins` 守卫，与 `toggleFollowUp()` 一致。
+
+整体结论：二次全分支 review 与全量自动化/真机验证全部通过，所有问题均已修复并关闭。
 
 ## 发布或完成
 

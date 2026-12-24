@@ -429,7 +429,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { withContext(prefsDisk) { vault.put("host-v1:$identity", if (enabled) "on" else null) } }
                 .onFailure { e ->
-                    mutable.update { if (it.profile.identity == identity) it.copy(useHost = !enabled) else it }
+                    mutable.update { if (it.profile.identity == identity && it.useHost == enabled) it.copy(useHost = !enabled) else it }
                     fail(e)
                 }
         }
@@ -1069,6 +1069,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val state = mutable.value
         val paths = ReplyImagePaths(state.profile.root, checkNotNull(state.selected).cwd)
         val scope = attachmentScope()
+        if (!hostChunkedFiles) check(file == fileInfo(file.path)) { "文件已更新，请重新打开" }
         sessionClient().downloadToFile(paths, file, target, limit, paths.allows(file.path))
         check(scope == attachmentScope())
     }
@@ -1505,7 +1506,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { withContext(prefsDisk) { vault.put("pins:$identity", JSONArray(pins.toList()).toString()) } }
                 .onFailure { e ->
-                    mutable.update { if (it.profile.identity == identity) it.copy(pins = previous) else it }
+                    mutable.update { if (it.profile.identity == identity && it.pins == pins) it.copy(pins = previous) else it }
                     fail(e)
                 }
         }

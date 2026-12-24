@@ -255,8 +255,9 @@ internal class CodexConversation {
         val entry = pendingDeltas.getOrPut(id) { PendingDelta(kind, turn, StringBuilder()) }
         if (turn.isNotBlank()) entry.turnId = turn
         entry.text.append(text)
-        // Bound the in-flight delta buffer itself so extreme single-interval bursts stay bounded.
-        if (entry.text.length > MAX_ITEM_TEXT * 2) flushDelta(id)
+        // Bound the in-flight delta buffer itself so extreme single-interval bursts stay bounded
+        // while preserving insertion order of all earlier pending items.
+        if (entry.text.length > MAX_ITEM_TEXT * 2) flushDeltas()
     }
 }
 

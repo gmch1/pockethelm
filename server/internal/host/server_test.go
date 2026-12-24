@@ -414,8 +414,6 @@ func TestHostChunkedFileReadAndSecurityBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("chunk read failed at %d: %v", offset, err)
 		}
-		raw, err := os.ReadFile(filepath.Join(realRoot, "report.bin"))
-		_ = raw
 		b64 := str(chunk["dataBase64"])
 		dec, err := decodeBase64(b64)
 		if err != nil {
@@ -572,5 +570,55 @@ func TestUnknownQueueConfirmedAcrossPages(t *testing.T) {
 	rows, err := load(db.db, "t")
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("expected unknown row confirmed across page 2, got rows=%v err=%v", rows, err)
+	}
+}
+
+type notLoadedFake struct {
+	fake
+	loaded bool
+}
+
+func (f *notLoadedFake) Call(ctx context.Context, m string, p Object) (Object, error) {
+	switch m {
+	case "thread/read":
+		f.mu.Lock()
+		st := "notLoaded"
+		if f.loaded {
+			st = "idle"
+		}
+		f.mu.Unlock()
+		return Object{"thread": Object{"id": "t", "status": Object{"type": st}}}, nil
+	case "thread/resume":
+		f.mu.Lock()
+		f.loaded = true
+		f.mu.Unlock()
+		return Object{"thread": Object{"id": "t", "status": Object{"type": "idle"}}}, nil
+	case "thread/queue/list":
+		f.mu.Lock()
+		loaded := f.loaded
+		f.mu.Unlock()
+		if !loaded {
+			return nil, errors.New("thread not loaded")
+		}
+		return Object{"data": []any{}}, nil
+	}
+	return f.fake.Call(ctx, m, p)
+}
+
+func TestPollResumesNotLoadedBeforeQueueList(t *testing.T) {
+	db, err := OpenStore(filepath.Join(t.TempDir(), "notloaded.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	nf := &notLoadedFake{fake: fake{active: false, text: "queued-for-evicted"}}
+	s := New(db, nf)
+	enqueue(t, s, "A")
+	s.poll(t.Context(), "t", false)
+	if !nf.loaded {
+		t.Fatal("expected poll() to resume notLoaded thread before thread/queue/list")
+	}
+	if len(nf.calls) != 1 {
+		t.Fatalf("expected queued message to dispatch after resume, got calls=%v", nf.calls)
 	}
 }

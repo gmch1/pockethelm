@@ -437,8 +437,8 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             val chunk = rpc.call("host/readFileChunk", obj(
                 "path" to file.path, "offset" to offset, "limit" to CHUNK_BYTES, "allowedRoots" to roots
             ), timeout = 30_000)
-            if (chunk.optLong("sizeBytes", file.size) != file.size ||
-                chunk.optLong("modifiedAtMs", file.modified) != file.modified) {
+            if (!chunk.has("sizeBytes") || chunk.optLong("sizeBytes", -1L) != file.size ||
+                !chunk.has("modifiedAtMs") || chunk.optLong("modifiedAtMs", Long.MIN_VALUE) != file.modified) {
                 return null
             }
             val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -475,8 +475,8 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                     val chunk = rpc.call("host/readFileChunk", obj(
                         "path" to file.path, "offset" to offset, "limit" to CHUNK_BYTES, "allowedRoots" to roots
                     ), timeout = 30_000)
-                    check(chunk.optLong("sizeBytes", file.size) == file.size &&
-                        chunk.optLong("modifiedAtMs", file.modified) == file.modified) { "文件已更新，请重新打开" }
+                    check(chunk.has("sizeBytes") && chunk.optLong("sizeBytes", -1L) == file.size &&
+                        chunk.has("modifiedAtMs") && chunk.optLong("modifiedAtMs", Long.MIN_VALUE) == file.modified) { "文件已更新，请重新打开" }
                     val decoded = java.util.Base64.getDecoder().decode(chunk.string("dataBase64"))
                     if (decoded.isEmpty()) break
                     offset += decoded.size
