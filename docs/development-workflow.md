@@ -1,6 +1,6 @@
 # 开发与交接流程
 
-默认由 Codex 直接完成需求、实现、验证、review 和发布，不自动委派给 ZCode 或其他 AI。只有用户明确指定委派或跨模型协作时，才按其要求分工。以一份任务文档保留需求、执行及验收记录。
+默认由 Codex 直接完成需求、实现、验证、review 和发布，不自动委派给其他 AI。只有用户明确指定委派或跨模型协作时，才按其要求分工。以一份任务文档保留需求、执行及验收记录。
 
 ## 分工
 
@@ -56,7 +56,7 @@ python3 scripts/android/device_test.py --install \
 
 入口通过 root 安装，预授予扫码相机和 MIUI 后台启动权限，并通过系统原生 provider 配置正式包与测试包的双向启动规则。包重装后自动重新应用，避免 UID 变化或 MIUI 清理规则导致再次弹窗；OEM 意外弹窗仅在确认属于本项目测试启动时自动处理。测试结束卸载测试包、清理临时 APK，保留测试权限基线。私有 live fixture 的专项验证也必须复用该预配置，不再使用旧脚本还原 10021/10032 为 ignore。
 
-跨项目的全局授权政策、固件兼容说明及参数化入口见 `/home/ming/projects/ops-notes/runbooks/android-agent-unattended-testing.md`。其他项目使用该手册和 `configs/android-129/agent-testing/android_test.py`，传入自己的包名、APK、权限及测试类；不要复制本项目固定参数。当前执行方式同时受 `~/.codex/AGENTS.md` 全局约定约束：没有用户明确指定时，由当前 Codex 直接完成，不自动委派 ZCode 或其他 AI。
+跨项目的全局授权政策、固件兼容说明及参数化入口见 `/home/ming/projects/ops-notes/runbooks/android-agent-unattended-testing.md`。其他项目使用该手册和 `configs/android-129/agent-testing/android_test.py`，传入自己的包名、APK、权限及测试类；不要复制本项目固定参数。当前执行方式同时受 `~/.codex/AGENTS.md` 全局约定约束：没有用户明确指定时，由当前 Codex 直接完成，不自动委派其他 AI。
 
 ## Codex review 与发布
 

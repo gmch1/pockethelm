@@ -14,6 +14,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, default=Path.home() / ".local/state/agent-session-coordinator/sessions.json")
     sub = parser.add_subparsers(dest="command", required=True)
+    lp = sub.add_parser("list", help="List recorded sessions matching optional filters")
+    for field in ("environment", "project", "engine", "role"):
+        lp.add_argument("--" + field)
     for command in ("get", "bind"):
         p = sub.add_parser(command)
         for field in ("environment", "project", "engine", "role"):
@@ -24,8 +27,35 @@ def main():
             p.add_argument("--replace")
             p.add_argument("--model")
             p.add_argument("--plan")
-            p.add_argument("--workspace-identity", dest="workspaceIdentity")
     args = parser.parse_args()
+    if args.command == "list":
+        if args.project is not None:
+            if not args.project.startswith("/"):
+                parser.error("project must be an absolute path on the selected environment")
+            args.project = posixpath.normpath(args.project)
+        args.state.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_fd = os.open(str(args.state) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(lock_fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            data = json.loads(args.state.read_text()) if args.state.exists() else {"version": 1, "sessions": {}}
+            if data.get("version") != 1 or not isinstance(data.get("sessions"), dict):
+                parser.error("unsupported registry format; refusing to read")
+            matches = []
+            for record in data["sessions"].values():
+                if not isinstance(record, dict):
+                    continue
+                if args.environment and record.get("environment") != args.environment:
+                    continue
+                if args.project and posixpath.normpath(str(record.get("project", ""))) != args.project:
+                    continue
+                if args.engine and record.get("engine") != args.engine:
+                    continue
+                if args.role and record.get("role") != args.role:
+                    continue
+                matches.append(record)
+            matches.sort(key=lambda r: str(r.get("updatedAt", "")), reverse=True)
+            print(json.dumps(matches, ensure_ascii=False, indent=2))
+            return 0
     for field in ("environment", "project", "engine", "role"):
         if not getattr(args, field).strip():
             parser.error(field + " must not be blank")
@@ -57,7 +87,7 @@ def main():
             history.append({k: v for k, v in existing.items() if k != "history"})
         record = dict(scope, session=args.session, reason=args.reason,
                       updatedAt=datetime.now(timezone.utc).isoformat(), history=history)
-        for field in ("model", "plan", "workspaceIdentity"):
+        for field in ("model", "plan"):
             value = getattr(args, field)
             if value is None and existing and old_id == args.session:
                 value = existing.get(field)
