@@ -1216,13 +1216,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         photoCache.remember(clientId, attachments)
         val uploadJournal = journal()
         var uploading: String? = null
-        flushDraftNow()
         val request = CodexDispatch(submission, selected, attachments, intent, editors, location, uploadJournal)
         submitting[key] = clientId
         inFlightAttachments.addAll(submission.attachmentIds)
         addOutgoing(key, request.bubble(mutable.value.items))
         mutable.update { it.copy(sending = true, error = null, failedPhoto = null, uploadStatus = null, attachmentsBusy = attachments.isNotEmpty()) }
         try {
+            flushDraftNow()
             val connection = client()
             val sender = sessionClient(connection)
             val attachment = resumeSettings(selected.id, connection)

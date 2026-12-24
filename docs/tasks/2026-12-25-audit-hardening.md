@@ -24,10 +24,16 @@
     - 协议、状态与连接（`Protocol.kt`、`CodexWorkspace.kt`、`CodexChat.kt`、`RemoteViewModel.kt`、`SshTransport.kt`）：`RpcClient` 单 FIFO `dispatchQueue` 解耦读循环与主线程、隔离单事件异常、EOF 排空队列后再 `fail + onClosed`；`CodexConversation` 以 `StringBuilder` 聚合 delta 并在新 `item()` 前保序 flush；移除 `CodexChat` `replyLoad` 对 `state.lastSync` 依赖并按 `lastLiveEventThreadId` 抑制流式期 `host/changed` 风暴；`inFlightAttachments` 保护发图期间不被 `back()` 误删且按 `generation == epoch` 释放；修复 `addAttachment` 越界崩溃、30s 相册回跳丢图、`connectInternal` 失败清理 `rpc`；`SshTransport.awaitRetired()` 端到端生效 30s 退出逃生阀。
     - DSH 与图片处理（`DshWebProxy.kt`、`DshViewModel.kt`、`DshWebShell.kt`、`AndroidManifest.xml`、`ImageProcessor.kt`、`ChatAttachment.kt`）：`DshWebProxy` 使用 `runInterruptible` + `Semaphore(12).tryAcquire`；`DshViewModel` 支持端口 `BindException` 回退 `0`、SSH 断线即时感知与 `retiringTransport` 防覆盖；`DshWebShell` 切设置/旋屏（含 `smallestScreenSize`）保留 WebView 并在覆盖时隐藏/清焦点/禁用底层 BackHandler/消费指针事件，补齐禁重定向且防并发的 `DownloadListener` 与 `onShowFileChooser` 异常防护；`ImageProcessor` 提前释放源字节并异常 `recycle()`；`ChatAttachment` 覆写 `equals`/`hashCode`。
   - **脚本（`scripts/`）**：`install.py` 保留 `pockethelm-dsh-web-v1` 并在 `fsync` 前 `fchmod(0o700)`；`server.py` 批量清理过期票据、失败回滚与输入校验；`shared_host.py` `LIMIT` 对齐 32 MiB。
+  - **界面文案优化（`aa94abc8`）**：整理 Android 端 11 个界面的提示语、状态语与错误文案，去除开发术语和赘余表达，保持简洁自然中文。
 - 自动化检查（最终全量重跑，全部通过）：
   - Go：`cd server && go vet ./... && go build ./cmd/pockethelmd && go build ./cmd/pockethelm-image && go test -race -count=1 ./...` — **全部通过**。
   - Python：`scripts`（10）+ `scripts/pairing`（13）+ `scripts/dsh`（20）+ `scripts/host`（4）— **47/47 全部通过**。
   - Android：`cd android && ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug compileReleaseKotlin lintVitalRelease` — **197 通过 / 0 失败 / 1 跳过，BUILD SUCCESSFUL**。
+- 真机验证（管理员已配置 ADB 测试机 `M2104K10AC` / Android 13，使用隔离包 `com.gmch.codexremote.preview`）：
+  - 第一批 12 套仪表测试（`RemoteSendRealtimeTest`、`SessionRecoveryDeviceTest`、`EngineBoundaryTest`、`ImageAttachmentDeviceTest`、`MessagePhotosDeviceTest`、`DshBrowserDeviceTest`、`ReadingUiDeviceTest`、`ReceiptMarkdownDeviceTest`、`ApprovalInteractionTest`、`ComposerActionDeviceTest`、`RecoveryLifecycleTest`、`ResumeLifecycleTest`）：**92/92 PASS**，OEM 弹窗 0 次（日志：`~/.local/state/pockethelm/device-test/audit-hardening-instrument.txt`）。
+  - 第二批 7 套仪表测试 + `RemoteSendRealtimeTest` 回归（`ListPullRefreshTest`、`RemoteNewThreadTest`、`RemoteRefreshCancelTest`、`MessageTimeDeviceTest`、`EngineSessionStoreDeviceTest`、`EngineClientDeviceTest`、`ImagePickerUiTest`、`RemoteSendRealtimeTest`）：初跑命中 `RemoteViewModel.send()` `flushDraftNow()` 时序竞态（见 R10）；修复后重跑 **42/42 PASS**（`RemoteNewThreadTest#realAppServerCreateAndFirstSendUi` 因无独立实机 app-server fixture 按预期 `assumeTrue` 跳过），OEM 弹窗 0 次（日志：`~/.local/state/pockethelm/device-test/audit-hardening-instrument-batch2-fixed.txt`）。
+  - 端到端宿主服务联调（`HostServiceDeviceTest` + 本地 Go `TestPhoneFixture` 经 `adb reverse`）：**1/1 PASS**（Go `TestPhoneFixture` 16.06s 确认送达，OEM 弹窗 0 次，日志：`~/.local/state/pockethelm/device-test/audit-hardening-host-service.txt`）。
+  - 合计覆盖 20 套真机仪表测试、113 个独立用例全部通过；测试结束后已卸载 `com.gmch.codexremote.preview` 与 `.preview.test`，清理 `/data/local/tmp/pockethelm-*` 与 `adb reverse` 规则，确认正式包 `com.gmch.codexremote`（2.0.11 / 58）及用户数据未受影响。
 
 ## Review
 
@@ -78,7 +84,12 @@
 - 位置、触发条件及影响：`DshWebShell` 覆盖设置页时底层 `WebView` 截获 Back/触摸/焦点，`DownloadListener` 允许重定向且无并发保护；`DshWebProxy` `Semaphore.tryAcquire` 在 `close()` 时阻塞线程；`MessagePhotos` 使用非法通配符 `"image/*"` 且无防连点；`RemoteViewModel`/`DshViewModel` 未调用 30s 超时逃生。
 - 修复与验证：`DshBrowser` 增加 `visible` 控制可见性/焦点/BackHandler，覆盖层消费指针事件，下载禁重定向并防并发与正确传播取消；`DshWebProxy` 加 `runInterruptible`；`MessagePhotos` 改用 `"application/octet-stream"` + `saving` 守卫 + `targetIndex` 校验；`SshTransport` 新增 `awaitRetired()` 并在双 ViewModel 接入；`Manifest` 增 `smallestScreenSize`。全量构建与单测通过。
 
-整体结论：review 通过，全部问题已修复并验证关闭。
+### R10 真机验证发现 `RemoteViewModel.send()` `flushDraftNow()` 占位竞态
+- 状态：已关闭。
+- 位置、触发条件及影响：`android/app/src/main/java/com/gmch/codexremote/RemoteViewModel.kt` 中 `send()` 在设置 `submitting[key] = clientId` 与 `sending = true` 之前调用 `flushDraftNow()` 挂起落盘；在真实设备磁盘 I/O 较慢时，点击发送后瞬间存在重复发送窗口，且 `RemoteNewThreadTest` 的 8 个首条发送用例因 `sending` 尚未置 `true` 提前退出等待而失败。
+- 修复与验证：将 `flushDraftNow()` 移至 `submitting[key] = clientId`、`inFlightAttachments`、`addOutgoing` 与 `sending = true` 之后的 `try` 块首行，确保同步占位防连点且先刷盘再调用 `request.send()`。重跑 Android 单元测、`compileReleaseKotlin`/`lintVitalRelease` 及真机 `RemoteNewThreadTest` + `RemoteSendRealtimeTest`（42/42 PASS）与 `HostServiceDeviceTest`（1/1 PASS）全部通过。
+
+整体结论：review 与真机验证全部通过，所有问题均已修复并关闭。
 
 ## 发布或完成
 
