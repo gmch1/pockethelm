@@ -29,7 +29,7 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
     fun settingsPanel() { showSettings = true; vm.prepareModelSettings(id) }
     ChatSettingsBar(
         summary = listOf(model?.name ?: settings?.model?.ifBlank { null } ?: "模型", effortLabel(settings?.effort),
-            when { settings?.confirmed != true -> "速度待同步"; settings.tier == "default" -> "标准"
+            when { settings?.confirmed != true -> "同步中"; settings.tier == "default" -> "标准"
                 else -> model?.speeds?.firstOrNull { it.id == settings.tier }?.name ?: settings.tier }).joinToString(" · "),
         quota = when {
             !state.connected && state.quota != null -> "额度 · 离线"
@@ -42,8 +42,8 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
     if (showSettings) ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("模型与速度", style = MaterialTheme.typography.titleLarge)
-            Text(if (state.selected.runtime == "active") "正在运行的任务不受影响。下一条消息起使用新设置，已排队的消息也会使用。" else "新设置只对这次对话有效。", fontSize = 12.sp)
-            if (!state.connected) Text("当前离线，重连后可修改设置。", color = MaterialTheme.colorScheme.error)
+            Text(if (state.selected.runtime == "active") "正在运行的任务不受影响。下一条消息起使用新设置，已排队的消息也会使用。" else "仅对当前会话生效。", fontSize = 12.sp)
+            if (!state.connected) Text("当前离线，重连后可修改。", color = MaterialTheme.colorScheme.error)
             state.settingsNotice?.let { Text(it, fontSize = 12.sp) }
             state.modelsError?.let { Text("模型列表更新失败：$it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             if (state.modelsLoading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -61,36 +61,36 @@ fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("会话上下文", style = MaterialTheme.typography.titleLarge)
             val usage = state.contextUsage[id]
-            if (usage == null) Text("尚未收到本次会话用量")
+            if (usage == null) Text("暂无上下文用量")
             else {
                 Text("${usage.used} / ${usage.limit ?: "未知"} tokens")
                 usage.percentage?.let { value ->
                     LinearProgressIndicator(progress = { value / 100f }, modifier = Modifier.fillMaxWidth())
-                    Text("已使用 $value% · 最近一次用量")
+                    Text("已用 $value%")
                 }
             }
             HorizontalDivider()
             Text("账号剩余额度", style = MaterialTheme.typography.titleLarge)
-            Text("这台电脑上的账号在所有设备上共用额度。", fontSize = 12.sp)
+            Text("该账号在所有设备共用额度。", fontSize = 12.sp)
             if (state.quotaLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!state.connected) Text("离线缓存，重连后刷新。", fontSize = 12.sp)
             state.quotaError?.let { Text("暂时无法读取额度：$it", color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
             val quota = state.quota
-            if (quota == null) Text(if (state.quotaLoading) "正在读取…" else "暂无额度数据，未提供数据不代表额度用尽。", fontSize = 13.sp)
+            if (quota == null) Text(if (state.quotaLoading) "正在读取…" else "暂无额度数据（不代表已用完）", fontSize = 13.sp)
             else {
                 Text("更新时间：${moment(quota.updatedAt)}", fontSize = 12.sp)
-                if (quota.ordinaryAllowed == false) Text("服务端当前限制普通额度使用，请以账号状态为准。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                if (quota.buckets.isEmpty()) Text("服务端未提供额度窗口。")
+                if (quota.ordinaryAllowed == false) Text("当前普通额度受限，请以账号页为准。", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                if (quota.buckets.isEmpty()) Text("暂无额度周期信息")
                 quota.buckets.forEach { bucket ->
                     HorizontalDivider()
                     Text(bucket.name, style = MaterialTheme.typography.titleMedium)
-                    if (bucket.blocked) Text("此额度当前受限", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    if (bucket.windows.isEmpty()) Text("未提供周期额度", fontSize = 13.sp)
+                    if (bucket.blocked) Text("当前受限", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    if (bucket.windows.isEmpty()) Text("暂无周期额度", fontSize = 13.sp)
                     bucket.windows.forEach { window ->
                         Text("${window.label} · 剩余 ${percent(window.remaining)}", fontSize = 14.sp)
                         LinearProgressIndicator(progress = { (window.remaining / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
                         Text(window.resetsAt?.let {
-                            "重置时间：${moment(it * 1000)}" + if (it * 1000 <= System.currentTimeMillis()) "（待刷新确认）" else ""
+                            "重置时间：${moment(it * 1000)}" + if (it * 1000 <= System.currentTimeMillis()) "（待刷新）" else ""
                         } ?: "重置时间未提供", fontSize = 11.sp)
                     }
                     if (bucket.unlimitedCredits) Text("点数余额：不限额", fontSize = 13.sp)
@@ -142,7 +142,7 @@ private fun SettingsEditor(id: String, current: ModelSettings, models: List<Mode
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         option?.efforts?.forEach { effort -> SelectionChip(effective.effort == effort, { draft = draft.copy(effort = effort) }, effortLabel(effort), enabled) }
     }
-    if (effective.effort == "ultra") Text("Ultra 可以自动把任务分给其他助手。", fontSize = 12.sp)
+    if (effective.effort == "ultra") Text("Ultra 模式支持自动拆分并委派子任务。", fontSize = 12.sp)
     Text("执行速度", style = MaterialTheme.typography.titleSmall)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         SelectionChip(draft.tier == "default", { draft = draft.copy(tier = "default") }, "标准", enabled)

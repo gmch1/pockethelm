@@ -304,10 +304,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         backgroundJob?.cancel()
         backgroundJob = viewModelScope.launch {
             delay(BACKGROUND_GRACE_MS)
-            disconnect("已断开，回到应用时会重新连接。")
+            disconnect("已断开，返回应用将自动重连")
         }
     }
-    fun disconnect(reason: String = "已断开连接，电脑上的任务仍会继续。") {
+    fun disconnect(reason: String = "已断开，电脑上的任务会继续运行") {
         reconnectJob?.cancel(); reconnectJob = null
         epoch++
         hostChunkedFiles = false
@@ -471,7 +471,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 transport = ssh
                 mutable.update { it.copy(busy = true, error = null, status = "正在连接开发机…", challenge = null) }
                 try {
-                    retiringTransport?.let { check(it.awaitRetired()) { "上次连接还没断开，请稍后再试。" }; retiringTransport = null }
+                    retiringTransport?.let { check(it.awaitRetired()) { "旧连接正在清理，请稍后再试" }; retiringTransport = null }
                     val connectionDeadline = System.nanoTime() + 45_000_000_000L
                     val endpoint = if (mutable.value.useHost) com.gmch.codexremote.engines.BuiltinEndpoints.Host
                         else com.gmch.codexremote.engines.BuiltinEndpoints.Codex
@@ -487,7 +487,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                             disconnect("连接中断 · 点击刷新重连")
                             scheduleReconnect()
                             mutable.update { it.copy(error = if (openingHost)
-                                "没连上 PocketHelm 服务。请检查电脑上的服务是否已启动。"
+                                "连不上电脑上的后台服务，请检查服务是否已启动"
                             else "${error.message}\n${ssh.diagnostics}".trim()) }
                         }
                     } })
@@ -517,7 +517,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     val label = if (mutable.value.profile.useJump) "跳板机" else "开发机"
                     if (generation == epoch) {
                         val reason = if (mutable.value.useHost && openingRpc != null && t !is IllegalStateException)
-                            "没连上 PocketHelm 服务。请确认电脑上已安装并启动服务，或在连接页关闭这个选项。"
+                            "连不上电脑上的后台服务，请确认已启动，或在连接页关闭该开关"
                         else connectionFailureMessage(t, label)
                         mutable.update { it.copy(connected = false, status = "连接失败", error = reason) }
                         if (reconnectAttempt > 0) scheduleReconnect()
@@ -655,13 +655,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         ((settingsRevisions[id] ?: 0) > revision && choice.matchesConfirmed(ui.modelSettings)) }
                 }
                 if (generation == epoch && selection == selectionVersion) mutable.update {
-                    if (choice.matchesConfirmed(it.modelSettings)) it.copy(settingsNotice = "已保存。下一条消息起使用新设置。")
+                    if (choice.matchesConfirmed(it.modelSettings)) it.copy(settingsNotice = "已保存，下条消息生效")
                     else it.copy(settingsNotice = "其他设备改了设置，请再确认一次。")
                 }
             } catch (e: RpcException) { throw e }
             catch (e: Exception) {
                 if (generation == epoch && selection == selectionVersion) mutable.update {
-                    it.copy(modelSettings = it.modelSettings?.copy(confirmed = false), settingsNotice = "还不确定是否保存成功，请刷新查看。", error = null)
+                    it.copy(modelSettings = it.modelSettings?.copy(confirmed = false), settingsNotice = "保存状态未确认，请刷新查看", error = null)
                 }
                 throw e
             }
@@ -855,7 +855,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (current()) mutable.update { it.copy(editorLoading = false, editorError = "没能读取草稿和发送记录。") }
+                if (current()) mutable.update { it.copy(editorLoading = false, editorError = "草稿加载失败") }
             }
         }
     }
@@ -1207,7 +1207,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         mutable.value.deliveryBlock()?.let { error(it) }
         val text = mutable.value.draft
         val attachments = mutable.value.attachments
-        check(!staleCitation(text, mutable.value.items)) { "引用的补丁已变化或不在当前窗口，请删除引用或重新选行" }
+        check(!staleCitation(text, mutable.value.items)) { "引用的代码改动已过期，请删掉或重新引用" }
         val clientId = UUID.randomUUID().toString()
         val submittedAt = System.currentTimeMillis()
         val submission = CodexSubmission(clientId, text, mutable.value.draftRevision,
@@ -1423,7 +1423,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (scope != attachmentScope()) return@action
             if (text == null) check(actual.map { it.id } == com.gmch.codexremote.engines.codex.movedQueueIds(previous, entry, direction)) { "队列顺序已变化，请再试一次" }
             else {
-                val row = actual.firstOrNull { it.id == entry.id } ?: error("消息已经不在队列里了，请查看聊天记录。")
+                val row = actual.firstOrNull { it.id == entry.id } ?: error("这条消息已不在队列中，请看聊天记录")
                 check((row.photos?.caption ?: row.text) == text.ifBlank { "" }) { "待发消息有变化，请刷新后再试。" }
             }
         } finally { if (scope == attachmentScope()) sync.refreshQueue(id) }
@@ -1649,7 +1649,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (prompt != null) mutable.update { state ->
                     if (state.prompts.any { it.threadId == threadId && it.key == prompt.key }) state
                     else state.copy(prompts = state.prompts + prompt)
-                } else mutable.update { it.copy(error = "这次请求需要你在电脑上处理。") }
+                } else mutable.update { it.copy(error = "这条请求需要在电脑上处理") }
             }
             return
         }

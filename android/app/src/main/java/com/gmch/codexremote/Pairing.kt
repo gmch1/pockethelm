@@ -22,7 +22,7 @@ class PairingTicket(
     companion object {
         const val PREFIX = "codex-remote:pair:"
         fun parse(raw: String, now: Long = System.currentTimeMillis() / 1000): PairingTicket {
-            require(raw.length in 100..6000 && raw.startsWith(PREFIX)) { "不是有效的 Codex Remote 连接码" }
+            require(raw.length in 100..6000 && raw.startsWith(PREFIX)) { "这不是有效的 PocketHelm 连接码" }
             val j = try { JSONObject(String(Base64.getUrlDecoder().decode(raw.removePrefix(PREFIX)), Charsets.UTF_8)) }
                 catch (_: Exception) { error("连接码内容损坏，请重新生成") }
             require(j.optInt("v") == 2) { "旧版连接码已停用，请重新生成" }

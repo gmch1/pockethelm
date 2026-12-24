@@ -29,7 +29,7 @@ internal fun FileCard(path: String) {
     val vm = LocalCodexContent.current ?: return
     var open by remember(path) { mutableStateOf(false) }
     OutlinedButton({ open = true }, Modifier.fillMaxWidth()) {
-        Text("查看文件  ${path.substringAfterLast('/')}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("文件 · ${path.substringAfterLast('/')}", maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (open) FileDialog(vm, path) { open = false }
 }
@@ -80,7 +80,7 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
         }
         runTask(checkScope = false) {
             try {
-                status = "正在写入手机存储…"
+                status = "正在保存…"
                 withContext(Dispatchers.IO) {
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { out ->
                         local.inputStream().use { it.copyTo(out, 65536) }
@@ -117,7 +117,7 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
                     try {
                         vm.downloadFileToLocal(file, temp, RemoteFile.MAX_FILE)
                         staged = temp
-                        status = "下载完成，请选择保存位置…"
+                        status = "已下载，请选择保存位置"
                         save.launch(file.name)
                     } catch (e: Throwable) {
                         if (staged === temp) staged = null
@@ -147,7 +147,7 @@ internal fun TextReader(text: String, title: String, close: () -> Unit) {
 internal fun LongMessage(item: TimelineItem, label: String) {
     val vm = LocalCodexContent.current
     var open by remember(item.id) { mutableStateOf(false) }
-    TextButton({ open = true }) { Text(if (item.originalLength > 0) "读取原文 · 预览已截断" else "展开完整内容") }
+    TextButton({ open = true }) { Text(if (item.originalLength > 0) "查看全文（当前为节选）" else "展开完整内容") }
     if (open) {
         var full by remember(item.id) { mutableStateOf(item.text) }
         var title by remember(item.id) { mutableStateOf(label) }
@@ -158,7 +158,7 @@ internal fun LongMessage(item: TimelineItem, label: String) {
                     full = checkNotNull(vm).readFullMessage(item)
                     title = label
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { title = "无法取回完整内容，以下为节选" }
+                catch (_: Exception) { title = "全文加载失败，当前显示节选" }
             }
         }
         TextReader(full, title) { open = false }

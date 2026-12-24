@@ -67,7 +67,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                 IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "更多") }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
-                    DropdownMenuItem({ Text(if (session.id in state.pins) "取消本机置顶" else "在本机置顶") },
+                    DropdownMenuItem({ Text(if (session.id in state.pins) "取消置顶" else "置顶会话") },
                         { menu = false; vm.togglePin(session.id) })
                     if (session.runtime == "active" && session.activeTurnId.isNotBlank()) {
                         DropdownMenuItem({ Text("停止执行") }, { menu = false; vm.interrupt(session) },
@@ -84,8 +84,8 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                         if (session.archived) vm.unarchive(session.id) else archive = true
                     }, enabled = state.connected && !state.busy && session.runtime != "active")
                     DropdownMenuItem({ Text("重命名会话") }, { menu = false; rename() }, enabled = state.connected)
-                    DropdownMenuItem({ Text("会话工具 · 权限与目标") }, { menu = false; tools = true })
-                    DropdownMenuItem({ Text("按文件审阅修改") }, { menu = false; review = true })
+                    DropdownMenuItem({ Text("工具与权限") }, { menu = false; tools = true })
+                    DropdownMenuItem({ Text("查看文件改动") }, { menu = false; review = true })
                     if (state.previousDiffs.isNotEmpty()) DropdownMenuItem({ Text("查看历史修改") }, {
                         menu = false
                         detail("历史修改", state.previousDiffs.entries.reversed().joinToString("\n\n") { (id, text) ->
@@ -100,7 +100,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         if (!state.connected || state.historyCached) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
-                    !state.connected -> "已离线，草稿已存在手机上。"
+                    !state.connected -> "已离线，草稿已保存在本地"
                     state.historyLoading -> "正在加载新消息…"
                     else -> "这是上次看到的内容，可能还有新消息。"
                 }, Modifier.weight(1f), fontSize = 12.sp, color = colors.onSurfaceVariant)
@@ -111,7 +111,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
         if (prompts.isNotEmpty()) CodexPromptPanel(prompts, vm::answerPrompt)
         else if (approvals.isEmpty() && (session.waitingForApproval || session.waitingForInput))
-            Text("请在电脑上处理这条请求。", Modifier.padding(horizontal = 16.dp), color = colors.primary, fontSize = 13.sp)
+            Text("这条请求需要在电脑上处理", Modifier.padding(horizontal = 16.dp), color = colors.primary, fontSize = 13.sp)
         state.editorError?.let { message ->
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(message, Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
@@ -120,13 +120,13 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         }
         if (state.connected && session.canAcceptDirectInput == false) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("暂时不能发送，写好的内容会保留。", Modifier.weight(1f), fontSize = 12.sp)
+                Text("当前暂不可发送，草稿已保留", Modifier.weight(1f), fontSize = 12.sp)
                 TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("再试一次") }
             }
         }
         if (state.stopping && state.connected) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("正在确认任务是否已停止…", Modifier.weight(1f), fontSize = 12.sp)
+            Text("正在确认是否已停止…", Modifier.weight(1f), fontSize = 12.sp)
             TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("刷新状态") }
         }
         val pending = state.uncertain?.string("clientId")
@@ -134,19 +134,19 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         if (pending != null && !state.sending) {
             Surface(color = colors.tertiaryContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (legacy) "请查看聊天记录和待发消息，确认上次有没有发出。" else "还没确认是否发出，请先别重发。", Modifier.weight(1f), fontSize = 12.sp)
+                    Text(if (legacy) "请先检查记录和队列，确认上条是否已发出" else "上条消息状态未确认，请先别重发", Modifier.weight(1f), fontSize = 12.sp)
                     TextButton(vm::refresh, enabled = state.connected) { Text("刷新") }
                     TextButton({ confirmId = pending }) { Text("我已检查") }
                 }
             }
             if (confirmId == pending) AlertDialog(onDismissRequest = { confirmId = null },
-                title = { Text("已检查过聊天记录和待发消息吗？") }, text = { Text(if (legacy) "原消息可能还在排队。手机会保留一份副本，不会再发一次。" else "确认后可以继续发消息。草稿会保留，不会自动发送。") },
+                title = { Text("确认已检查过聊天记录和队列？") }, text = { Text(if (legacy) "原消息可能仍在排队，本地已留副本，不会重发。" else "确认后可继续发消息，草稿会保留且不会自动发出。") },
                 confirmButton = { TextButton({ vm.clearUncertain(pending); confirmId = null }) { Text("确认并继续") } },
                 dismissButton = { TextButton({ confirmId = null }) { Text("返回") } })
         }
         state.queueError?.let { error ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("没能更新待发消息", Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
+                Text("待发队列刷新失败", Modifier.weight(1f), fontSize = 12.sp, color = colors.error)
                 TextButton({ detail("队列读取失败", error) }) { Text("详情") }
                 TextButton(vm::retryQueue, enabled = state.connected) { Text("重试") }
             }
@@ -173,7 +173,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             val position = state.attachments.indexOfFirst { it.id == id }
             if (position >= 0 && !state.attachmentsBusy) TextButton({ vm.retryPhoto(id) },
                 enabled = state.connected && !state.sending && state.uncertain == null) {
-                Text("第 ${position + 1} 张上传失败 · 仅重试图片")
+                Text("第 ${position + 1} 张上传失败，点此重试")
             }
         }
         state.uploadStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = colors.primary) }
@@ -187,7 +187,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
 private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInfo) {
     val acceptsImages = state.imageCapability()
     if (acceptsImages == false || acceptsImages == null && state.attachments.isNotEmpty())
-        Text(if (acceptsImages == false) "当前模型仅支持文字，换模型后可发送图片" else "还不确定这个模型能否接收图片。",
+        Text(if (acceptsImages == false) "当前模型不支持发图，切换模型后可用" else "正在确认该模型是否支持发图…",
             Modifier.padding(horizontal = 16.dp), fontSize = 12.sp)
     val pick = rememberAttachmentPicker(vm::attachmentScope, vm::addAttachment)
     ChatComposer(state.draft, vm::draft, state.sending,

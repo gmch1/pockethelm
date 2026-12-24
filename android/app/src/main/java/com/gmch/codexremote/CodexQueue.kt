@@ -25,7 +25,7 @@ internal fun codexQueueStatus(row: ChatRow, useHost: Boolean): String {
     return when {
         row.outgoing?.state == OutgoingState.SENDING -> "正在排队…"
         row.outgoing != null -> outgoingStatusLabel(row.outgoing)
-        item?.hostState == "unknown" -> "还没确认是否发出，请先别重发"
+        item?.hostState == "unknown" -> "状态未确认，请先别重发"
         item?.hostState == "dispatching" -> "正在发送…"
         item?.hostState == "paused" -> "已暂停"
         useHost && item?.hostRevision == 0L -> "已交给 Codex"
@@ -57,7 +57,7 @@ private fun QueueHandoff(item: QueuedMessage, vm: RemoteViewModel) {
         Column(Modifier.weight(1f)) {
             Text(item.photos?.caption?.ifBlank { "图片" } ?: item.text, fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (delayed) "已离开队列，还没在对话中找到。" else "已离开队列，正在更新对话…",
+            Text(if (delayed) "已出队，暂未在对话中显示" else "已出队，正在同步对话…",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (delayed) TextButton(vm::retryHistory) { Text("刷新") }
@@ -120,7 +120,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
                 val copy = OutgoingMessage(state.selected?.id.orEmpty(), backup.clientId, backup.text,
                     OutgoingState.UNCERTAIN, photos = backup.photos)
                 val row = ChatRow("backup", outgoing = copy)
-                QueueEntry(row, viewer, "旧版保留的消息，请检查是否已发送",
+                QueueEntry(row, viewer, "本地保留的旧消息，请确认是否已发",
                     if (pending != null) null else "删除副本", true) { confirm = row }
             }
             items(shown, key = { it.key }) { row ->
@@ -171,7 +171,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         val session = state.selected
         AlertDialog(onDismissRequest = { dismissUnknown = null },
             title = { Text("已检查过聊天记录吗？") },
-            text = { Text("移除这条记录后，后面的消息可以继续发送。这条消息不会重发。") },
+            text = { Text("移除后，后续排队消息会继续发送，本条不会重发。") },
             confirmButton = { TextButton({
                 dismissUnknown = null
                 if (session != null) vm.hostQueueAction(entry, session)
@@ -185,7 +185,7 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑排队消息") },
             text = {
                 Column {
-                    Text(if (!unchanged) "这条消息刚刚改过，请重新打开。" else "只修改文字，图片会保留。")
+                    Text(if (!unchanged) "内容已变动，请重新打开。" else "仅修改文字，已附图片会保留。")
                     OutlinedTextField(value, { value = it }, maxLines = 8)
                 }
             },

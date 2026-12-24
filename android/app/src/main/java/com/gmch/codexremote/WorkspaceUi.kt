@@ -412,11 +412,11 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(when {
                                 searching -> "正在搜索开发机…"
-                                queryError != null -> "已加载的会话中没有匹配项"
-                                searchingRemote && hits?.next != null -> "当前页没有匹配项，可继续加载"
-                                !searchingRemote && filtersActive && more != null -> "已加载的会话中没有匹配项，可继续加载"
-                                onlyWaiting && term.isEmpty() -> "没有需要你处理的消息"
-                                onlyRunning && term.isEmpty() -> "没有正在运行的任务"
+                                queryError != null -> "当前已加载会话里没找到"
+                                searchingRemote && hits?.next != null -> "本页没找到，可继续加载"
+                                !searchingRemote && filtersActive && more != null -> "当前已加载会话里没找到，可继续加载"
+                                onlyWaiting && term.isEmpty() -> "暂无待处理会话"
+                                onlyRunning && term.isEmpty() -> "暂无运行中任务"
                                 filtersActive -> "没有匹配的会话"
                                 sessions.isNotEmpty() -> "没有匹配的会话"
                                 busy -> "正在加载会话…"
@@ -459,7 +459,7 @@ private fun OfflineBanner(busy: Boolean, reconnect: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).background(Color(0xfff8f0df))
         .padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.CloudOff, null, Modifier.size(14.dp), tint = Color(0xff805c22))
-        Text("离线 · 显示上次内容", Modifier.padding(start = 7.dp), fontSize = 11.sp, color = Color(0xff805c22))
+        Text("已离线 · 显示缓存", Modifier.padding(start = 7.dp), fontSize = 11.sp, color = Color(0xff805c22))
         Spacer(Modifier.weight(1f))
         TextButton(reconnect, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp)) {
             Text("重新连接", fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -507,7 +507,7 @@ private fun ProjectPickerSheet(projects: List<WorkspaceProject>, selected: Strin
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("全部项目", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("跨项目查看最近活动", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("查看所有项目的最近会话", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text("${projects.sumOf { it.count }}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } }
@@ -684,7 +684,7 @@ internal fun EarlierMessages(
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             else TextButton(load, enabled = enabled) {
-                Text(if (failed) "没能加载之前的消息，点此重试" else "继续往前看", fontSize = 13.sp)
+                Text(if (failed) "加载历史失败，点此重试" else "加载更早消息", fontSize = 13.sp)
             }
         }
     }
@@ -810,7 +810,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     else -> {}
                 }
             }
-            if (diff.isNotBlank()) item { OutlinedButton({ detail("当前执行差异", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
+            if (diff.isNotBlank()) item { OutlinedButton({ detail("本轮改动", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
             item(key = "tail") { Spacer(Modifier.height(1.dp)) }
         }
         if (!follow) TextButton({ jump = null; follow = true }, Modifier.align(Alignment.CenterHorizontally)) { Text("回到最新") }

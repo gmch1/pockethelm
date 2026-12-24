@@ -37,7 +37,7 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
         scope.launch {
             try { vm.operations(session).block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message ?: "没能完成操作，请检查电脑是否在线。" }
+            catch (e: Exception) { error = e.message ?: "操作失败，请检查电脑是否在线" }
             finally { busy = false }
         }
     }
@@ -52,7 +52,7 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(section.ifEmpty { "会话工具" }, style = MaterialTheme.typography.titleLarge)
-            if (section.isNotEmpty()) TextButton({ section = ""; error = null }, enabled = !busy) { Text("返回工具") }
+            if (section.isNotEmpty()) TextButton({ section = ""; error = null }, enabled = !busy) { Text("返回") }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             when (section) {
@@ -67,8 +67,8 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
                         }
                     }
                     OutlinedTextField(objective, { objective = it }, label = { Text("目标内容") })
-                    OutlinedTextField(budget, { budget = it.filter(Char::isDigit) }, label = { Text("Token 预算，留空不限") })
-                    Text("保存或恢复目标可能启动后续执行并消耗额度。")
+                    OutlinedTextField(budget, { budget = it.filter(Char::isDigit) }, label = { Text("Token 上限（留空不限）") })
+                    Text("开启目标后会自动继续执行并消耗额度。")
                     Button({ run { goal = setGoal(objective.trim(), "active", budget.toLongOrNull()) } },
                         enabled = available && objective.isNotBlank() && (budget.isBlank() || (budget.toLongOrNull() ?: 0L) > 0)) { Text("保存并启动") }
                 }
@@ -77,10 +77,10 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
                     Button({ run { clearGoal(); goal = null; section = "" } }, enabled = available) { Text("确认清除") }
                 }
                 "分叉" -> {
-                    Text("从当前会话建立独立分支，原草稿保留。可以选择项目根目录内已有的 Git 工作树。")
+                    Text("从当前进度分叉出新会话（原草稿保留），可指定项目内已有的 Git worktree 目录。")
                     OutlinedTextField(path, { path = it }, label = { Text("工作目录") })
                     Button({ run { val created = fork(path.trim(), s.profile.root); vm.showFork(created); close() } },
-                        enabled = available && path.startsWith("/") && session.runtime != "active") { Text("创建并打开分支") }
+                        enabled = available && path.startsWith("/") && session.runtime != "active") { Text("创建并打开") }
                 }
                 "技能" -> {
                     if (skills.isEmpty() && !busy) Text("没有可用技能")
@@ -121,8 +121,8 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
                             speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
                                 RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
                         } catch (_: android.content.ActivityNotFoundException) { error = "系统未安装语音识别服务" }
-                    }, enabled = !busy && !s.editorLoading) { Text("系统语音输入到草稿") }
-                    Text("语音由设备选择的识别服务处理，不会自动发送。")
+                    }, enabled = !busy && !s.editorLoading) { Text("语音输入") }
+                    Text("识别结果仅填入输入框，不会自动发送。")
                 }
             }
         }

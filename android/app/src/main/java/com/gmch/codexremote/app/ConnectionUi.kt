@@ -37,8 +37,8 @@ internal fun HostTrustDialog(challenge: HostChallenge?, trust: (HostChallenge) -
                 Text(challenge.host, fontSize = 13.sp)
                 Text(challenge.algorithm, color = Muted)
                 SelectionContainer { Text(challenge.fingerprint, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
-                Text(if (challenge.changed) "当前指纹与已保存记录不符，连接已停止。请从可信渠道核对服务器身份。" else "核对服务器指纹后保存。之后每次连接会自动验证该身份。", fontSize = 13.sp)
-            } }, confirmButton = { if (!challenge.changed) TextButton(onClick = { trust(challenge) }) { Text("指纹一致，保存并连接") } },
+                Text(if (challenge.changed) "服务器指纹已变更，为安全起见已停止连接，请先核实主机身份。" else "请核对服务器指纹，确认后下次会自动信任此主机。", fontSize = 13.sp)
+            } }, confirmButton = { if (!challenge.changed) TextButton(onClick = { trust(challenge) }) { Text("信任并连接") } },
             dismissButton = { TextButton(onClick = cancel) { Text("取消") } })
     }
 }
@@ -78,18 +78,18 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 Icon(Icons.Outlined.Computer, null, tint = Green)
                 Text(state.profile.name, style = MaterialTheme.typography.titleLarge)
                 Text(if (environment.busy) environment.status else connection.status, color = Muted, fontSize = 12.sp)
-                Text("打开应用会自动刷新。新会话默认允许完全访问。", color = Green, fontSize = 11.sp)
+                Text("打开后自动同步，新会话默认全权限。", color = Green, fontSize = 11.sp)
             }
         }
         if (setHost != null && state.saved) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("使用开发机上的 PocketHelm 服务", Modifier.weight(1f))
+                Text("启用开发机后台服务", Modifier.weight(1f))
                 Switch(useHost, setHost, enabled = !busy && !connection.connected)
             }
             Text(when {
-                connection.connected -> "切换前请先断开连接。已排队的消息仍由原来的服务处理。"
-                useHost -> "连接后，手机离线时开发机也会继续处理排队消息。"
-                else -> "请先在电脑上安装服务。开启后，排队的消息可以改成立即发送。"
+                connection.connected -> "请先断开连接再切换，已排队消息仍由原服务处理。"
+                useHost -> "开启后，手机离线时电脑也会继续发送排队消息。"
+                else -> "需先在电脑安装服务；开启后支持离线续发和插队。"
             }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (hosts.any { it.identity != state.profile.identity }) {
@@ -108,34 +108,34 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 else { alerts = enable; prefs.edit { putBoolean("alerts", enable) } }
             })
         }
-        Text("保持连接时，任务完成或需要你确认时会提醒你。断线后收不到提醒。", fontSize = 12.sp)
+        Text("在线时，任务完成或需要你处理会发通知。", fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("状态小伙伴", Modifier.weight(1f))
             Switch(pet, { pet = it; prefs.edit { putBoolean("pet", it) } })
         }
         Text("扫码连接开发机", style = MaterialTheme.typography.titleLarge)
-        Text("扫描电脑生成的连接码，自动完成连接配置。以后打开 App 即可使用。", color = Muted, fontSize = 13.sp)
+        Text("扫描电脑上的二维码即可自动完成配对。", color = Muted, fontSize = 13.sp)
         Button({
             scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setPrompt("扫描电脑上的 PocketHelm 连接码").setBeepEnabled(false).setOrientationLocked(false))
         }, Modifier.fillMaxWidth(), enabled = !busy, contentPadding = PaddingValues(15.dp)) {
             Icon(Icons.Outlined.QrCodeScanner, null); Spacer(Modifier.width(8.dp)); Text("扫码连接")
         }
-        OutlinedButton({ qrImage.launch("image/*") }, Modifier.fillMaxWidth(), enabled = !busy) { Text("从二维码图片连接") }
+        OutlinedButton({ qrImage.launch("image/*") }, Modifier.fillMaxWidth(), enabled = !busy) { Text("从相册选二维码") }
         if (state.saved) {
-            OutlinedButton(reconnect, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (connection.connected) "刷新连接" else "连接已配对的开发机") }
+            OutlinedButton(reconnect, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (connection.connected) "刷新连接" else "重新连接") }
         }
         if (connection.connected) OutlinedButton(disconnect, Modifier.fillMaxWidth()) { Text("断开连接") }
-        Text("连接码由开发机生成，5 分钟有效；请只扫描你信任的电脑提供的连接码。", color = Muted, fontSize = 11.sp)
-        TextButton({ advanced = !advanced }) { Text(if (advanced) "收起手动连接设置" else "手动连接设置") }
+        Text("二维码 5 分钟内有效，请只扫自己信任的电脑。", color = Muted, fontSize = 11.sp)
+        TextButton({ advanced = !advanced }) { Text(if (advanced) "收起手动配置" else "手动配置") }
         if (advanced) {
         Field("环境名称", profile.name) { profile = profile.copy(name = it) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("使用扫码配对的设备密钥", Modifier.weight(1f))
+            Text("使用扫码配对密钥", Modifier.weight(1f))
             Switch(profile.useDeviceKey, { profile = profile.copy(useDeviceKey = it) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("通过 SSH 跳板连接", Modifier.weight(1f)); Switch(profile.useJump, { profile = profile.copy(useJump = it) })
+            Text("使用 SSH 跳板机", Modifier.weight(1f)); Switch(profile.useJump, { profile = profile.copy(useJump = it) })
         }
         if (profile.useJump) {
             Field("跳板主机", profile.jumpHost) { profile = profile.copy(jumpHost = it.trim()) }
@@ -145,23 +145,23 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
             }
             if (!profile.useDeviceKey) {
             OutlinedButton({ importJump.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Key, null); Text("跳板私钥 · ${state.jumpKeyName}") }
-            OutlinedTextField(jumpPass, { jumpPass = it }, Modifier.fillMaxWidth(), label = { Text("跳板私钥口令（如有，仅本次连接）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            OutlinedTextField(jumpPass, { jumpPass = it }, Modifier.fillMaxWidth(), label = { Text("跳板私钥密码（选填，不保存）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
             }
         }
         HorizontalDivider()
-        Field(if (profile.useJump) "目标主机（从跳板访问）" else "开发机地址", profile.host) { profile = profile.copy(host = it.trim()) }
+        Field(if (profile.useJump) "开发机地址（跳板内网）" else "开发机地址", profile.host) { profile = profile.copy(host = it.trim()) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { Field("目标端口", profile.port.toString()) { profile = profile.copy(port = it.toIntOrNull() ?: 0) } }
             Box(Modifier.weight(1f)) { Field("开发机用户", profile.user) { profile = profile.copy(user = it.trim()) } }
         }
         if (!profile.useDeviceKey) {
         OutlinedButton({ importTarget.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Key, null); Text("开发机私钥 · ${state.targetKeyName}") }
-        OutlinedTextField(targetPass, { targetPass = it }, Modifier.fillMaxWidth(), label = { Text("开发机私钥口令（如有，仅本次连接）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+        OutlinedTextField(targetPass, { targetPass = it }, Modifier.fillMaxWidth(), label = { Text("开发机私钥密码（选填，不保存）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
         }
         Field("项目根目录", profile.root) { profile = profile.copy(root = it) }
         Field("Codex 命令或绝对路径", profile.binary) { profile = profile.copy(binary = it) }
-        Field("自定义 socket（可留空）", profile.socket) { profile = profile.copy(socket = it) }
-        Text("留空时使用 CLI 自带共享服务。两台主机分别校验指纹，私钥加密保存在本机。", fontSize = 11.sp, color = Muted)
+        Field("自定义 Socket 路径（选填）", profile.socket) { profile = profile.copy(socket = it) }
+        Text("留空使用默认服务；私钥仅加密存在手机本地。", fontSize = 11.sp, color = Muted)
         Button({ vm.saveProfile(profile, targetPass, jumpPass); targetPass = ""; jumpPass = "" }, Modifier.fillMaxWidth(), enabled = !busy, contentPadding = PaddingValues(14.dp)) { Text("保存并连接") }
         if (connection.version.isNotBlank()) Text(connection.version, fontSize = 10.sp, color = Muted)
         }

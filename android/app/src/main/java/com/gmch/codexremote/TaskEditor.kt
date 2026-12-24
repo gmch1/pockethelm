@@ -59,7 +59,7 @@ internal fun ChatComposer(
                 decorationBox = { inner ->
                     Box {
                         if (draft.isEmpty()) Text(when {
-                            draftOnly -> "可以先写草稿…"
+                            draftOnly -> "离线可先写草稿…"
                             canChoose && !preferQueue -> "补充当前任务…"
                             running -> "输入下一条消息…"
                             else -> "输入任务…"
@@ -75,11 +75,11 @@ internal fun ChatComposer(
                 }
                 if (attach == null) Spacer(Modifier.width(8.dp))
                 Text(when {
-                    loading -> "读取草稿中"
+                    loading -> "加载草稿…"
                     !connected -> "离线草稿"
-                    draftOnly -> "草稿只保存在手机上"
+                    draftOnly -> "草稿仅存本机"
                     sending -> "发送中"
-                    pending -> "正在确认是否发出"
+                    pending -> "待确认"
                     running && stopping -> "正在停止"
                     canChoose && !turnReady -> "发送后排队"
                     canChoose && !hasContent -> ""

@@ -36,12 +36,12 @@ internal fun ReviewSheet(state: UiState, vm: RemoteViewModel, close: () -> Unit)
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Row {
-                Text(file?.file?.path ?: "已加载的历史改动", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                if (file != null) TextButton({ selected = null }) { Text("返回文件") }
+                Text(file?.file?.path ?: "历史改动", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                if (file != null) TextButton({ selected = null }) { Text("返回") }
             }
             if (file == null) {
-                Text("按历史记录重建，不代表当前工作区。较早的改动请先加载历史。")
-                if (files.isEmpty()) Text("尚无可重建的文件记录", Modifier.padding(vertical = 12.dp))
+                Text("仅展示已加载消息中的改动，非实时工作区状态。")
+                if (files.isEmpty()) Text("暂无文件改动记录", Modifier.padding(vertical = 12.dp))
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     items(files) { patch ->
                         Column(Modifier.fillMaxWidth().clickable { selected = patch }.padding(vertical = 12.dp)) {
@@ -54,7 +54,7 @@ internal fun ReviewSheet(state: UiState, vm: RemoteViewModel, close: () -> Unit)
                 }
             } else {
                 val valid = file in files && !state.historyCached && !state.editorLoading
-                Text(if (valid) "点击补丁行，追加到草稿后再编辑发送" else "历史内容已变化或尚未同步，请重新选择")
+                Text(if (valid) "点击任意行可引用到输入框" else "内容已变化或尚未同步，请重新打开")
                 TextButton({ wrap = !wrap }) { Text(if (wrap) "关闭自动换行" else "自动换行") }
                 val scroll = rememberScrollState()
                 val lines = remember(file) { file.file.diff.lines() }
@@ -88,7 +88,7 @@ internal fun PlanActions(item: TimelineItem) {
             item.originalLength == 0 && item.text.isNotBlank() && state.selected?.runtime != "active") { Text("准备执行") }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("准备执行这份计划？") },
-        text = { Text("执行计划的指令会放进输入框，你可以修改后再发送。") },
+        text = { Text("确认后会把执行指令填入输入框，修改后再发。") },
         confirmButton = { TextButton({ confirm = false; vm.preparePlan(item) }) { Text("准备") } },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
