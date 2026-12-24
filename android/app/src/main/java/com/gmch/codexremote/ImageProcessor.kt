@@ -36,18 +36,33 @@ class ImageProcessor(private val context: Context) {
         if (sourceMime != null && sourceMime !in ImagePolicy.ALLOWED_SOURCE_MIME)
             return Result.failure(IllegalArgumentException("不支持的图片格式"))
         return runCatching {
-            val source = readBounded(uri)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
-            ImagePolicy.checkSource(bounds.outWidth, bounds.outHeight, source.size.toLong())?.let {
-                throw IllegalArgumentException(it)
+            val (orientation, decoded) = decodeSource(uri)
+            var bitmap: Bitmap = decoded
+            try {
+                bitmap = applyExif(bitmap, orientation)
+                bitmap = flatten(bitmap)
+                bitmap = scaleToCap(bitmap)
+                val encoded = encode(bitmap)
+                ChatAttachment.new(encoded, sourceName)
+            } catch (t: Throwable) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                throw t
             }
-            var bitmap = decodeSampled(source, bounds.outWidth, bounds.outHeight)
-            bitmap = applyExif(bitmap, source)
-            bitmap = flatten(bitmap)
-            bitmap = scaleToCap(bitmap)
-            encode(bitmap).let { ChatAttachment.new(it, sourceName) }
         }
+    }
+
+    private fun decodeSource(uri: Uri): Pair<Int, Bitmap> {
+        val source = readBounded(uri)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+        ImagePolicy.checkSource(bounds.outWidth, bounds.outHeight, source.size.toLong())?.let {
+            throw IllegalArgumentException(it)
+        }
+        val orientation = runCatching {
+            source.inputStream().use { ExifInterface(it) }.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        return orientation to decodeSampled(source, bounds.outWidth, bounds.outHeight)
     }
 
     /** Streams the source into a bounded buffer: the provider's reported size is advisory. */
@@ -78,11 +93,7 @@ class ImageProcessor(private val context: Context) {
     }
 
     /** Rotates/flips per EXIF; strips nothing else — the JPEG re-encode drops all metadata. */
-    private fun applyExif(bitmap: Bitmap, source: ByteArray): Bitmap {
-        val orientation = runCatching {
-            source.inputStream().use { ExifInterface(it) }.getAttributeInt(
-                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    private fun applyExif(bitmap: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
@@ -123,18 +134,19 @@ class ImageProcessor(private val context: Context) {
 
     /** Bounded quality ladder; failure after the last step rejects the image outright. */
     private fun encode(bitmap: Bitmap): ByteArray {
-        var attempt = 0
-        while (true) {
-            val quality = ImagePolicy.qualityAt(attempt)
-                ?: throw IllegalArgumentException("图片压缩后仍超出大小限制")
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            val bytes = out.toByteArray()
-            if (bytes.size <= ImagePolicy.OUTPUT_MAX_BYTES) {
-                bitmap.recycle()
-                return bytes
+        try {
+            var attempt = 0
+            while (true) {
+                val quality = ImagePolicy.qualityAt(attempt)
+                    ?: throw IllegalArgumentException("图片压缩后仍超出大小限制")
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val bytes = out.toByteArray()
+                if (bytes.size <= ImagePolicy.OUTPUT_MAX_BYTES) return bytes
+                attempt++
             }
-            attempt++
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 }

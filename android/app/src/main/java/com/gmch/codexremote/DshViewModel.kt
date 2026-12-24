@@ -64,6 +64,9 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
 
     fun foreground() {
         keepConnection()
+        if (transport?.isWebSessionAlive() == false && mutable.value.connected) {
+            disconnect("网页通道已断开，正在重连…")
+        }
         if (active && reloadEnvironment() && !mutable.value.connected && !manuallyDisconnected) connect()
     }
 
@@ -75,7 +78,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun disconnectManually() { manuallyDisconnected = true; disconnect() }
 
-    private fun disconnect() {
+    private fun disconnect(error: String? = null) {
         generation++
         job?.cancel()
         job = null
@@ -84,8 +87,8 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
         val old = transport
         transport = null
         old?.close()
-        if (old != null) retiringTransport = old
-        mutable.value = DshState()
+        if (old != null && retiringTransport == null) retiringTransport = old
+        mutable.value = DshState(error = error)
     }
 
     fun connect() {
@@ -101,21 +104,34 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                 val next = profile ?: error("请先在连接页扫码配对开发机")
                 require(next.useDeviceKey) { "DeepSeek 需要扫码配对的设备连接" }
                 retiringTransport?.let {
-                    check(it.awaitClosed()) { "旧连接尚未释放，请稍后重连" }
+                    check(it.awaitRetired()) { "旧连接尚未释放，请稍后重连" }
                     retiringTransport = null
                 }
                 ssh.connect(next, vault, "", "", com.gmch.codexremote.engines.BuiltinEndpoints.DshWeb)
                 currentCoroutineContext().ensureActive()
                 prepareWebCookies(vault, next.resumeIdentity)
                 val key = "dsh:webPort:${next.resumeIdentity}"
-                val saved = vault.get(key)?.toIntOrNull() ?: 0
+                val saved = withContext(Dispatchers.IO) { vault.get(key)?.toIntOrNull() ?: 0 }
                 var opening: DshWebProxy? = null
+                val onBroken: () -> Unit = {
+                    viewModelScope.launch {
+                        if (epoch == generation && mutable.value.connected) {
+                            disconnect("网页通道已断开，请重新连接")
+                        }
+                    }
+                }
                 try {
                     val tunnel = withContext(Dispatchers.IO) {
-                        DshWebProxy(saved) { ssh.forwardDshWeb(next, it) }.also { opening = it }
+                        try {
+                            DshWebProxy(saved) { ssh.forwardDshWeb(next, it, onBroken) }
+                        } catch (e: java.net.BindException) {
+                            if (saved == 0) throw e
+                            DshWebProxy(0) { ssh.forwardDshWeb(next, it, onBroken) }
+                        }.also { opening = it }
                     }
                     if (generation != epoch) return@launch
-                    vault.put(key, tunnel.origin.substringAfterLast(':'))
+                    val boundPort = tunnel.origin.substringAfterLast(':')
+                    withContext(Dispatchers.IO) { vault.put(key, boundPort) }
                     proxy = tunnel
                     opening = null
                     mutable.value = DshState(connected = true, webOrigin = tunnel.origin)
@@ -133,7 +149,7 @@ class DshViewModel(app: Application) : AndroidViewModel(app) {
                     ssh.close()
                     if (epoch == generation) {
                         transport = null
-                        retiringTransport = ssh
+                        if (retiringTransport == null) retiringTransport = ssh
                     }
                 }
             }

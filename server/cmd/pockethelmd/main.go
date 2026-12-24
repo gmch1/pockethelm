@@ -66,7 +66,7 @@ func run() error {
 			fmt.Println("PocketHelm 服务已连接 Codex")
 			return nil
 		}
-		go func() { io.Copy(c, os.Stdin); c.Close() }()
+		go func() { _, _ = io.Copy(c, os.Stdin); _ = c.Close() }()
 		_, _ = io.Copy(os.Stdout, c)
 		return nil
 	default:

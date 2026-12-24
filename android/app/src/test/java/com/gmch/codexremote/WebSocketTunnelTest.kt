@@ -50,4 +50,26 @@ class WebSocketTunnelTest {
         val input = object : InputStream() { override fun read() = response!!.read() }
         WebSocketTunnel(input, output).handshake()
     }
+
+    @Test fun bulkWriteAndMultiMessageReadRoundTripAcrossScratchBoundary() {
+        val output = ByteArrayOutputStream()
+        val large = (0 until 70_000).map { ('A' + (it % 26)) }.joinToString("")
+        val tunnel = WebSocketTunnel((frame(1, "one") + frame(1, "two")).inputStream(), output)
+        tunnel.output.write((large + "\n" + "tail\n").toByteArray())
+        val raw = output.toByteArray()
+        // First frame uses 64-bit extended length (255 + 8 bytes length + 4 bytes mask = 14-byte header).
+        assertEquals(255, raw[1].toInt() and 255)
+        val mask1 = raw.copyOfRange(10, 14)
+        val unmasked1 = ByteArray(large.length) { i -> (raw[14 + i].toInt() xor mask1[i and 3].toInt()).toByte() }
+        assertEquals(large, unmasked1.toString(Charsets.UTF_8))
+        // Second frame ("tail") follows immediately at offset 14 + 70_000.
+        val pos2 = 14 + large.length
+        assertEquals(4, raw[pos2 + 1].toInt() and 127)
+        val mask2 = raw.copyOfRange(pos2 + 2, pos2 + 6)
+        val unmasked2 = ByteArray(4) { i -> (raw[pos2 + 6 + i].toInt() xor mask2[i and 3].toInt()).toByte() }
+        assertEquals("tail", unmasked2.toString(Charsets.UTF_8))
+        val reader = tunnel.input.bufferedReader()
+        assertEquals("one", reader.readLine())
+        assertEquals("two", reader.readLine())
+    }
 }

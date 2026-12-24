@@ -51,6 +51,10 @@ private val imageToken = Regex(
     """(?:^|(?<=[\s（(：]))(?:file:///|sandbox:/|/|~/|\./|artifacts/)[^\s()（）<>]+?\.(?:png|jpe?g|webp|gif)(?=$|[\s)），。！,])""",
     RegexOption.IGNORE_CASE
 )
+private val uriFileToken = Regex(
+    """(?:^|(?<=[\s（(：]))(?:file:///|sandbox:/mnt/data/)[^\s()（）<>]+?(?=$|[\s)），。！,])""",
+    RegexOption.IGNORE_CASE
+)
 
 private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
     paths: ReplyImagePaths? = null): List<MarkdownRun> = buildList {
@@ -64,7 +68,7 @@ private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
             }
             val path = destination?.let(paths::resolve)
             if (path != null) {
-                val label = inlineMarkdown(child).joinToString("") { it.text }.trim()
+                val label = if (child is Code) "" else inlineMarkdown(child).joinToString("") { it.text }.trim()
                 add(style.copy(text = label.takeUnless { it == destination || it == path }.orEmpty(), photo = path))
                 return@forEach
             }
@@ -75,18 +79,42 @@ private fun inlineMarkdown(node: Node, style: MarkdownRun = MarkdownRun(""),
             }
             val document = destination?.let(paths::document)
             if (document != null) {
-                add(style.copy(text = inlineMarkdown(child).joinToString("") { it.text }, file = document))
+                val label = if (child is Code) child.literal else inlineMarkdown(child).joinToString("") { it.text }
+                add(style.copy(text = label, code = child is Code || style.code, file = document))
                 return@forEach
             }
             if (child is MdText) {
+                fun emitPlainWithFiles(slice: String) {
+                    var pos = 0
+                    for (match in uriFileToken.findAll(slice)) {
+                        val doc = paths.document(match.value) ?: continue
+                        if (match.range.first > pos) add(style.copy(text = slice.substring(pos, match.range.first)))
+                        add(style.copy(text = match.value, file = doc))
+                        pos = match.range.last + 1
+                    }
+                    if (pos == 0) add(style.copy(text = slice))
+                    else if (pos < slice.length) add(style.copy(text = slice.substring(pos)))
+                }
                 var start = 0
                 for (match in imageToken.findAll(child.literal)) {
                     val file = paths.resolve(match.value) ?: continue
-                    if (match.range.first > start) add(style.copy(text = child.literal.substring(start, match.range.first)))
+                    if (match.range.first > start) emitPlainWithFiles(child.literal.substring(start, match.range.first))
                     add(style.copy(text = "", photo = file))
                     start = match.range.last + 1
                 }
                 if (start > 0) {
+                    if (start < child.literal.length) emitPlainWithFiles(child.literal.substring(start))
+                    return@forEach
+                }
+                var fileMatched = false
+                for (match in uriFileToken.findAll(child.literal)) {
+                    val doc = paths.document(match.value) ?: continue
+                    if (match.range.first > start) add(style.copy(text = child.literal.substring(start, match.range.first)))
+                    add(style.copy(text = match.value, file = doc))
+                    start = match.range.last + 1
+                    fileMatched = true
+                }
+                if (fileMatched) {
                     if (start < child.literal.length) add(style.copy(text = child.literal.substring(start)))
                     return@forEach
                 }

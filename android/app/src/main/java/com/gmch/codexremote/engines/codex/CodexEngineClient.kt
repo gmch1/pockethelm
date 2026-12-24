@@ -23,7 +23,7 @@ internal data class CodexTurnHead(val id: String, val status: String)
 internal data class CodexAttachment(val response: JSONObject, val unmaterialized: Boolean, val session: EngineSessionRef, internal val owner: RpcEndpoint)
 internal data class CodexCreated(override val session: CodexSession, val settings: ModelSettings) : EngineCreatedSession
 internal class CodexEngineClient(override val origin: EngineOrigin, private val rpc: RpcEndpoint,
-    private val root: String) : EngineClient {
+    private val root: String, private val chunkedFileRead: Boolean = false) : EngineClient {
     init { require(origin.engine == "codex") }
     override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, true)
     fun session(id: String) = EngineSessionRef(origin, id)
@@ -343,9 +343,42 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
 
     suspend fun fileInfo(paths: ReplyImagePaths, absolute: String, image: Boolean): RemoteFile {
         require(if (image) paths.allows(absolute) else paths.allowsFile(absolute)) { "文件不在允许的输出目录" }
-        var dir = ""
-        for (part in absolute.drop(1).split('/').dropLast(1)) {
-            dir += "/$part"
+        if (chunkedFileRead) {
+            val rootDir = paths.rootOf(absolute, image)
+            val roots = listOfNotNull(rootDir)
+            require(roots.isNotEmpty() && rootDir != "/") { "文件不在允许的输出目录" }
+            val data = rpc.call("host/fileInfo", obj(
+                "path" to absolute,
+                "allowedRoots" to JSONArray(roots)
+            ), timeout = 12_000)
+            check(data.optBoolean("isFile") && !data.optBoolean("isSymlink", true)) { "文件已移动或不可读取" }
+            return RemoteFile(absolute, data.optLong("sizeBytes", -1), data.optLong("modifiedAtMs", 0))
+        }
+        // Only walk directories from the allowed root down to the file parent so OS-level
+        // ancestor symlinks (e.g. /var -> /private/var, /home -> /mnt/home) do not break access,
+        // while symlinks inside the allowed root or target itself are still strictly rejected.
+        val rootDir = paths.rootOf(absolute, image)
+        val parentDir = absolute.substringBeforeLast('/').ifEmpty { "/" }
+        val toCheck = buildList {
+            if (rootDir != null && rootDir != "/" && (parentDir == rootDir || parentDir.startsWith("$rootDir/"))) {
+                add(rootDir)
+                val rel = parentDir.removePrefix(rootDir).trimStart('/')
+                if (rel.isNotEmpty()) {
+                    var cur = rootDir
+                    for (part in rel.split('/')) {
+                        cur += "/$part"
+                        add(cur)
+                    }
+                }
+            } else if (parentDir != "/") {
+                var cur = ""
+                for (part in parentDir.drop(1).split('/')) {
+                    cur += "/$part"
+                    add(cur)
+                }
+            }
+        }
+        for (dir in toCheck) {
             val metadata = rpc.call("fs/getMetadata", obj("path" to dir), timeout = 8_000)
             check(metadata.optBoolean("isDirectory") && !metadata.optBoolean("isSymlink", true)) { "目录不可用" }
         }
@@ -360,7 +393,9 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
 
     suspend fun readReplyImage(paths: ReplyImagePaths, absolute: String): ByteArray? =
         try {
-            val data = bytes(fileInfo(paths, absolute, true), ImagePolicy.OUTPUT_MAX_BYTES)
+            val file = fileInfo(paths, absolute, true)
+            val data = if (chunkedFileRead) readChunkedBytes(paths, file, ImagePolicy.OUTPUT_MAX_BYTES, true)
+                else bytes(file, ImagePolicy.OUTPUT_MAX_BYTES)
             val expected = paths.exportDigest(absolute)
             if (data == null || expected == null) data else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 val actual = java.security.MessageDigest.getInstance("SHA-256").digest(data)
@@ -372,17 +407,91 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         catch (_: IllegalStateException) { null }
 
     private suspend fun readImageFile(absolute: String): ByteArray? =
-        try { bytes(metadata(absolute), ImagePolicy.OUTPUT_MAX_BYTES) }
+        try {
+            val info = metadata(absolute)
+            if (info.size !in 1..ImagePolicy.OUTPUT_MAX_BYTES) null
+            else bytes(info, ImagePolicy.OUTPUT_MAX_BYTES)
+        }
         catch (e: CancellationException) { throw e }
         catch (_: IllegalStateException) { null }
 
     internal suspend fun bytes(file: RemoteFile, limit: Long): ByteArray? {
-        if (file.size !in 1..limit) return null
+        if (file.size !in 0..limit) return null
+        if (file.size == 0L) return ByteArray(0)
         val data = rpc.call("fs/readFile", obj("path" to file.path), timeout = 45_000).string("dataBase64")
         if (data.length > ((file.size + 2) / 3) * 4) return null
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             java.util.Base64.getDecoder().decode(data).takeIf { it.size.toLong() == file.size }
         }
+    }
+
+    internal suspend fun readChunkedBytes(paths: ReplyImagePaths, file: RemoteFile, limit: Long, image: Boolean): ByteArray? {
+        if (file.size !in 0..limit) return null
+        if (file.size == 0L) return ByteArray(0)
+        val rootDir = paths.rootOf(file.path, image) ?: return null
+        if (rootDir == "/") return null
+        val out = java.io.ByteArrayOutputStream(file.size.toInt())
+        val roots = JSONArray(listOf(rootDir))
+        var offset = 0L
+        while (offset < file.size) {
+            val chunk = rpc.call("host/readFileChunk", obj(
+                "path" to file.path, "offset" to offset, "limit" to CHUNK_BYTES, "allowedRoots" to roots
+            ), timeout = 30_000)
+            if (chunk.optLong("sizeBytes", file.size) != file.size ||
+                chunk.optLong("modifiedAtMs", file.modified) != file.modified) {
+                return null
+            }
+            val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                java.util.Base64.getDecoder().decode(chunk.string("dataBase64"))
+            }
+            if (decoded.isEmpty()) break
+            if (out.size().toLong() + decoded.size > limit) return null
+            out.write(decoded)
+            offset += decoded.size
+            if (chunk.optBoolean("eof")) break
+        }
+        return out.toByteArray().takeIf { it.size.toLong() == file.size }
+    }
+
+    /** Stream file directly to a local file in bounded chunks when host supports it, keeping heap flat. */
+    suspend fun downloadToFile(paths: ReplyImagePaths, file: RemoteFile, target: java.io.File, limit: Long, image: Boolean) {
+        require(file.size in 0..limit) { "文件超过大小限制" }
+        if (file.size == 0L) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { target.writeBytes(ByteArray(0)) }
+            return
+        }
+        if (!chunkedFileRead) {
+            val data = bytes(file, limit) ?: error("文件超限或内容已变化")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { target.writeBytes(data) }
+            return
+        }
+        val rootDir = paths.rootOf(file.path, image)
+        require(rootDir != null && rootDir != "/") { "文件不在允许的输出目录" }
+        val roots = JSONArray(listOf(rootDir))
+        var offset = 0L
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            java.io.FileOutputStream(target).use { out ->
+                while (true) {
+                    val chunk = rpc.call("host/readFileChunk", obj(
+                        "path" to file.path, "offset" to offset, "limit" to CHUNK_BYTES, "allowedRoots" to roots
+                    ), timeout = 30_000)
+                    check(chunk.optLong("sizeBytes", file.size) == file.size &&
+                        chunk.optLong("modifiedAtMs", file.modified) == file.modified) { "文件已更新，请重新打开" }
+                    val decoded = java.util.Base64.getDecoder().decode(chunk.string("dataBase64"))
+                    if (decoded.isEmpty()) break
+                    offset += decoded.size
+                    check(offset <= limit) { "文件超过大小限制" }
+                    out.write(decoded)
+                    if (chunk.optBoolean("eof")) break
+                }
+                check(offset == file.size) { "文件已更新，请重新打开" }
+                out.fd.sync()
+            }
+        }
+    }
+
+    companion object {
+        private const val CHUNK_BYTES = 512 * 1024L
     }
 
     suspend fun upload(image: ChatAttachment): String {

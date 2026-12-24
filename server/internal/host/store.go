@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
@@ -29,11 +30,13 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS inbox(
    id TEXT PRIMARY KEY, thread TEXT NOT NULL, client TEXT NOT NULL, hash BLOB NOT NULL, payload BLOB NOT NULL,
    pos INTEGER NOT NULL, rev INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'waiting',
+   done_at INTEGER NOT NULL DEFAULT 0,
    UNIQUE(thread,client)
  );
  CREATE INDEX IF NOT EXISTS by_thread ON inbox(thread,pos);
  CREATE TABLE IF NOT EXISTS heads(thread TEXT PRIMARY KEY,seq INTEGER NOT NULL,stamp BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS receipts(thread TEXT NOT NULL,client TEXT NOT NULL,hash BLOB NOT NULL,result BLOB,
+   done_at INTEGER NOT NULL DEFAULT 0,
    PRIMARY KEY(thread,client));
  UPDATE inbox SET state='unknown',rev=rev+1 WHERE state='dispatching';
  `)
@@ -41,7 +44,25 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db}, nil
+	// Migrate pre-existing databases safely.
+	_, _ = db.Exec(`ALTER TABLE inbox ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE receipts ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0`)
+	store := &Store{db}
+	store.Prune()
+	return store, nil
+}
+
+// Prune bounds historical completed rows older than 7 days so SQLite does not
+// grow without limit while preserving idempotency for recent retries.
+func (s *Store) Prune() {
+	const keep = 500
+	cutoff := time.Now().Unix() - 7*86400
+	_, _ = s.db.Exec(`DELETE FROM inbox WHERE state='done' AND done_at > 0 AND done_at < ? AND rowid NOT IN (
+		SELECT rowid FROM inbox WHERE state='done' ORDER BY done_at DESC, rowid DESC LIMIT ?
+	)`, cutoff, keep)
+	_, _ = s.db.Exec(`DELETE FROM receipts WHERE result IS NOT NULL AND done_at > 0 AND done_at < ? AND rowid NOT IN (
+		SELECT rowid FROM receipts WHERE result IS NOT NULL ORDER BY done_at DESC, rowid DESC LIMIT ?
+	)`, cutoff, keep)
 }
 func (s *Store) Close() error { return s.db.Close() }
 
@@ -236,7 +257,11 @@ type execer interface {
 }
 
 func finish(q execer, id, from, to string) error {
-	result, err := q.Exec("UPDATE inbox SET state=?,rev=rev+1,payload=CASE WHEN ?='done' THEN '{}' ELSE payload END WHERE id=? AND state=?", to, to, id, from)
+	now := int64(0)
+	if to == "done" {
+		now = time.Now().Unix()
+	}
+	result, err := q.Exec("UPDATE inbox SET state=?,rev=rev+1,done_at=CASE WHEN ?='done' THEN ? ELSE done_at END,payload=CASE WHEN ?='done' THEN '{}' ELSE payload END WHERE id=? AND state=?", to, to, now, to, id, from)
 	if err != nil {
 		return err
 	}
@@ -311,26 +336,6 @@ func (s *Store) once(method string, p Object, send func() (Object, error)) (Obje
 		}
 		return nil, err
 	}
-	_, err = s.db.Exec("UPDATE receipts SET result=? WHERE thread=? AND client=?", encode(result), t, c)
+	_, err = s.db.Exec("UPDATE receipts SET result=?,done_at=? WHERE thread=? AND client=?", encode(result), time.Now().Unix(), t, c)
 	return result, err
-}
-
-// Only the digest of the latest window is retained here. Native Codex owns history.
-func (s *Store) observe(t string, window Object) (seq int64, changed bool, err error) {
-	stamp := signature("head", window)
-	err = s.change(func(tx *sql.Tx) error {
-		var prior []byte
-		e := tx.QueryRow("SELECT seq,stamp FROM heads WHERE thread=?", t).Scan(&seq, &prior)
-		if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return e
-		}
-		changed = !bytes.Equal(stamp, prior)
-		if !changed {
-			return nil
-		}
-		seq++
-		_, e = tx.Exec("INSERT OR REPLACE INTO heads(thread,seq,stamp) VALUES(?,?,?)", t, seq, stamp)
-		return e
-	})
-	return
 }

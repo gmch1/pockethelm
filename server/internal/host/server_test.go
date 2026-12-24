@@ -3,6 +3,7 @@ package host
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -353,5 +354,223 @@ func TestPausedAfterRejectRequiresExplicitResume(t *testing.T) {
 	s.poll(t.Context(), "t", false)
 	if fmt.Sprint(f.calls) != "[turn/steer thread/queue/add]" {
 		t.Fatal(f.calls)
+	}
+}
+
+func TestHostChunkedFileReadAndSecurityBoundaries(t *testing.T) {
+	s, _ := prepare(t)
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real-root")
+	if err := os.MkdirAll(realRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an OS-level symlink ancestor (like /var -> /private/var or /home -> /mnt/home).
+	linkRoot := filepath.Join(base, "link-root")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	content := make([]byte, 700*1024)
+	for i := range content {
+		content[i] = byte(i % 251)
+	}
+	target := filepath.Join(linkRoot, "report.bin")
+	if err := os.WriteFile(filepath.Join(realRoot, "report.bin"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// File outside allowedRoot via project-internal symlink must be rejected.
+	outside := filepath.Join(base, "secret.txt")
+	_ = os.WriteFile(outside, []byte("secret"), 0o600)
+	escape := filepath.Join(realRoot, "escape.txt")
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := s.route(t.Context(), "host/fileInfo", Object{
+		"path":         target,
+		"allowedRoots": []any{linkRoot},
+	})
+	if err != nil {
+		t.Fatalf("host/fileInfo failed across ancestor symlink: %v", err)
+	}
+	if fmt.Sprint(info["sizeBytes"]) != fmt.Sprint(len(content)) {
+		t.Fatalf("unexpected size: %v", info)
+	}
+	if _, err := s.route(t.Context(), "host/fileInfo", Object{
+		"path":         filepath.Join(linkRoot, "escape.txt"),
+		"allowedRoots": []any{linkRoot},
+	}); err == nil {
+		t.Fatal("symlink escape should be rejected")
+	}
+
+	var assembled []byte
+	offset := int64(0)
+	for {
+		chunk, err := s.route(t.Context(), "host/readFileChunk", Object{
+			"path":         target,
+			"offset":       offset,
+			"limit":        256 * 1024,
+			"allowedRoots": []any{linkRoot},
+		})
+		if err != nil {
+			t.Fatalf("chunk read failed at %d: %v", offset, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(realRoot, "report.bin"))
+		_ = raw
+		b64 := str(chunk["dataBase64"])
+		dec, err := decodeBase64(b64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assembled = append(assembled, dec...)
+		offset += int64(len(dec))
+		if chunk["eof"] == true {
+			break
+		}
+	}
+	if string(assembled) != string(content) {
+		t.Fatalf("chunked read mismatch: got %d bytes want %d", len(assembled), len(content))
+	}
+
+	// fs/writeFile & fs/remove must reject arbitrary host paths; host/fileInfo must reject empty or "/" roots.
+	if _, err := s.route(t.Context(), "host/fileInfo", Object{"path": target, "allowedRoots": []any{}}); err == nil {
+		t.Fatal("empty allowedRoots must be rejected")
+	}
+	if _, err := s.route(t.Context(), "host/fileInfo", Object{"path": target, "allowedRoots": []any{"/"}}); err == nil {
+		t.Fatal("root '/' allowedRoots must be rejected")
+	}
+	if _, err := s.route(t.Context(), "fs/readFile", Object{"path": "/dev/zero"}); err == nil {
+		t.Fatal("non-regular /dev/zero must be rejected")
+	}
+	if _, err := s.route(t.Context(), "fs/writeFile", Object{"path": "/etc/evil", "dataBase64": "QQ=="}); err == nil {
+		t.Fatal("arbitrary fs/writeFile must be rejected")
+	}
+	if _, err := s.route(t.Context(), "fs/remove", Object{"path": outside}); err == nil {
+		t.Fatal("arbitrary fs/remove must be rejected")
+	}
+}
+
+func decodeBase64(s string) ([]byte, error) {
+	return base64.StdEncoding.DecodeString(s)
+}
+
+type pagedFake struct {
+	fake
+	readErr error
+	pages   map[string]Object
+}
+
+func (f *pagedFake) Call(ctx context.Context, m string, p Object) (Object, error) {
+	if m == "thread/list" && f.readErr != nil {
+		return nil, f.readErr
+	}
+	if m == "thread/items/list" && f.pages != nil {
+		if page, ok := f.pages[str(p["cursor"])]; ok {
+			return page, nil
+		}
+	}
+	return f.fake.Call(ctx, m, p)
+}
+
+func TestReadOnlyTimeoutReturnsRpcErrorWithoutClosingConnection(t *testing.T) {
+	db, err := OpenStore(filepath.Join(t.TempDir(), "ro.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pf := &pagedFake{fake: fake{active: false, text: "ok"}, readErr: context.DeadlineExceeded}
+	s := New(db, pf)
+	left, right := net.Pipe()
+	defer left.Close()
+	_ = left.SetDeadline(time.Now().Add(3 * time.Second))
+	go s.Serve(t.Context(), right)
+	scan := bufio.NewScanner(left)
+	recv := func() Object {
+		t.Helper()
+		if !scan.Scan() {
+			t.Fatalf("connection closed unexpectedly: %v", scan.Err())
+		}
+		o, e := decode(scan.Bytes())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return o
+	}
+	fmt.Fprintln(left, `{"id":1,"method":"initialize"}`)
+	initAck := recv()
+	if object(object(initAck["result"])["capabilities"])["chunkedFileRead"] != true {
+		t.Fatalf("missing chunkedFileRead capability: %v", initAck)
+	}
+	fmt.Fprintln(left, `{"id":2,"method":"thread/list","params":{}}`)
+	errResp := recv()
+	if object(errResp["error"]) == nil {
+		t.Fatalf("expected JSON-RPC error for read-only failure, got %v", errResp)
+	}
+	// Connection must remain alive for subsequent calls!
+	pf.readErr = nil
+	fmt.Fprintln(left, `{"id":3,"method":"thread/list","params":{}}`)
+	okResp := recv()
+	if object(okResp["result"]) == nil {
+		t.Fatalf("expected healthy response after read-only error, got %v", okResp)
+	}
+}
+
+func TestNotifyFiltersItemDeltasByFollowedThread(t *testing.T) {
+	s, _ := prepare(t)
+	left, right := net.Pipe()
+	defer left.Close()
+	_ = left.SetDeadline(time.Now().Add(3 * time.Second))
+	go s.Serve(t.Context(), right)
+	scan := bufio.NewScanner(left)
+	recv := func() Object {
+		t.Helper()
+		if !scan.Scan() {
+			t.Fatal(scan.Err())
+		}
+		o, e := decode(scan.Bytes())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return o
+	}
+	fmt.Fprintln(left, `{"id":1,"method":"initialize"}`)
+	recv()
+	fmt.Fprintln(left, `{"id":2,"method":"session.follow","params":{"threadId":"t1"}}`)
+	recv()
+	// Delta for another thread t2 must be filtered out; delta for t1 must arrive.
+	s.Notify(Object{"method": "item/agentMessage/delta", "params": Object{"threadId": "t2", "itemId": "x", "delta": "noise"}})
+	s.Notify(Object{"method": "item/agentMessage/delta", "params": Object{"threadId": "t1", "itemId": "y", "delta": "wanted"}})
+	got := recv()
+	if str(object(got["params"])["threadId"]) != "t1" {
+		t.Fatalf("expected only t1 delta, got %v", got)
+	}
+}
+
+func TestUnknownQueueConfirmedAcrossPages(t *testing.T) {
+	db, err := OpenStore(filepath.Join(t.TempDir(), "pages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pf := &pagedFake{
+		fake: fake{active: false, text: "many"},
+		pages: map[string]Object{
+			"": {
+				"data":       []any{Object{"turnId": "run", "item": Object{"type": "agentMessage", "id": "m1", "text": "reply"}}},
+				"nextCursor": "p2",
+			},
+			"p2": {
+				"data": []any{Object{"turnId": "run", "item": Object{"type": "userMessage", "id": "u1", "clientId": "A"}}},
+			},
+		},
+	}
+	s := New(db, pf)
+	b := enqueue(t, s, "A")
+	pf.refusal = errors.New("lost")
+	_, _ = s.route(t.Context(), "queue.promote", b)
+	pf.refusal = nil
+	s.poll(t.Context(), "t", false)
+	rows, err := load(db.db, "t")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("expected unknown row confirmed across page 2, got rows=%v err=%v", rows, err)
 	}
 }

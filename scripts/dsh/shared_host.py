@@ -12,7 +12,7 @@ import struct
 import sys
 import uuid
 
-LIMIT = 16 * 1024 * 1024
+LIMIT = 32 * 1024 * 1024
 
 
 def holds_lock(pid, home, sid):

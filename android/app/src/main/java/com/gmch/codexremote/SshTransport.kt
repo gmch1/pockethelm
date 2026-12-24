@@ -29,17 +29,21 @@ class SshTransport : Closeable {
     @Volatile private var connector: Deferred<Unit>? = null
     @Volatile private var connectionIdentity = ""
     @Volatile private var cleanupSucceeded = false
+    @Volatile private var retiredAtMs = 0L
     private val closeStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     private val closed = CompletableDeferred<Boolean>()
+    fun isRetirementExpired(): Boolean = retiredAtMs > 0L && System.currentTimeMillis() - retiredAtMs > 30_000L
     suspend fun awaitClosed(): Boolean = withTimeoutOrNull(3_000) {
         val cleaned = closed.await()
         connector?.join()
         cleaned
     } ?: false
+    suspend fun awaitRetired(): Boolean = isRetirementExpired() || awaitClosed() || isRetirementExpired()
 
     private val sessions = mutableListOf<Session>()
     @Volatile private var webSession: Session? = null
     internal fun webChannel(): ChannelExec = checkNotNull(webSession).openChannel("exec") as ChannelExec
+    internal fun isWebSessionAlive(): Boolean = !closing && webSession?.isConnected == true
     private var channel: ChannelExec? = null
     private val clients = mutableListOf<JSch>()
     @Volatile private var closing = false
@@ -54,7 +58,7 @@ class SshTransport : Closeable {
         check(connector == null && !closing) { "连接已关闭" }
         connectionIdentity = "${profile.resumeIdentity}|${endpoint.id}"
         retiring.filter { it !== this && it.connectionIdentity == connectionIdentity }.forEach {
-            check(it.awaitClosed()) { "旧连接尚未释放，请稍后重连或重启 App" }
+            check(it.awaitRetired()) { "旧连接尚未释放，请稍后重连或重启 App" }
             retiring.remove(it)
         }
         val budget = minOf(45_000L, currentCoroutineContext()[RecoveryDeadline]?.remainingMillis() ?: 45_000L)
@@ -171,6 +175,7 @@ class SshTransport : Closeable {
     override fun close() {
         closing = true
         if (!closeStarted.compareAndSet(false, true)) return
+        retiredAtMs = System.currentTimeMillis()
         if (connectionIdentity.isNotBlank()) retiring.add(this)
         connector?.cancel()
         Thread({
@@ -178,7 +183,7 @@ class SshTransport : Closeable {
             try {
                 if (runCatching { channel?.disconnect() }.isFailure) cleaned = false
                 val previous = synchronized(sessions) { sessions.toList().also { sessions.clear() } }
-                previous.asReversed().forEach { if (runCatching { it.disconnect() }.isFailure || it.isConnected) cleaned = false }
+                previous.asReversed().forEach { if (runCatching { it.disconnect() }.isFailure) cleaned = false }
                 val identities = synchronized(clients) { clients.toList().also { clients.clear() } }
                 identities.forEach { if (runCatching { it.removeAllIdentity() }.isFailure) cleaned = false }
             } finally {

@@ -155,7 +155,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             vm.photoLoader()
         }
         val paths = remember(state.profile.root, session.cwd) { ReplyImagePaths(state.profile.root, session.cwd) }
-        val replyLoad = remember(paths, loadPhoto, state.lastSync) { vm.photoLoader(paths) }
+        val replyLoad = remember(paths, loadPhoto) { vm.photoLoader(paths) }
         val rows = remember(state.items, state.outgoing, state.queue) {
             codexRows(state.items, state.outgoing, state.queue)
         }

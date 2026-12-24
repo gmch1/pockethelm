@@ -19,8 +19,8 @@ internal val LocalCodexContent = staticCompositionLocalOf<RemoteViewModel?> { nu
 internal data class RemoteFile(val path: String, val size: Long, val modified: Long) {
     val name get() = path.substringAfterLast('/')
     val version get() = "$modified:$size:$path"
-    val text get() = name.substringAfterLast('.').lowercase() in ReplyImagePaths.textTypes
-    val downloadable get() = size in 1..MAX_FILE
+    val text get() = ReplyImagePaths.isTextFile(name)
+    val downloadable get() = size in 0..MAX_FILE
     companion object { const val MAX_FILE = 20L * 1024 * 1024 }
 }
 
@@ -42,13 +42,17 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
     var status by remember(path) { mutableStateOf("正在读取文件信息…") }
     var busy by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf<String?>(null) }
+    var staged by remember { mutableStateOf<java.io.File?>(null) }
     val owner = remember(path) { vm.attachmentScope() }
-    fun runTask(action: suspend () -> Unit) {
+    DisposableEffect(Unit) {
+        onDispose { staged?.delete(); staged = null }
+    }
+    fun runTask(checkScope: Boolean = true, action: suspend () -> Unit) {
         if (busy) return
         busy = true
         scope.launch {
             try {
-                check(vm.attachmentScope() == owner) { "连接已变化，请重新打开" }
+                if (checkScope) check(vm.attachmentScope() == owner) { "连接已变化，请重新打开" }
                 action()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status = e.message ?: "读取失败" }
@@ -59,18 +63,33 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
         runTask {
             val file = vm.fileInfo(path)
             info = file
-            status = if (file.downloadable) "${file.size} 字节 · 保存在开发机" else "文件为空或超过 20 MiB，无法直接保存"
+            status = if (file.downloadable) "${file.size} 字节 · 保存在开发机" else "文件超过 20 MiB，无法直接保存"
         }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val file = info
-        if (uri != null && file != null) runTask {
-            status = "正在保存…"
-            val data = vm.readFile(file, RemoteFile.MAX_FILE)
-            withContext(Dispatchers.IO) {
-                checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
+        val local = staged
+        staged = null
+        if (uri == null) {
+            local?.delete()
+            if (local != null) status = "已取消保存"
+            return@rememberLauncherForActivityResult
+        }
+        if (local == null || !local.exists()) {
+            status = "临时文件已失效，请重新保存"
+            return@rememberLauncherForActivityResult
+        }
+        runTask(checkScope = false) {
+            try {
+                status = "正在写入手机存储…"
+                withContext(Dispatchers.IO) {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { out ->
+                        local.inputStream().use { it.copyTo(out, 65536) }
+                    }
+                }
+                status = "文件已保存"
+            } finally {
+                local.delete()
             }
-            status = "文件已保存"
         }
     }
     AlertDialog(onDismissRequest = { if (!busy) close() },
@@ -80,13 +99,34 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
                 SelectionContainer { Text(path, style = MaterialTheme.typography.bodySmall) }
                 Text(status)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                info?.takeIf { it.text && it.size in 1..1_048_576 }?.let { file ->
+                info?.takeIf { it.text && it.size in 0..1_048_576 }?.let { file ->
                     TextButton({ runTask { text = vm.readFile(file, 1_048_576).toString(Charsets.UTF_8) } },
                         enabled = !busy) { Text("预览文本") }
                 }
             }
         },
-        confirmButton = { TextButton({ info?.let { save.launch(it.name) } }, enabled = info?.downloadable == true && !busy) { Text("保存到手机") } },
+        confirmButton = {
+            TextButton({
+                val file = info ?: return@TextButton
+                runTask {
+                    status = "正在从开发机下载…"
+                    staged?.delete()
+                    val temp = withContext(Dispatchers.IO) {
+                        java.io.File.createTempFile("pockethelm-dl-", ".tmp", context.cacheDir)
+                    }
+                    try {
+                        vm.downloadFileToLocal(file, temp, RemoteFile.MAX_FILE)
+                        staged = temp
+                        status = "下载完成，请选择保存位置…"
+                        save.launch(file.name)
+                    } catch (e: Throwable) {
+                        if (staged === temp) staged = null
+                        temp.delete()
+                        throw e
+                    }
+                }
+            }, enabled = info?.downloadable == true && !busy) { Text("保存到手机") }
+        },
         dismissButton = { TextButton(close) { Text(if (busy) "取消" else "关闭") } })
     text?.let { TextReader(it, "文本预览") { text = null } }
 }

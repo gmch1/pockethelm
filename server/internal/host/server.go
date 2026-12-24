@@ -2,16 +2,30 @@ package host
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
-const Version = 1
+const (
+	Version        = 1
+	maxFileBytes   = 20 << 20
+	maxChunkBytes  = 512 << 10
+	maxWriteBase64 = 16 << 20
+	maxPending     = 64
+)
 
 // Methods still consumed by the existing Codex UI. Clients cannot invoke an
 // arbitrary upstream method through this transport.
@@ -28,96 +42,274 @@ var forwarded = func() map[string]bool {
 	return allowed
 }()
 
+var readOnlyMethods = func() map[string]bool {
+	ro := map[string]bool{}
+	for _, m := range strings.Fields(`
+ account/rateLimits/read model/list skills/list fs/getMetadata fs/readDirectory fs/readFile
+ thread/list thread/search thread/read thread/items/list thread/items/read thread/turns/list
+ thread/queue/list host/fileInfo host/readFileChunk
+ `) {
+		ro[m] = true
+	}
+	return ro
+}()
+
+type peerState struct {
+	thread   string
+	followed bool
+}
+
+type headState struct {
+	seq   int64
+	stamp []byte
+}
+
 type Server struct {
-	db      *Store
-	engine  Engine
-	mu      sync.Mutex
-	peers   map[*peer]string
-	pending map[string]Object
-	locks   [64]sync.Mutex
-	active  map[string]bool
+	db           *Store
+	engine       Engine
+	mu           sync.Mutex
+	peers        map[*peer]*peerState
+	pending      map[string]Object
+	pendingOrder []string
+	answering    map[string]bool
+	heads        map[string]headState
+	threadEpoch  map[string]uint64
+	locks        [64]sync.Mutex
+	active       map[string]bool
 }
 
 func New(db *Store, engine Engine) *Server {
-	return &Server{db: db, engine: engine, peers: map[*peer]string{}, pending: map[string]Object{}, active: map[string]bool{}}
+	return &Server{
+		db:          db,
+		engine:      engine,
+		peers:       map[*peer]*peerState{},
+		pending:     map[string]Object{},
+		answering:   map[string]bool{},
+		heads:       map[string]headState{},
+		threadEpoch: map[string]uint64{},
+		active:      map[string]bool{},
+	}
 }
 
 type peer struct {
 	conn net.Conn
+	resp chan []byte
 	out  chan []byte
 	done chan struct{}
 	once sync.Once
 }
 
 func (c *peer) close() { c.once.Do(func() { close(c.done); c.conn.Close() }) }
-func (c *peer) push(msg Object) {
+
+func (c *peer) pushResp(msg Object) {
 	b := encode(msg)
 	if len(b) > MaxFrame {
 		c.close()
 		return
 	}
+	frame := append(b, '\n')
 	select {
-	case c.out <- append(b, '\n'):
+	case c.resp <- frame:
 	case <-c.done:
 	default:
-		c.close()
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case c.resp <- frame:
+		case <-c.done:
+		case <-timer.C:
+			c.close()
+		}
 	}
 }
+
+func (c *peer) pushRawEvent(frame []byte, droppable bool) {
+	if len(frame)-1 > MaxFrame {
+		c.close()
+		return
+	}
+	select {
+	case c.out <- frame:
+	case <-c.done:
+	default:
+		if !droppable {
+			c.close()
+		}
+	}
+}
+
+func (c *peer) writeFrame(data []byte) error {
+	timeout := 15 * time.Second
+	if scaled := time.Duration(len(data)/(32*1024)) * time.Second; scaled > timeout {
+		timeout = scaled
+	}
+	if timeout > 90*time.Second {
+		timeout = 90 * time.Second
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	_, err := c.conn.Write(data)
+	return err
+}
+
 func (c *peer) write() {
 	defer c.close()
 	for {
+		// Always prioritize RPC responses over streaming notifications.
 		select {
 		case <-c.done:
 			return
+		case data := <-c.resp:
+			if c.writeFrame(data) != nil {
+				return
+			}
+			continue
+		default:
+		}
+		select {
+		case <-c.done:
+			return
+		case data := <-c.resp:
+			if c.writeFrame(data) != nil {
+				return
+			}
 		case data := <-c.out:
-			c.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if _, err := c.conn.Write(data); err != nil {
+			if c.writeFrame(data) != nil {
 				return
 			}
 		}
 	}
 }
 
-// Expose engine requests to all attached phones. The first answer consumes
-// the request. The native connection generation is the lifetime of this Server.
-func (s *Server) Notify(msg Object) {
+func (s *Server) deletePendingLocked(key string) {
+	delete(s.pending, key)
+	delete(s.answering, key)
+	for i, k := range s.pendingOrder {
+		if k == key {
+			s.pendingOrder = append(s.pendingOrder[:i], s.pendingOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+func (s *Server) addPendingLocked(key string, msg Object) {
+	if _, exists := s.pending[key]; !exists {
+		s.pendingOrder = append(s.pendingOrder, key)
+	}
+	s.pending[key] = msg
+	for len(s.pendingOrder) > maxPending {
+		oldest := s.pendingOrder[0]
+		s.pendingOrder = s.pendingOrder[1:]
+		delete(s.pending, oldest)
+		delete(s.answering, oldest)
+	}
+}
+
+func (s *Server) observeHead(t string, window Object) (int64, bool) {
+	stamp := signature("head", window)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	method, p := str(msg["method"]), object(msg["params"])
-	if id := msg["id"]; id != nil {
-		s.pending[string(encode(id))] = msg
+	prev := s.heads[t]
+	if bytes.Equal(prev.stamp, stamp) {
+		return prev.seq, false
 	}
-	if method == "serverRequest/resolved" {
-		delete(s.pending, string(encode(p["requestId"])))
-	}
-	if method == "turn/completed" {
-		turn := str(object(p["turn"])["id"])
-		for key, event := range s.pending {
-			q := object(event["params"])
-			if turn != "" && str(q["turnId"]) == turn && str(q["threadId"]) == str(p["threadId"]) {
-				delete(s.pending, key)
+	next := headState{seq: prev.seq + 1, stamp: stamp}
+	s.heads[t] = next
+	if len(s.heads) > 512 {
+		watched := map[string]bool{t: true}
+		for _, st := range s.peers {
+			if st.thread != "" {
+				watched[st.thread] = true
+			}
+		}
+		for k := range s.heads {
+			if !watched[k] {
+				delete(s.heads, k)
+				break
 			}
 		}
 	}
-	for c := range s.peers {
-		c.push(msg)
-	}
+	return next.seq, true
 }
+
+// Expose engine requests to all attached phones. The first answer consumes
+// the request. The native connection generation is the lifetime of this Server.
+func (s *Server) Notify(msg Object) {
+	raw := append(encode(msg), '\n')
+	method, p := str(msg["method"]), object(msg["params"])
+	threadId := str(p["threadId"])
+	isRequest := msg["id"] != nil
+	itemScoped := !isRequest && threadId != "" && strings.HasPrefix(method, "item/")
+	droppable := itemScoped && (strings.HasSuffix(method, "/delta") || strings.HasSuffix(method, "Delta") || strings.HasSuffix(method, "/progress"))
+
+	// Encode outside s.mu, but perform non-blocking enqueue under s.mu so causal
+	// order (e.g. request before serverRequest/resolved) is strictly preserved.
+	s.mu.Lock()
+	if isRequest {
+		s.addPendingLocked(string(encode(msg["id"])), msg)
+	}
+	if method == "serverRequest/resolved" {
+		s.deletePendingLocked(string(encode(p["requestId"])))
+	}
+	if method == "turn/completed" || method == "turn/failed" || method == "turn/aborted" {
+		turn := str(object(p["turn"])["id"])
+		if turn == "" {
+			turn = str(p["turnId"])
+		}
+		for key, event := range s.pending {
+			q := object(event["params"])
+			if turn != "" && str(q["turnId"]) == turn && str(q["threadId"]) == threadId {
+				s.deletePendingLocked(key)
+			}
+		}
+	}
+	if (method == "thread/closed" || method == "thread/archived") && threadId != "" {
+		for key, event := range s.pending {
+			q := object(event["params"])
+			if str(q["threadId"]) == threadId {
+				s.deletePendingLocked(key)
+			}
+		}
+	}
+	for c, st := range s.peers {
+		if itemScoped && st.followed && st.thread != threadId {
+			continue
+		}
+		c.pushRawEvent(raw, droppable)
+	}
+	s.mu.Unlock()
+}
+
 func (s *Server) answer(msg Object) {
 	k := string(encode(msg["id"]))
 	s.mu.Lock()
 	req := s.pending[k]
-	delete(s.pending, k)
-	s.mu.Unlock()
-	if req != nil {
-		if err := s.engine.Respond(Object{"id": req["id"], "result": msg["result"]}); err != nil {
-			return
-		}
-		s.Notify(Object{"method": "serverRequest/resolved", "params": Object{"requestId": req["id"], "threadId": object(req["params"])["threadId"]}})
+	if req == nil || s.answering[k] {
+		s.mu.Unlock()
+		return
 	}
+	s.answering[k] = true
+	s.mu.Unlock()
+
+	reply := Object{"id": req["id"]}
+	if msg["error"] != nil {
+		reply["error"] = msg["error"]
+	} else {
+		reply["result"] = msg["result"]
+	}
+	if err := s.engine.Respond(reply); err != nil {
+		s.mu.Lock()
+		delete(s.answering, k)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	s.deletePendingLocked(k)
+	s.mu.Unlock()
+	s.Notify(Object{"method": "serverRequest/resolved", "params": Object{"requestId": req["id"], "threadId": object(req["params"])["threadId"]}})
 }
+
 func (s *Server) Serve(ctx context.Context, conn net.Conn) {
-	c := &peer{conn: conn, out: make(chan []byte, 64), done: make(chan struct{})}
+	c := &peer{conn: conn, resp: make(chan []byte, 64), out: make(chan []byte, 256), done: make(chan struct{})}
 	defer func() { s.mu.Lock(); delete(s.peers, c); s.mu.Unlock(); c.close() }()
 	go c.write()
 	go func() {
@@ -142,18 +334,36 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			if method != "initialize" || id == nil {
 				return
 			}
-			c.push(Object{"id": id, "result": Object{"userAgent": "PocketHelm Host v1", "pockethelm": Version}})
+			c.pushResp(Object{"id": id, "result": Object{
+				"userAgent":    "PocketHelm Host v1",
+				"pockethelm":   Version,
+				"capabilities": Object{"chunkedFileRead": true},
+			}})
 			ready = true
 			s.mu.Lock()
-			s.peers[c] = ""
-			for _, r := range s.pending {
-				c.push(r)
+			s.peers[c] = &peerState{}
+			for _, k := range s.pendingOrder {
+				if r := s.pending[k]; r != nil {
+					c.pushRawEvent(append(encode(r), '\n'), false)
+				}
 			}
 			s.mu.Unlock()
 			continue
 		}
-		if method == "" && id != nil && m["result"] != nil {
-			s.answer(m)
+		_, hasResult := m["result"]
+		_, hasError := m["error"]
+		if method == "" && id != nil && (hasResult || hasError) {
+			select {
+			case slots <- struct{}{}:
+				go func(msg Object) {
+					defer func() { <-slots }()
+					s.answer(msg)
+				}(m)
+			case <-ctx.Done():
+				return
+			case <-c.done:
+				return
+			}
 			continue
 		}
 		if id == nil {
@@ -164,10 +374,14 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			p = Object{}
 		}
 		if method == "session.follow" {
+			t := str(p["threadId"])
 			s.mu.Lock()
-			s.peers[c] = str(p["threadId"])
+			if st := s.peers[c]; st != nil {
+				st.thread = t
+				st.followed = true
+			}
 			s.mu.Unlock()
-			c.push(Object{"id": id, "result": Object{"watching": str(p["threadId"])}})
+			c.pushResp(Object{"id": id, "result": Object{"watching": t}})
 			continue
 		}
 		select {
@@ -185,19 +399,23 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			result, err := s.route(call, method, p)
 			if err != nil {
 				var refused *Rejection
-				if !errors.As(err, &refused) {
-					// Native clients distinguish a definite rejection from an unknown write
-					// outcome by transport closure. Never convert a timeout to a rejection.
-					c.close()
+				if errors.As(err, &refused) {
+					c.pushResp(Object{"id": id, "error": refused})
 					return
 				}
-				c.push(Object{"id": id, "error": refused})
+				if readOnlyMethods[method] {
+					c.pushResp(Object{"id": id, "error": &Rejection{Code: -32000, Message: err.Error()}})
+					return
+				}
+				// Native clients distinguish a definite rejection from an unknown write
+				// outcome by transport closure. Never convert a timeout to a rejection.
+				c.close()
 				return
 			}
 			if result == nil {
 				result = Object{}
 			}
-			c.push(Object{"id": id, "result": result})
+			c.pushResp(Object{"id": id, "result": result})
 		}()
 	}
 }
@@ -213,7 +431,192 @@ func (s *Server) lock(t string) func() {
 	return l.Unlock
 }
 
+var managedUploadRe = regexp.MustCompile(`^/tmp/pockethelm-img-[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp)$`)
+
+func isManagedUploadPath(path string) bool {
+	if !managedUploadRe.MatchString(path) {
+		return false
+	}
+	clean := filepath.Clean(path)
+	return clean == path && filepath.Dir(clean) == "/tmp"
+}
+
+func openHostFile(path string, allowedRoots []string) (*os.File, os.FileInfo, error) {
+	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+		return nil, nil, reject("文件路径无效")
+	}
+	clean := filepath.Clean(path)
+	if clean != path || clean == "/" {
+		return nil, nil, reject("文件路径无效")
+	}
+	if len(allowedRoots) == 0 {
+		return nil, nil, reject("缺少允许的输出目录")
+	}
+	linfo, err := os.Lstat(clean)
+	if err != nil {
+		return nil, nil, reject("文件不存在或不可读取")
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, reject("不允许直接读取符号链接文件")
+	}
+	realPath, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return nil, nil, reject("文件不可读取")
+	}
+	for _, root := range allowedRoots {
+		if root == "" || !filepath.IsAbs(root) || strings.ContainsRune(root, 0) {
+			continue
+		}
+		cleanRoot := filepath.Clean(root)
+		if cleanRoot == "/" {
+			continue
+		}
+		realRoot, e := filepath.EvalSymlinks(cleanRoot)
+		if e != nil || realRoot == "/" {
+			continue
+		}
+		rel, e := filepath.Rel(realRoot, realPath)
+		if e != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		r, e := os.OpenRoot(realRoot)
+		if e != nil {
+			continue
+		}
+		f, e := r.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		_ = r.Close()
+		if e != nil {
+			return nil, nil, reject("文件不可读取或包含符号链接")
+		}
+		info, e := f.Stat()
+		if e != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, nil, reject("文件已移动或不是普通文件")
+		}
+		return f, info, nil
+	}
+	return nil, nil, reject("文件不在允许的输出目录")
+}
+
+func parseInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		v, err := n.Int64()
+		return v, err == nil
+	case float64:
+		return int64(n), true
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func stringList(v any) []string {
+	arr := array(v)
+	if len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s := str(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) {
+	switch m {
+	case "host/fileInfo":
+		path := str(p["path"])
+		f, info, err := openHostFile(path, stringList(p["allowedRoots"]))
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+		return Object{
+			"path":         path,
+			"isFile":       true,
+			"isSymlink":    false,
+			"sizeBytes":    info.Size(),
+			"modifiedAtMs": info.ModTime().UnixMilli(),
+		}, nil
+	case "host/readFileChunk":
+		path := str(p["path"])
+		f, info, err := openHostFile(path, stringList(p["allowedRoots"]))
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		if info.Size() > maxFileBytes {
+			return nil, reject("文件超过 20 MiB，无法直接读取")
+		}
+		var offset int64
+		if p["offset"] != nil {
+			var ok bool
+			offset, ok = parseInt64(p["offset"])
+			if !ok || offset < 0 {
+				return nil, reject("读取偏移无效")
+			}
+		}
+		limit, ok := parseInt64(p["limit"])
+		if !ok || limit <= 0 || limit > maxChunkBytes {
+			limit = maxChunkBytes
+		}
+		buf := make([]byte, limit)
+		n, readErr := f.ReadAt(buf, offset)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, reject("读取文件失败")
+		}
+		eof := errors.Is(readErr, io.EOF) || offset+int64(n) >= info.Size()
+		return Object{
+			"dataBase64":   base64.StdEncoding.EncodeToString(buf[:n]),
+			"bytesRead":    n,
+			"sizeBytes":    info.Size(),
+			"modifiedAtMs": info.ModTime().UnixMilli(),
+			"eof":          eof,
+		}, nil
+	case "fs/readFile":
+		path := str(p["path"])
+		if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) || filepath.Clean(path) != path {
+			return nil, reject("文件路径无效")
+		}
+		if info, err := os.Lstat(path); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return nil, reject("文件不是可读取的普通文件")
+			}
+			if info.Size() > maxFileBytes {
+				return nil, reject("文件超过 20 MiB，无法直接读取")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, reject("文件不可读取")
+		}
+		return s.engine.Call(ctx, m, p)
+	case "fs/writeFile":
+		path := str(p["path"])
+		if !isManagedUploadPath(path) {
+			return nil, reject("不允许写入此路径")
+		}
+		if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+			return nil, reject("目标路径不可写入")
+		}
+		if len(str(p["dataBase64"])) > maxWriteBase64 {
+			return nil, reject("上传文件超过大小限制")
+		}
+		return s.engine.Call(ctx, m, p)
+	case "fs/remove":
+		path := str(p["path"])
+		if !isManagedUploadPath(path) {
+			return nil, reject("不允许删除此路径")
+		}
+		if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+			return nil, reject("目标路径不可删除")
+		}
+		return s.engine.Call(ctx, m, Object{"path": path, "force": true})
+	}
 	if forwarded[m] && m != "thread/archive" {
 		return s.engine.Call(ctx, m, p)
 	}
@@ -260,6 +663,7 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 	}
 	unlock := s.lock(t)
 	defer unlock()
+	s.bumpThreadEpoch(t)
 	switch m {
 	case "thread/archive":
 		rows, err := load(s.db.db, t)
@@ -353,8 +757,49 @@ func (s *Server) dispatch(ctx context.Context, t string, p Object) (Object, erro
 	return result, err
 }
 
+func (s *Server) confirmUncertain(ctx context.Context, t string, head Object, uncertain []entry) map[string]bool {
+	needed := map[string]bool{}
+	for _, row := range uncertain {
+		needed[row.client] = true
+	}
+	confirmed := map[string]bool{}
+	collectItems := func(page Object) {
+		for _, v := range array(page["data"]) {
+			item := object(object(v)["item"])
+			if str(item["type"]) == "userMessage" {
+				if cid := str(item["clientId"]); needed[cid] {
+					confirmed[cid] = true
+				}
+			}
+		}
+	}
+	collectItems(head)
+	if len(confirmed) < len(needed) {
+		if queue, e := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 100}); e == nil {
+			for _, v := range array(queue["data"]) {
+				if cid := str(object(v)["clientUserMessageId"]); needed[cid] {
+					confirmed[cid] = true
+				}
+			}
+		}
+	}
+	// If fast replies pushed the user message past the latest 8 items, scan up to 4 pages.
+	cursor := str(head["nextCursor"])
+	seenCursors := map[string]bool{}
+	for page := 0; page < 4 && len(confirmed) < len(needed) && cursor != "" && !seenCursors[cursor] && ctx.Err() == nil; page++ {
+		seenCursors[cursor] = true
+		nextPage, err := s.engine.Call(ctx, "thread/items/list", Object{"threadId": t, "limit": 100, "sortDirection": "desc", "cursor": cursor})
+		if err != nil {
+			break
+		}
+		collectItems(nextPage)
+		cursor = str(nextPage["nextCursor"])
+	}
+	return confirmed
+}
+
 func (s *Server) poll(ctx context.Context, t string, watch bool) {
-	// Never block an interactive write behind a read-only refresh.
+	// Never block an interactive write behind a read-only refresh or status probes.
 	rows, err := load(s.db.db, t)
 	if err != nil {
 		return
@@ -369,34 +814,22 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 	if watch || len(uncertain) > 0 {
 		head, err = s.engine.Call(ctx, "thread/items/list", Object{"threadId": t, "limit": 8, "sortDirection": "desc"})
 		if err == nil && watch {
-			seq, changed, e := s.db.observe(t, Object{"data": head["data"]})
-			if e == nil && changed {
+			seq, changed := s.observeHead(t, Object{"data": head["data"]})
+			if changed {
 				s.Notify(Object{"method": "host/changed", "params": Object{"threadId": t, "seq": seq}})
 			}
 		}
 	}
-	if len(rows) == 0 {
-		return
-	}
-	unlock := s.lock(t)
-	defer unlock()
-	if ctx.Err() != nil {
+	if len(rows) == 0 || ctx.Err() != nil {
 		return
 	}
 	if len(uncertain) > 0 {
-		confirmed := map[string]bool{}
-		for _, v := range array(head["data"]) {
-			item := object(object(v)["item"])
-			if str(item["type"]) == "userMessage" {
-				confirmed[str(item["clientId"])] = true
-			}
+		confirmed := s.confirmUncertain(ctx, t, head, uncertain)
+		if len(confirmed) == 0 || ctx.Err() != nil {
+			return
 		}
-		queue, e := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 100})
-		if e == nil {
-			for _, v := range array(queue["data"]) {
-				confirmed[str(object(v)["clientUserMessageId"])] = true
-			}
-		}
+		unlock := s.lock(t)
+		defer unlock()
 		for _, row := range uncertain {
 			if confirmed[row.client] && finish(s.db.db, row.id, "unknown", "done") == nil {
 				s.queueChanged(t)
@@ -404,13 +837,12 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 		}
 		return
 	}
-	rows, err = load(s.db.db, t)
-	if err != nil || len(rows) == 0 {
-		return
-	}
 	if rows[0].state != "waiting" {
 		return
 	}
+	firstId := rows[0].id
+	epochBefore := s.getThreadEpoch(t)
+	// Run read-only thread/queue probes outside s.lock(t) so user interrupt/steer are never blocked.
 	meta, err := s.engine.Call(ctx, "thread/read", Object{"threadId": t, "includeTurns": false})
 	if err != nil {
 		return
@@ -420,18 +852,7 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 		return
 	}
 	status := str(object(thread["status"])["type"])
-	if status == "notLoaded" {
-		meta, err = s.engine.Call(ctx, "thread/resume", Object{"threadId": t, "excludeTurns": true})
-		if err != nil {
-			return
-		}
-		thread = object(meta["thread"])
-		if str(thread["id"]) != t || thread["archived"] == true {
-			return
-		}
-		status = str(object(thread["status"])["type"])
-	}
-	if status != "idle" {
+	if status != "idle" && status != "notLoaded" {
 		return
 	}
 	q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
@@ -439,7 +860,38 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 	if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
 		return
 	}
+	unlock := s.lock(t)
+	defer unlock()
+	if ctx.Err() != nil || s.getThreadEpoch(t) != epochBefore {
+		return
+	}
+	fresh, err := load(s.db.db, t)
+	if err != nil || len(fresh) == 0 || fresh[0].id != firstId || fresh[0].state != "waiting" {
+		return
+	}
+	if status == "notLoaded" {
+		meta, err = s.engine.Call(ctx, "thread/resume", Object{"threadId": t, "excludeTurns": true})
+		if err != nil {
+			return
+		}
+		thread = object(meta["thread"])
+		if str(thread["id"]) != t || thread["archived"] == true || str(object(thread["status"])["type"]) != "idle" {
+			return
+		}
+	}
 	_, _ = s.dispatch(ctx, t, nil)
+}
+
+func (s *Server) bumpThreadEpoch(t string) {
+	s.mu.Lock()
+	s.threadEpoch[t]++
+	s.mu.Unlock()
+}
+
+func (s *Server) getThreadEpoch(t string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.threadEpoch[t]
 }
 
 // Watch the tail, not only the turn ID. A dropped final delta can otherwise
@@ -447,11 +899,16 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 func (s *Server) Work(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	ticks := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		ticks++
+		if ticks%200 == 0 {
+			s.db.Prune()
 		}
 		queued, err := s.db.pendingThreads()
 		if err != nil {
@@ -462,9 +919,9 @@ func (s *Server) Work(ctx context.Context) {
 			targets[t] = false
 		}
 		s.mu.Lock()
-		for _, t := range s.peers {
-			if t != "" {
-				targets[t] = true
+		for _, st := range s.peers {
+			if st.thread != "" {
+				targets[st.thread] = true
 			}
 		}
 		for t, watch := range targets {

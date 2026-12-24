@@ -17,6 +17,13 @@ fun interface SecretReader { fun get(name: String): String? }
 
 class Vault(context: Context) : SecretReader {
     private val prefs = context.getSharedPreferences("vault", Context.MODE_PRIVATE)
+    private val prefsLock = Any()
+    // Maps key -> (encodedCiphertext, plaintext) so cross-instance writes to the same
+    // SharedPreferences file are always detected while avoiding repeat Keystore IPC/decryption.
+    private val cache = object : LinkedHashMap<String, Pair<String, String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?) = size > 256
+    }
+    private val cacheLock = Any()
     private val key: SecretKey by lazy {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey("codex-remote-v1", null) as? SecretKey) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
@@ -26,23 +33,49 @@ class Vault(context: Context) : SecretReader {
     }
     fun put(name: String, value: String?) = commitValues(mapOf(name to value))
 
-    @Synchronized internal fun commitValues(values: Map<String, String?>) {
-        val editor = prefs.edit()
+    internal fun commitValues(values: Map<String, String?>) {
+        // Encrypt outside prefsLock so heavy blob/draft encryption never stalls prefs reads.
+        val encoded = LinkedHashMap<String, String?>(values.size)
         for ((name, value) in values) {
-            if (value == null) editor.remove(name)
-            else editor.putString(name, Base64.encodeToString(encrypt(name, value.toByteArray()), Base64.NO_WRAP))
+            encoded[name] = value?.let { Base64.encodeToString(encrypt(name, it.toByteArray()), Base64.NO_WRAP) }
         }
-        check(editor.commit()) { "无法保存本地数据" }
+        synchronized(prefsLock) {
+            val editor = prefs.edit()
+            for ((name, cipherText) in encoded) {
+                if (cipherText == null) editor.remove(name)
+                else editor.putString(name, cipherText)
+            }
+            check(editor.commit()) { "无法保存本地数据" }
+            synchronized(cacheLock) {
+                for ((name, value) in values) {
+                    val cipherText = encoded[name]
+                    if (value == null || cipherText == null) cache.remove(name)
+                    else cache[name] = cipherText to value
+                }
+            }
+        }
     }
-    @Synchronized internal fun encrypt(name: String, value: ByteArray): ByteArray {
+
+    internal fun encrypt(name: String, value: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(name.toByteArray()) }
         return cipher.iv + cipher.doFinal(value)
     }
-    @Synchronized override fun get(name: String): String? {
-        val encoded = prefs.getString(name, null) ?: return null
-        return decrypt(name, Base64.decode(encoded, Base64.NO_WRAP)).toString(Charsets.UTF_8)
+
+    override fun get(name: String): String? {
+        val encoded = synchronized(prefsLock) { prefs.getString(name, null) }
+        if (encoded == null) {
+            synchronized(cacheLock) { cache.remove(name) }
+            return null
+        }
+        synchronized(cacheLock) {
+            cache[name]?.takeIf { it.first == encoded }?.let { return it.second }
+        }
+        val plain = decrypt(name, Base64.decode(encoded, Base64.NO_WRAP)).toString(Charsets.UTF_8)
+        synchronized(cacheLock) { cache[name] = encoded to plain }
+        return plain
     }
-    @Synchronized internal fun decrypt(name: String, bytes: ByteArray): ByteArray {
+
+    internal fun decrypt(name: String, bytes: ByteArray): ByteArray {
         require(bytes.size >= 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12)))

@@ -11,9 +11,12 @@ import java.security.MessageDigest
 
 /** One encrypted last-read window per native thread. Never restores live/approval authority. */
 internal class ConversationCache(context: Context, private val vault: Vault, private val engine: String = "codex") {
-    private val database by lazy {
-        val file = File(context.noBackupFilesDir, "$engine-windows.db")
-        Room.databaseBuilder(context, ConversationDatabase::class.java, file.absolutePath).build()
+    private val appContext = if (context is android.app.Application) context else context.applicationContext
+    private val database: ConversationDatabase
+        get() = sharedDatabase(appContext, engine)
+    // Match Room's 32-window retention so an evicted thread always re-persists on return.
+    private val lastSaved = object : LinkedHashMap<String, Pair<Long, ByteArray>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ByteArray>>?) = size > 32
     }
 
     private fun key(environment: String, id: String): String {
@@ -36,8 +39,28 @@ internal class ConversationCache(context: Context, private val vault: Vault, pri
         withContext(Dispatchers.IO) {
             val scope = key(snapshot.environment, session.id)
             val bytes = snapshot.copy(sessions = emptyList(), projects = emptyList()).json().toString().toByteArray()
-            if (bytes.size <= 1_500_000)
-                database.windows().save(ConversationDatabase.Window(scope, observed, vault.encrypt(scope, bytes)))
+            if (bytes.size > 1_500_000) return@withContext
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            synchronized(lastSaved) {
+                val prev = lastSaved[scope]
+                if (prev != null && observed >= prev.first && prev.second.contentEquals(digest)) return@withContext
+            }
+            database.windows().save(ConversationDatabase.Window(scope, observed, vault.encrypt(scope, bytes)))
+            synchronized(lastSaved) {
+                val prev = lastSaved[scope]
+                if (prev == null || observed >= prev.first) lastSaved[scope] = observed to digest
+            }
+        }
+    }
+
+    companion object {
+        private val databases = mutableMapOf<String, ConversationDatabase>()
+        @Synchronized
+        private fun sharedDatabase(context: Context, engine: String): ConversationDatabase {
+            val file = File(context.noBackupFilesDir, "$engine-windows.db")
+            return databases.getOrPut(file.absolutePath) {
+                Room.databaseBuilder(context, ConversationDatabase::class.java, file.absolutePath).build()
+            }
         }
     }
 }

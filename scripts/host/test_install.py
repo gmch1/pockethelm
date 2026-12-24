@@ -27,3 +27,31 @@ class UserManagerTest(unittest.TestCase):
         run.return_value = self.probe("/system.slice")
         with self.assertRaises(RuntimeError):
             user_manager()
+
+    def test_install_check_preserves_dsh_web_route(self):
+        import tempfile
+        from pathlib import Path
+        import install as host_install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            web_entry = fake_home / ".local/share/pockethelm/dsh/web-entry"
+            web_entry.parent.mkdir(parents=True)
+            web_entry.write_text("#!/bin/bash\n")
+            web_entry.chmod(0o700)
+            codex_bin = fake_home / "codex"
+            codex_bin.write_text("#!/bin/bash\n")
+            codex_bin.chmod(0o700)
+            captured = {}
+
+            def capture_dispatcher(codex, routes):
+                captured["routes"] = dict(routes)
+                return "#!/bin/bash\n"
+
+            with patch.object(Path, "home", return_value=fake_home), \
+                 patch.object(host_install, "dispatcher", side_effect=capture_dispatcher), \
+                 patch.object(host_install.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                host_install.install({"codexBinary": str(codex_bin), "proxyPath": str(fake_home / "proxy")}, check_only=True)
+
+            self.assertIn("pockethelm-server-v1", captured["routes"])
+            self.assertEqual(captured["routes"].get("pockethelm-dsh-web-v1"), [str(web_entry)])

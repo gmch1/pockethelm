@@ -40,14 +40,12 @@ internal class EnvironmentController(private val app: Application, private val s
         mutable.update { it.copy(environment = next, error = if (next.revision != it.environment.revision) null else it.error) }
     }.onFailure(::reportError).isSuccess
     fun dismissError() { mutable.update { it.copy(error = null) } }
-    fun saveProfile(profile: ConnectionProfile, targetPass: String, jumpPass: String) {
-        runCatching {
-            profile.validate()
-            beforeChange()
-            store.save(profile, targetPass, jumpPass)
-            mutable.update { it.copy(environment = store.refresh(), status = "配置已保存", error = null) }
-            changed(true)
-        }.onFailure { e -> mutable.update { it.copy(error = e.message ?: "配置更新失败") } }
+    fun saveProfile(profile: ConnectionProfile, targetPass: String, jumpPass: String) = action {
+        profile.validate()
+        beforeChange()
+        withContext(Dispatchers.IO) { store.save(profile, targetPass, jumpPass) }
+        mutable.update { it.copy(environment = store.refresh(), status = "配置已保存", error = null) }
+        changed(true)
     }
     fun importKey(uri: Uri, jump: Boolean) = action {
         val slot = if (jump) "jump-key" else "target-key"
@@ -67,19 +65,21 @@ internal class EnvironmentController(private val app: Application, private val s
         }
         require(text.contains("PRIVATE KEY-----")) { "请选择 OpenSSH 或 PEM 格式的私钥" }
         beforeChange()
-        store.vault.put(slot, text); store.vault.put("$slot-name", "已导入 · 加密保存")
-        store.credentialsChanged()
+        withContext(Dispatchers.IO) {
+            store.vault.commitValues(mapOf(slot to text, "$slot-name" to "已导入 · 加密保存"))
+            store.credentialsChanged()
+        }
         mutable.update { it.copy(environment = store.refresh(), status = "私钥已导入") }
         changed(false)
     }
     fun trust(challenge: HostChallenge) {
         runCatching {
-        require(!challenge.changed) { "主机指纹已改变，不能自动覆盖" }
-        beforeChange()
-        store.vault.put("host:${challenge.host}", challenge.key)
-        store.credentialsChanged()
-        mutable.update { it.copy(environment = store.refresh(), error = null) }
-        changed(true)
+            require(!challenge.changed) { "主机指纹已改变，不能自动覆盖" }
+            beforeChange()
+            store.vault.put("host:${challenge.host}", challenge.key)
+            store.credentialsChanged()
+            mutable.update { it.copy(environment = store.refresh(), error = null) }
+            changed(true)
         }.onFailure(::reportError)
     }
     fun pair(raw: String) = action { pairInternal(raw) }
@@ -111,8 +111,11 @@ internal class EnvironmentController(private val app: Application, private val s
             mutable.update { it.copy(status = "正在验证开发机连接…") }
             verifier.verify(grant.profile, SecretReader { grant.pins[it] ?: store.vault.get(it) })
             currentCoroutineContext().ensureActive()
-            grant.pins.forEach { (name, value) -> store.vault.put(name, value) }
-            store.save(grant.profile, "", "")
+            withContext(Dispatchers.IO) {
+                val changes = LinkedHashMap<String, String?>(grant.pins)
+                store.vault.commitValues(changes)
+                store.save(grant.profile, "", "")
+            }
             mutable.update { it.copy(environment = store.refresh(), status = "配对完成", pairingCompleted = it.pairingCompleted + 1) }
             committed = true
             changed(true)

@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import com.gmch.codexremote.engines.contract.MessagePhotos
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -239,37 +240,70 @@ class RpcClient(
     private val pending = ConcurrentHashMap<String, Request>()
     private val serial = AtomicLong(0)
     private val writes = Mutex()
+    private val dispatchQueue = Channel<suspend () -> Unit>(2048)
+    private val consumer: Job
     @Volatile private var closed = false
     private val reader = input.bufferedReader(Charsets.UTF_8)
 
     init {
+        // Single FIFO consumer preserves strict wire order between notifications and
+        // request.onResult snapshots while keeping the SSH reader loop non-blocking.
+        consumer = scope.launch {
+            try {
+                for (task in dispatchQueue) {
+                    task()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!closed) { fail(t); onClosed(t) }
+            }
+        }
         scope.launch {
             try {
                 while (isActive) {
                     val line = reader.readLine() ?: throw java.io.EOFException("SSH 通道已关闭")
                     if (line.isBlank()) continue
                     val message = JSONObject(line)
-                    if (message.has("method")) onEvent(message)
-                    else pending[message.string("id")]?.let { request ->
-                        try {
-                            // Apply snapshots in wire order, not in the caller's later continuation.
-                            // The reader does not dispatch another delta until this callback returns.
-                            if (!message.has("error") && request.result.isActive)
-                                withContext(request.result) {
-                                    request.onResult?.invoke(message.optJSONObject("result") ?: obj())
-                                }
-                            request.result.complete(message)
-                        } catch (e: CancellationException) {
-                            request.result.completeExceptionally(e)
-                            // A cancelled request callback is not a cancelled reader.
-                            // Only connection-scope cancellation stops the stream.
-                            currentCoroutineContext().ensureActive()
+                    if (message.has("method")) {
+                        dispatchQueue.send {
+                            try {
+                                onEvent(message)
+                            } catch (e: CancellationException) {
+                                // Only stop the consumer if the connection scope itself was cancelled.
+                                currentCoroutineContext().ensureActive()
+                            } catch (_: Throwable) {
+                                // Isolate single-event parse/UI failures so one bad notification
+                                // never tears down the entire SSH/RPC session.
+                            }
                         }
-                        catch (t: Throwable) { request.result.completeExceptionally(t) }
+                    } else pending[message.string("id")]?.let { request ->
+                        dispatchQueue.send {
+                            try {
+                                // Apply snapshots in wire order, not in the caller's later continuation.
+                                // Subsequent queued deltas wait until this callback returns.
+                                if (!message.has("error") && request.result.isActive)
+                                    withContext(request.result) {
+                                        request.onResult?.invoke(message.optJSONObject("result") ?: obj())
+                                    }
+                                request.result.complete(message)
+                            } catch (e: CancellationException) {
+                                request.result.completeExceptionally(e)
+                                currentCoroutineContext().ensureActive()
+                            } catch (t: Throwable) {
+                                request.result.completeExceptionally(t)
+                            }
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                if (!closed) { fail(t); onClosed(t) }
+                if (!closed) {
+                    // Drain already-buffered responses/events before failing remaining pending
+                    // calls and firing onClosed so no onEvent arrives after onClosed.
+                    dispatchQueue.close()
+                    withTimeoutOrNull(2_000) { consumer.join() }
+                    if (!closed) { fail(t); onClosed(t) }
+                }
             }
         }
     }
@@ -413,6 +447,7 @@ class RpcClient(
 
     private fun fail(t: Throwable) {
         closed = true
+        dispatchQueue.cancel()
         pending.values.forEach { it.result.completeExceptionally(t) }
         pending.clear()
     }

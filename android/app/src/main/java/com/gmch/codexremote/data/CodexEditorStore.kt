@@ -37,7 +37,8 @@ internal class CodexEditorStore(private val vault: Vault, directory: File) {
     suspend fun addPhoto(key: Address, image: ChatAttachment) = withContext(disk) { images.store(key.photos, image) }
     suspend fun removePhoto(key: Address, id: String) = withContext(disk) { images.remove(key.photos, setOf(id)) }
 
-    suspend fun edit(key: Address, text: String, revision: String) = withContext(disk) {
+    suspend fun edit(key: Address, text: String, revision: String, isCurrent: () -> Boolean = { true }) = withContext(disk) {
+        if (!isCurrent()) return@withContext
         vault.commitValues(mapOf(key.draft to text, key.revision to revision))
     }
 

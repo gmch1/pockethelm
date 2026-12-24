@@ -15,6 +15,10 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
 
 	_ "golang.org/x/image/webp"
 )
@@ -23,6 +27,11 @@ const maxBytes = 8 << 20
 
 // Bound the full validation decode. Larger sources require a separate preview.
 const maxPixels = 16_000_000
+
+const (
+	maxRetainedFiles = 200
+	maxRetainedBytes = 200 << 20
+)
 
 type Image struct {
 	ID     string `json:"id"`
@@ -111,6 +120,14 @@ func (s *Store) Publish(r io.Reader) (Image, error) {
 	if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
 		return Image{}, err
 	}
+	lockFile, err := s.root.OpenFile(".publish.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err == nil {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX)
+		defer func() {
+			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = lockFile.Close()
+		}()
+	}
 	// A private staging file and create-only link avoid partial reads and overwrites.
 	tmp := ".staging-" + rand.Text()
 	f, err := s.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -129,8 +146,12 @@ func (s *Store) Publish(r io.Reader) (Image, error) {
 	if closeErr != nil {
 		return Image{}, closeErr
 	}
-	if err = s.root.Link(tmp, id); err != nil && !errors.Is(err, os.ErrExist) {
-		return Image{}, err
+	if err = s.root.Link(tmp, id); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return Image{}, err
+		}
+		now := time.Now()
+		_ = s.root.Chtimes(id, now, now)
 	}
 	dir, err := s.root.Open(".")
 	if err != nil {
@@ -143,5 +164,61 @@ func (s *Store) Publish(r io.Reader) (Image, error) {
 	if _, err = s.Read(id); err != nil {
 		return Image{}, err
 	}
+	s.prune(id)
 	return Image{ID: id, MIME: "image/" + format, Size: len(data), Width: cfg.Width, Height: cfg.Height}, nil
+}
+
+func (s *Store) prune(keep string) {
+	dir, err := s.root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return
+	}
+	type item struct {
+		name string
+		size int64
+		mod  time.Time
+	}
+	var files []item
+	var total int64
+	staleCutoff := time.Now().Add(-1 * time.Hour)
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".staging-") {
+			if info, e := s.root.Lstat(name); e == nil && info.Mode().IsRegular() && info.ModTime().Before(staleCutoff) {
+				_ = s.root.Remove(name)
+			}
+			continue
+		}
+		if !imageName.MatchString(name) {
+			continue
+		}
+		info, e := s.root.Lstat(name)
+		if e != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		total += info.Size()
+		files = append(files, item{name: name, size: info.Size(), mod: info.ModTime()})
+	}
+	if len(files) <= maxRetainedFiles && total <= maxRetainedBytes {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	count := len(files)
+	for _, f := range files {
+		if count <= maxRetainedFiles && total <= maxRetainedBytes {
+			break
+		}
+		if f.name == keep {
+			continue
+		}
+		if err := s.root.Remove(f.name); err == nil || errors.Is(err, os.ErrNotExist) {
+			count--
+			total -= f.size
+		}
+	}
 }

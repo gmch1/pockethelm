@@ -215,4 +215,22 @@ class ProtocolTest {
                 "availableDecisions" to org.json.JSONArray(listOf("accept", "cancel")))), 1)!!
         assertEquals(listOf("accept", "cancel"), approval.decisions)
     }
+
+    @Test fun singleEventHandlerFailureDoesNotTearDownRpcConnection() = runBlocking {
+        val source = PipedInputStream(); val server = PipedOutputStream(source)
+        val output = ByteArrayOutputStream()
+        var closedCalled = false
+        val client = RpcClient(source, output, { event ->
+            if (event.string("method") == "bad/event") error("simulated parse crash")
+        }, { closedCalled = true })
+        try {
+            server.write("{\"method\":\"bad/event\",\"params\":{}}\n".toByteArray()); server.flush()
+            val call = async { client.call("ping", timeout = 5000) }
+            withTimeout(3000) { while (output.toString().lines().none { it.contains("ping") }) delay(5) }
+            val id = JSONObject(output.toString().lines().first { it.contains("ping") }).string("id")
+            server.write("{\"id\":\"$id\",\"result\":{\"ok\":true}}\n".toByteArray()); server.flush()
+            assertTrue(call.await().getBoolean("ok"))
+            assertFalse("single bad event must not close connection", closedCalled)
+        } finally { client.close(); server.close(); source.close() }
+    }
 }

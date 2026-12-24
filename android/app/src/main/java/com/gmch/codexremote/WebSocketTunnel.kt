@@ -33,17 +33,27 @@ class WebSocketTunnel(private val source: InputStream, private val sink: OutputS
             fields["connection"]?.lowercase()?.split(',')?.any { it.trim() == "upgrade" } == true) { "WebSocket 握手校验失败" }
     }
 
-    @Synchronized private fun frame(op: Int, payload: ByteArray) {
-        require(payload.size <= limit)
+    private val maskScratch = ByteArray(32768)
+
+    @Synchronized private fun frame(op: Int, payload: ByteArray, off: Int = 0, len: Int = payload.size) {
+        require(len in 0..limit)
         sink.write(0x80 or op)
         when {
-            payload.size < 126 -> sink.write(0x80 or payload.size)
-            payload.size <= 65535 -> { sink.write(254); sink.write(payload.size shr 8); sink.write(payload.size and 255) }
-            else -> { sink.write(255); for (shift in 7 downTo 0) sink.write(((payload.size.toLong() ushr (shift * 8)) and 255).toInt()) }
+            len < 126 -> sink.write(0x80 or len)
+            len <= 65535 -> { sink.write(254); sink.write(len shr 8); sink.write(len and 255) }
+            else -> { sink.write(255); for (shift in 7 downTo 0) sink.write(((len.toLong() ushr (shift * 8)) and 255).toInt()) }
         }
         val mask = ByteArray(4).also(random::nextBytes)
         sink.write(mask)
-        sink.write(ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() })
+        var pos = 0
+        while (pos < len) {
+            val chunk = minOf(maskScratch.size, len - pos)
+            for (i in 0 until chunk) {
+                maskScratch[i] = (payload[off + pos + i].toInt() xor mask[(pos + i) and 3].toInt()).toByte()
+            }
+            sink.write(maskScratch, 0, chunk)
+            pos += chunk
+        }
         sink.flush()
     }
 
@@ -53,14 +63,39 @@ class WebSocketTunnel(private val source: InputStream, private val sink: OutputS
             if (b == 10) { frame(1, buffer.toByteArray()); buffer.reset() }
             else { check(buffer.size() < limit) { "消息过大" }; buffer.write(b) }
         }
-        override fun write(b: ByteArray, off: Int, len: Int) { for (i in off until off + len) write(b[i].toInt() and 255) }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            var start = off
+            val end = off + len
+            for (i in off until end) {
+                if (b[i].toInt() == 10) {
+                    val segLen = i - start
+                    if (buffer.size() == 0) {
+                        check(segLen <= limit) { "消息过大" }
+                        frame(1, b, start, segLen)
+                    } else {
+                        check(buffer.size() + segLen <= limit) { "消息过大" }
+                        if (segLen > 0) buffer.write(b, start, segLen)
+                        frame(1, buffer.toByteArray())
+                        buffer.reset()
+                    }
+                    start = i + 1
+                }
+            }
+            val rem = end - start
+            if (rem > 0) {
+                check(buffer.size() + rem <= limit) { "消息过大" }
+                buffer.write(b, start, rem)
+            }
+        }
     }
     val input = object : InputStream() {
-        private var current = ByteArray(0)
+        private val empty = ByteArray(0)
+        private var current = empty
         private var offset = 0
+        private var pendingNewline = false
         private fun byte(): Int = source.read().also { if (it < 0) throw EOFException("App Server 已断开") }
         private fun message(): ByteArray {
-            val result = ByteArrayOutputStream()
+            var result: ByteArrayOutputStream? = null
             var fragmented = false
             while (true) {
                 val first = byte(); val second = byte(); val op = first and 15; val fin = first and 128 != 0
@@ -85,9 +120,11 @@ class WebSocketTunnel(private val source: InputStream, private val sink: OutputS
                     10 -> Unit
                     1, 0 -> {
                         check((op == 1 && !fragmented) || (op == 0 && fragmented)) { "无效的分片顺序" }
-                        check(result.size().toLong() + length <= limit) { "WebSocket 消息过大" }
-                        result.write(payload)
-                        if (fin) return result.toByteArray() + byteArrayOf(10)
+                        if (!fragmented && fin) return payload
+                        val out = result ?: ByteArrayOutputStream(minOf(limit, maxOf(payload.size * 2, 1024))).also { result = it }
+                        check(out.size().toLong() + length <= limit) { "WebSocket 消息过大" }
+                        out.write(payload)
+                        if (fin) return out.toByteArray()
                         fragmented = true
                     }
                     else -> error("不支持的 WebSocket 帧：$op")
@@ -95,14 +132,33 @@ class WebSocketTunnel(private val source: InputStream, private val sink: OutputS
             }
         }
         override fun read(): Int {
-            if (offset == current.size) { current = message(); offset = 0 }
-            return current[offset++].toInt() and 255
+            if (offset == current.size) {
+                if (pendingNewline) { pendingNewline = false; return 10 }
+                current = message(); offset = 0; pendingNewline = true
+                if (current.isEmpty()) { pendingNewline = false; return 10 }
+            }
+            val v = current[offset++].toInt() and 255
+            if (offset == current.size) { current = empty; offset = 0 }
+            return v
         }
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
-            if (offset == current.size) { current = message(); offset = 0 }
+            if (offset == current.size) {
+                if (pendingNewline) { pendingNewline = false; b[off] = 10; return 1 }
+                current = message(); offset = 0; pendingNewline = true
+                if (current.isEmpty()) { pendingNewline = false; b[off] = 10; return 1 }
+            }
             val n = minOf(len, current.size - offset)
             current.copyInto(b, off, offset, offset + n); offset += n
+            if (offset == current.size) {
+                current = empty
+                offset = 0
+                if (pendingNewline && n < len) {
+                    pendingNewline = false
+                    b[off + n] = 10
+                    return n + 1
+                }
+            }
             return n
         }
     }

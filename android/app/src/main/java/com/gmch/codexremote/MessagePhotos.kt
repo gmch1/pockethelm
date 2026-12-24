@@ -25,6 +25,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -100,6 +104,33 @@ internal class PhotoViewer(val load: PhotoLoader) {
     fun PreviewDialog() {
         val (ids, clientId, opened) = preview ?: return
         val close = { preview = null }
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var pendingSave by remember { mutableStateOf<ByteArray?>(null) }
+        var saveHint by remember(opened) { mutableStateOf<String?>(null) }
+        var saving by remember { mutableStateOf(false) }
+        val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            val bytes = pendingSave
+            pendingSave = null
+            if (uri == null || bytes == null) {
+                saving = false
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                try {
+                    val ok = try {
+                        withContext(Dispatchers.IO) {
+                            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                        }
+                        true
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
+                    saveHint = if (ok) "图片已保存" else "保存失败"
+                } finally {
+                    saving = false
+                }
+            }
+        }
         Dialog(onDismissRequest = close,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
@@ -107,9 +138,49 @@ internal class PhotoViewer(val load: PhotoLoader) {
                     PhotoTile(ids[opened], clientId, opened, load, Modifier.fillMaxSize(), full = true,
                         onOpen = close)
                 }
-                IconButton(close, Modifier.align(Alignment.TopEnd).padding(8.dp)
-                    .background(Color.Black.copy(alpha = .55f), CircleShape)) {
-                    Icon(Icons.Outlined.Close, "关闭预览", tint = Color.White)
+                Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton({
+                        if (saving) return@IconButton
+                        saving = true
+                        val targetIndex = opened
+                        val targetId = ids[targetIndex]
+                        scope.launch {
+                            saveHint = "正在准备保存…"
+                            val bytes = try {
+                                load(clientId, targetIndex, targetId)
+                            } catch (e: CancellationException) {
+                                saving = false
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (bytes == null || preview?.index != targetIndex) {
+                                saving = false
+                                if (preview?.index == targetIndex) saveHint = "图片暂不可用"
+                            } else {
+                                pendingSave = bytes
+                                val base = targetId.substringAfterLast('/').ifBlank { "image-${targetIndex + 1}.png" }
+                                val name = if ('.' in base) base else "$base.jpg"
+                                saveHint = null
+                                runCatching { saveLauncher.launch(name) }.onFailure {
+                                    pendingSave = null
+                                    saving = false
+                                    saveHint = "无法打开系统保存界面"
+                                }
+                            }
+                        }
+                    }, Modifier.background(Color.Black.copy(alpha = .55f), CircleShape), enabled = !saving) {
+                        Icon(Icons.Outlined.Download, "保存图片", tint = Color.White)
+                    }
+                    IconButton(close, Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)) {
+                        Icon(Icons.Outlined.Close, "关闭预览", tint = Color.White)
+                    }
+                }
+                saveHint?.let { hint ->
+                    Surface(Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                        color = Color.Black.copy(alpha = .75f), shape = CircleShape) {
+                        Text(hint, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), color = Color.White, fontSize = 12.sp)
+                    }
                 }
                 if (ids.size > 1) Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
                     .background(Color.Black.copy(alpha = .65f), CircleShape), verticalAlignment = Alignment.CenterVertically) {

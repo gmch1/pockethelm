@@ -12,11 +12,11 @@ internal data class EnvironmentSnapshot(val profile: ConnectionProfile = Connect
 internal class EnvironmentStore private constructor(app: Application) {
     val vault = Vault(app)
     private var snapshot = EnvironmentSnapshot()
-    var loadError: String? = null
+    @Volatile var loadError: String? = null
         private set
-    var targetPassphrase = ""
+    @Volatile var targetPassphrase = ""
         private set
-    var jumpPassphrase = ""
+    @Volatile var jumpPassphrase = ""
         private set
     init {
         runCatching {
@@ -26,7 +26,7 @@ internal class EnvironmentStore private constructor(app: Application) {
             refresh()
         }.onFailure { loadError = it.message ?: "无法读取连接配置" }
     }
-    fun refresh(): EnvironmentSnapshot {
+    @Synchronized fun refresh(): EnvironmentSnapshot {
         val raw = vault.get("profile")
         val next = EnvironmentSnapshot(raw?.let { ConnectionProfile.from(org.json.JSONObject(it)) } ?: ConnectionProfile(),
             raw != null, vault.get("target-key-name") ?: "未导入", vault.get("jump-key-name") ?: "未导入", snapshot.revision)
@@ -34,13 +34,13 @@ internal class EnvironmentStore private constructor(app: Application) {
         loadError = null
         return snapshot
     }
-    fun hosts(): List<ConnectionProfile> {
+    @Synchronized fun hosts(): List<ConnectionProfile> {
         val known = vault.get("paired-hosts")?.let { org.json.JSONArray(it).objects().map(ConnectionProfile::from) }.orEmpty()
         return (listOfNotNull(snapshot.profile.takeIf { snapshot.saved }) + known)
             .filter { it.useDeviceKey && it.configVersion == 2 }.distinctBy { it.identity }
     }
 
-    fun save(profile: ConnectionProfile, targetPass: String, jumpPass: String) {
+    @Synchronized fun save(profile: ConnectionProfile, targetPass: String, jumpPass: String) {
         profile.validate()
         val known = (listOf(profile) + hosts()).filter { it.useDeviceKey && it.configVersion == 2 }.distinctBy { it.identity }
         val changes = mutableMapOf<String, String?>("profile" to profile.json().toString())
@@ -49,8 +49,8 @@ internal class EnvironmentStore private constructor(app: Application) {
         targetPassphrase = targetPass; jumpPassphrase = jumpPass
         snapshot = refresh().copy(revision = snapshot.revision + 1)
     }
-    fun credentialsChanged() { snapshot = refresh().copy(revision = snapshot.revision + 1) }
-    fun clearPassphrases() { targetPassphrase = ""; jumpPassphrase = "" }
+    @Synchronized fun credentialsChanged() { snapshot = refresh().copy(revision = snapshot.revision + 1) }
+    @Synchronized fun clearPassphrases() { targetPassphrase = ""; jumpPassphrase = "" }
     fun selectedEngine() = runCatching { vault.get("ui:engine").orEmpty() }.getOrDefault("")
     fun selectEngine(id: String) { vault.put("ui:engine", id) }
     companion object {

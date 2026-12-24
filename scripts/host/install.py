@@ -67,6 +67,9 @@ def install(config, check_only):
     if routes.get(ROUTE, command) != command:
         raise ValueError("此开发机已为该入口配置了其他程序。")
     routes[ROUTE] = command
+    web = Path.home() / ".local/share/pockethelm/dsh/web-entry"
+    if web.is_file():
+        routes.setdefault("pockethelm-dsh-web-v1", [str(web)])
     proxy = dispatcher(codex, routes)
     local = Path.home() / ".config/systemd/user" / UNIT
     if local.exists() and "Description=PocketHelm Codex service\n" not in local.read_text():
@@ -83,12 +86,25 @@ def install(config, check_only):
             print("服务构建和启动配置检查通过。未安装。")
             return
         binary.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as target:
-            with build.open("rb") as source:
-                shutil.copyfileobj(source, target)
-        temp = Path(target.name)
-        temp.chmod(0o700)
-        os.replace(temp, binary)
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as target:
+                temp = Path(target.name)
+                with build.open("rb") as source:
+                    shutil.copyfileobj(source, target)
+                target.flush()
+                os.fchmod(target.fileno(), 0o700)
+                os.fsync(target.fileno())
+            os.replace(temp, binary)
+            temp = None
+            parent_fd = os.open(binary.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+        finally:
+            if temp is not None and temp.exists():
+                temp.unlink(missing_ok=True)
     atomic(local, unit(binary, codex))
     for args in (["daemon-reload"], ["enable", UNIT], ["restart", UNIT]):
         subprocess.run([*manager, *args], check=True)

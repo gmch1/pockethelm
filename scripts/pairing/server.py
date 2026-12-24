@@ -66,13 +66,17 @@ def state_lock():
         yield
 
 
-def update_authorized(marker, line=None, auth=None):
+def update_authorized(marker, line=None, auth=None, remove_markers=None):
     auth = auth or AUTH
     auth.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    markers = set(remove_markers or ())
+    if marker:
+        markers.add(marker)
     with (auth.parent / '.codex-remote.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = auth.read_text() if auth.exists() else ''
-        new = ''.join(v for v in old.splitlines(keepends=True) if not v.rstrip().endswith(' ' + marker))
+        new = ''.join(v for v in old.splitlines(keepends=True)
+                      if not any(v.rstrip().endswith(' ' + m) for m in markers))
         if line: new += ('' if not new or new.endswith('\n') else '\n') + line + '\n'
         if new != old: atomic(auth, new, auth.stat().st_mode & 0o777 if auth.exists() else 0o600)
 
@@ -92,6 +96,7 @@ def load_input():
     if len(line) > 16384: raise ValueError('请求过大')
     result = json.loads(line)
     signal.alarm(0)
+    if not isinstance(result, dict): raise ValueError('请求格式无效')
     return result
 
 
@@ -103,18 +108,31 @@ def config():
 def issue(v):
     env = config()
     now = int(time.time())
+    expired_markers = []
+    expired_paths = []
     for path in (BASE / 'tickets').glob('*.json'):
-        if json.loads(path.read_text())['expires'] <= now: revoke_ticket(path.stem)
-    pub, _ = public_key(v['publicKey'])
+        if json.loads(path.read_text())['expires'] <= now:
+            expired_markers.append('codex-remote-pair-' + identifier(path.stem))
+            expired_paths.append(path)
+    pub, _ = public_key(v.get('publicKey'))
     ticket = uuid.uuid4().hex
     expires = now + 300
     state = {k: env[k] for k in ('profile', 'pins', 'targetAlias', 'targetHelper')}
     state.update(expires=expires)
-    save(BASE / 'tickets' / (ticket + '.json'), state)
+    ticket_path = BASE / 'tickets' / (ticket + '.json')
+    save(ticket_path, state)
     expiry = datetime.datetime.fromtimestamp(expires, datetime.timezone.utc).strftime('%Y%m%d%H%M%SZ')
     command = '/usr/bin/python3 ' + shlex.quote(str(BASE / 'server.py')) + ' redeem ' + ticket
     line = 'restrict,expiry-time="' + expiry + '",' + option_command(command) + ' ' + ' '.join(pub.split()[:2]) + ' codex-remote-pair-' + ticket
-    update_authorized('codex-remote-pair-' + ticket, line)
+    try:
+        update_authorized('codex-remote-pair-' + ticket, line, remove_markers=expired_markers)
+    except Exception:
+        try: ticket_path.unlink(missing_ok=True)
+        except OSError: pass
+        raise
+    for path in expired_paths:
+        try: path.unlink(missing_ok=True)
+        except OSError: pass
     return {'id': ticket, 'expires': expires, 'enrollmentUser': pwd.getpwuid(os.geteuid()).pw_name}
 
 
@@ -159,7 +177,7 @@ def redeem(ticket, v):
     ticket = identifier(ticket)
     path = BASE / 'tickets' / (ticket + '.json')
     if not path.exists(): raise ValueError('连接码已失效，请重新生成')
-    pub, device = public_key(v['publicKey'])
+    pub, device = public_key(v.get('publicKey'))
     state = json.loads(path.read_text())
     bind(state, pub, int(time.time()))
     device_path = BASE / 'devices' / (device + '.json')
@@ -245,7 +263,7 @@ def main():
         with state_lock():
             if mode == 'issue': result = issue(value)
             elif mode == 'redeem': result = redeem(sys.argv[2], value)
-            elif mode == 'authorize': result = authorize_target(value['publicKey'])
+            elif mode == 'authorize': result = authorize_target(value.get('publicKey'))
             elif mode == 'revoke-ticket': result = revoke_ticket(sys.argv[2])
             elif mode == 'revoke-device': result = revoke_device(sys.argv[2])
             elif mode == 'revoke-target': result = revoke_device(sys.argv[2], target_only=True)

@@ -25,21 +25,58 @@ internal class CodexWorkspace {
 }
 
 internal class CodexConversation {
-    val items = linkedMapOf<String, TimelineItem>()
+    private class PendingDelta(val kind: String, var turnId: String, val text: StringBuilder)
+    private val backingItems = linkedMapOf<String, TimelineItem>()
+    private val pendingDeltas = LinkedHashMap<String, PendingDelta>()
+    val items: LinkedHashMap<String, TimelineItem>
+        get() {
+            if (pendingDeltas.isNotEmpty()) flushDeltas()
+            return backingItems
+        }
     var cursor: String? = null
     var hasOlderPages = false
     private val consumed = hashSetOf<String>()
 
+    fun flushDeltas() {
+        if (pendingDeltas.isEmpty()) return
+        for ((id, delta) in pendingDeltas) {
+            val old = backingItems[id] ?: TimelineItem(id, delta.kind, "")
+            if (old.status == "completed") continue
+            val appended = delta.text.toString()
+            val length = maxOf(old.text.length, old.originalLength) + appended.length
+            backingItems[id] = old.copy(
+                text = boundedText(old.text + appended),
+                turnId = delta.turnId.ifBlank { old.turnId },
+                originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0
+            )
+        }
+        pendingDeltas.clear()
+    }
+
+    private fun flushDelta(id: String) {
+        val delta = pendingDeltas.remove(id) ?: return
+        val old = backingItems[id] ?: TimelineItem(id, delta.kind, "")
+        if (old.status == "completed") return
+        val appended = delta.text.toString()
+        val length = maxOf(old.text.length, old.originalLength) + appended.length
+        backingItems[id] = old.copy(
+            text = boundedText(old.text + appended),
+            turnId = delta.turnId.ifBlank { old.turnId },
+            originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0
+        )
+    }
+
     /** Preserve the live version and position when adjacent pages overlap.
      * Refuse cursor cycles before mutating anything, so retry uses the same boundary. */
     fun prepend(requested: String, page: List<TimelineItem>, next: String?): List<TimelineItem> {
+        flushDeltas()
         check(next == null || (next != requested && next !in consumed)) { "读到重复的历史记录，请刷新会话。" }
-        val newRows = page.filter { it.id.isNotBlank() && it.id !in items }.distinctBy { it.id }
+        val newRows = page.filter { it.id.isNotBlank() && it.id !in backingItems }.distinctBy { it.id }
         if (newRows.isNotEmpty()) {
-            val current = items.values.toList()
-            items.clear()
-            for (row in newRows) items[row.id] = row
-            for (row in current) items[row.id] = row
+            val current = backingItems.values.toList()
+            backingItems.clear()
+            for (row in newRows) backingItems[row.id] = row
+            for (row in current) backingItems[row.id] = row
         }
         consumed += requested
         hasOlderPages = true
@@ -52,19 +89,20 @@ internal class CodexConversation {
     private var cachedWindow: Map<String, TimelineItem>? = emptyMap()
 
     fun restoreWindow(rows: List<TimelineItem>): Boolean {
-        if (cachedWindow == null || items.isNotEmpty() || rows.isEmpty()) return false
+        if (cachedWindow == null || backingItems.isNotEmpty() || pendingDeltas.isNotEmpty() || rows.isEmpty()) return false
         cachedWindow = rows.associateBy { it.id }
-        items.putAll(checkNotNull(cachedWindow))
+        backingItems.putAll(checkNotNull(cachedWindow))
         return true
     }
 
     /** Retain an explicitly paged prefix only across a proven overlapping boundary. */
     fun latest(page: List<TimelineItem>, next: String?, baseline: Map<String, TimelineItem>) {
+        flushDeltas()
         val boundary = page.firstOrNull()?.id
-        val preserve = hasOlderPages && next != null && boundary in items
-        val older = if (preserve) items.values.takeWhile { it.id != boundary } else emptyList()
+        val preserve = hasOlderPages && next != null && boundary in backingItems
+        val older = if (preserve) backingItems.values.takeWhile { it.id != boundary } else emptyList()
         val before = if (baseline.isEmpty()) cachedWindow ?: baseline else baseline
-        applyHistorySnapshot(items, older + page, before)
+        applyHistorySnapshot(backingItems, older + page, before)
         cachedWindow = null
         if (!preserve) {
             consumed.clear()
@@ -191,30 +229,34 @@ internal class CodexConversation {
 
     fun item(raw: TimelineItem, anchors: List<String>?) {
         if (raw.id.isBlank()) return
-        val previous = items[raw.id]
+        if (raw.id !in backingItems) flushDeltas() else flushDelta(raw.id)
+        val previous = backingItems[raw.id]
         val next = raw.copy(
             timestampMs = raw.timestampMs.takeIf { it > 0 } ?: previous?.timestampMs ?: 0,
             clientId = raw.clientId.ifBlank {
                 previous?.takeIf { it.kind == "userMessage" && raw.kind == "userMessage" }?.clientId.orEmpty()
             })
         if (raw.kind == "userMessage" && previous == null && anchors != null) {
-            val before = items.values.toList()
+            flushDeltas()
+            val before = backingItems.values.toList()
             val positions = anchors.toSet()
             val split = before.indexOfLast { it.id in positions } + 1
-            items.clear()
-            before.take(split).forEach { items[it.id] = it }
-            items[next.id] = next
-            before.drop(split).forEach { items[it.id] = it }
-        } else items[next.id] = next
+            backingItems.clear()
+            before.take(split).forEach { backingItems[it.id] = it }
+            backingItems[next.id] = next
+            before.drop(split).forEach { backingItems[it.id] = it }
+        } else backingItems[next.id] = next
     }
 
     fun delta(id: String, kind: String, text: String, turn: String = "") {
         if (id.isBlank()) return
-        val old = items[id] ?: TimelineItem(id, kind, "")
-        if (old.status == "completed") return
-        val length = maxOf(old.text.length, old.originalLength) + text.length
-        items[id] = old.copy(text = boundedText(old.text + text), turnId = turn.ifBlank { old.turnId },
-            originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0)
+        val existing = backingItems[id]
+        if (existing?.status == "completed") return
+        val entry = pendingDeltas.getOrPut(id) { PendingDelta(kind, turn, StringBuilder()) }
+        if (turn.isNotBlank()) entry.turnId = turn
+        entry.text.append(text)
+        // Bound the in-flight delta buffer itself so extreme single-interval bursts stay bounded.
+        if (entry.text.length > MAX_ITEM_TEXT * 2) flushDelta(id)
     }
 }
 

@@ -116,4 +116,91 @@ class ReplyImageTest {
         assertNull(reader.readReplyImage(paths, "/other/image.png"))
         assertEquals(1, reads)
     }
+
+    @Test fun documentLinksSupportLineAnchorsCommonTypesAndRootSlash() {
+        assertEquals(
+            "/home/test/projects/demo/src/Main.kt",
+            paths.document("file:///home/test/projects/demo/src/Main.kt#L10-L25")
+        )
+        assertEquals(
+            "/home/test/projects/demo/.github/workflows/ci.yml",
+            paths.document(".github/workflows/ci.yml")
+        )
+        assertEquals(
+            "/home/test/projects/demo/Makefile",
+            paths.document("Makefile")
+        )
+        assertEquals(
+            "/home/test/projects/demo/report 50% [1].json",
+            paths.document("report 50% [1].json")
+        )
+        assertNull(paths.document(".private/secret.json"))
+        val deep = (1..20).joinToString("/") { "d$it" } + "/out.tar.gz"
+        assertEquals("/home/test/projects/demo/$deep", paths.document(deep))
+        val rootSlash = ReplyImagePaths("/", "/workspace/app")
+        assertEquals("/workspace/app/config.toml", rootSlash.document("config.toml"))
+        // Dot-directory cwd under root="/" must still be blocked.
+        val rootDotCwd = ReplyImagePaths("/", "/home/user/.config")
+        assertNull(rootDotCwd.document("config.toml"))
+        // Task-exported screenshot must resolve its specific root for chunkedFileRead.
+        val taskShot = "/home/test/.local/state/pockethelm/my-task/screenshots/shot.png"
+        assertEquals("/home/test/.local/state/pockethelm/my-task/screenshots", paths.rootOf(taskShot, true))
+        // Mixed plain image + file:/// document in a single paragraph must emit both.
+        val mixed = parseMarkdown("图：$screenshot 文档：file:///home/test/projects/demo/Makefile", paths)
+        assertTrue(mixed.any { it.kind == "photos" && it.runs.any { r -> r.photo == screenshot } })
+        assertTrue(mixed.any { it.kind == "files" && it.runs.any { r -> r.file == "/home/test/projects/demo/Makefile" } })
+
+        // Inline code file reference keeps visible label in prose AND emits a FileCard block.
+        val blocks = parseMarkdown("请查看 `docs/report.json` 文件", paths)
+        val prose = blocks.first { it.kind == "text" }.runs.joinToString("") { it.text }
+        assertTrue("inline code filename must stay visible: $prose", prose.contains("docs/report.json"))
+        val files = blocks.filter { it.kind == "files" }.flatMap { it.runs.mapNotNull { r -> r.file } }
+        assertEquals(listOf("/home/test/projects/demo/docs/report.json"), files)
+    }
+
+    @Test fun fileInfoAllowsOsAncestorSymlinksAndChunkedDownloadStreamsToFile() = runBlocking {
+        val checkedDirs = mutableListOf<String>()
+        var chunkModified = 200L
+        val rpc = object : RpcEndpoint {
+            override suspend fun writeNotification(method: String, params: JSONObject) = Unit
+            override suspend fun call(method: String, params: JSONObject, timeout: Long,
+                onResult: (suspend (JSONObject) -> Unit)?, onDispatched: ((String) -> Unit)?): JSONObject {
+                return when (method) {
+                    "fs/getMetadata" -> {
+                        val p = params.getString("path")
+                        checkedDirs += p
+                        // Simulate /home being an OS symlink: must NOT be queried or fail!
+                        assertNotEquals("/home", p)
+                        assertNotEquals("/home/test", p)
+                        val isFile = p.endsWith("out.json")
+                        obj("isFile" to isFile, "isDirectory" to !isFile, "isSymlink" to false, "sizeBytes" to 5L, "modifiedAtMs" to 100L)
+                    }
+                    "host/fileInfo" -> obj("isFile" to true, "isSymlink" to false, "sizeBytes" to 6L, "modifiedAtMs" to 200L)
+                    "host/readFileChunk" -> {
+                        val offset = params.getLong("offset")
+                        if (offset == 0L) obj("dataBase64" to "YWJj", "bytesRead" to 3, "sizeBytes" to 6L, "modifiedAtMs" to 200L, "eof" to false)
+                        else obj("dataBase64" to "ZGVm", "bytesRead" to 3, "sizeBytes" to 6L, "modifiedAtMs" to chunkModified, "eof" to true)
+                    }
+                    else -> error(method)
+                }
+            }
+        }
+        val direct = CodexEngineClient(EngineOrigin("test", "codex", "s"), rpc, "/home/test/projects", chunkedFileRead = false)
+        val info = direct.fileInfo(paths, "/home/test/projects/demo/sub/out.json", false)
+        assertEquals(5L, info.size)
+        assertTrue("/home/test/projects/demo" in checkedDirs)
+
+        val chunked = CodexEngineClient(EngineOrigin("test", "codex", "s"), rpc, "/home/test/projects", chunkedFileRead = true)
+        val hostInfo = chunked.fileInfo(paths, "/home/test/projects/demo/out.json", false)
+        val tmp = java.io.File.createTempFile("chunk-test", ".tmp")
+        try {
+            chunked.downloadToFile(paths, hostInfo, tmp, RemoteFile.MAX_FILE, false)
+            assertEquals("abcdef", tmp.readText())
+            // Mid-transfer modification must fail cleanly instead of stitching mismatched chunks.
+            chunkModified = 999L
+            assertTrue(runCatching { chunked.downloadToFile(paths, hostInfo, tmp, RemoteFile.MAX_FILE, false) }.isFailure)
+        } finally {
+            tmp.delete()
+        }
+    }
 }

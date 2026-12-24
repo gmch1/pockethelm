@@ -15,6 +15,20 @@ data class ChatAttachment(
     val fileName get() = ImagePolicy.outputFileName(id)
     fun summary() = "$displayName (${bytes / 1024}KB)"
 
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ChatAttachment) return false
+        return id == other.id && displayName == other.displayName && mime == other.mime && data.contentEquals(other.data)
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + data.contentHashCode()
+        result = 31 * result + displayName.hashCode()
+        result = 31 * result + mime.hashCode()
+        return result
+    }
+
     companion object {
         fun new(processed: ByteArray, sourceName: String): ChatAttachment {
             val id = java.util.UUID.randomUUID().toString().replace("-", "").take(20)

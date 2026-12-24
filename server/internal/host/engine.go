@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -26,7 +27,11 @@ func decode(data []byte) (Object, error) {
 	var o Object
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if !json.Valid(data) || d.Decode(&o) != nil || o == nil {
+	if err := d.Decode(&o); err != nil || o == nil {
+		return nil, errors.New("消息格式不正确")
+	}
+	var trailing any
+	if err := d.Decode(&trailing); err != io.EOF {
 		return nil, errors.New("消息格式不正确")
 	}
 	return o, nil
@@ -70,7 +75,9 @@ type Codex struct {
 
 // The CLI proxy speaks WebSocket frames on its stdin/stdout. No TCP listener.
 func OpenCodex(ctx context.Context, bin string) (*Codex, error) {
-	if err := exec.CommandContext(ctx, bin, "app-server", "daemon", "start").Run(); err != nil {
+	startCtx, cancelStart := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelStart()
+	if err := exec.CommandContext(startCtx, bin, "app-server", "daemon", "start").Run(); err != nil {
 		return nil, fmt.Errorf("启动 Codex 失败: %w", err)
 	}
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
@@ -114,6 +121,7 @@ func OpenCodex(ctx context.Context, bin string) (*Codex, error) {
 
 func (c *Codex) Run(notify func(Object)) {
 	defer close(c.done)
+	badFrames := 0
 	for {
 		_, data, err := c.socket.ReadMessage()
 		if err != nil {
@@ -121,8 +129,14 @@ func (c *Codex) Run(notify func(Object)) {
 		}
 		msg, err := decode(data)
 		if err != nil {
-			return
+			badFrames++
+			fmt.Fprintf(os.Stderr, "pockethelmd: ignoring malformed codex frame (%d): %v\n", badFrames, err)
+			if badFrames >= 5 {
+				return
+			}
+			continue
 		}
+		badFrames = 0
 		if str(msg["method"]) != "" {
 			notify(msg)
 			continue
