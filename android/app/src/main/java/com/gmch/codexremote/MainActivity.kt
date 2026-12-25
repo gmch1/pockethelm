@@ -2,6 +2,7 @@ package com.gmch.codexremote
 
 import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.gmch.codexremote.app.*
 import com.gmch.codexremote.engines.*
 import com.gmch.codexremote.engines.codex.AccessMode
@@ -167,7 +168,7 @@ private val decisionLabels = linkedMapOf("accept" to "允许", "acceptForSession
 @Composable
 internal fun CodexApprovalSheet(
     approvals: List<PendingApproval>, items: List<TimelineItem>, enabled: Boolean,
-    decide: (PendingApproval, String) -> Unit, onDismiss: () -> Unit
+    decide: (PendingApproval, String) -> Unit, readFull: suspend (TimelineItem) -> String, onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -180,7 +181,7 @@ internal fun CodexApprovalSheet(
                     if (approval.kind == "fileChange" && approval.grantRoot.isNotBlank())
                         Text("授权目录：${approval.grantRoot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                     // Compact by default, expandable in full: never authorize against a clipped command.
-                    ApprovalBody(approval, items)
+                    ApprovalBody(approval, items, readFull)
                     when {
                         approval.sent -> Text("已发送，等待服务器确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         approval.decisions.isEmpty() -> Text(
@@ -205,8 +206,14 @@ internal fun CodexApprovalSheet(
 /** Monospace body, collapsed to a few lines by default with an explicit expand toggle.
  *  File changes append the timeline item's own text (same thread only, by itemId). */
 @Composable
-private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>) {
-    val itemText = if (approval.kind == "fileChange") items.firstOrNull { it.id == approval.itemId }?.text.orEmpty() else ""
+private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>, readFull: suspend (TimelineItem) -> String) {
+    val matched = if (approval.kind == "fileChange") items.firstOrNull { it.id == approval.itemId } else null
+    var loadedFull by remember(approval.key, matched) { mutableStateOf<String?>(null) }
+    var loadingFull by remember(approval.key) { mutableStateOf(false) }
+    var loadError by remember(approval.key, matched) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val itemText = loadedFull ?: matched?.text.orEmpty()
+    val truncated = matched != null && matched.originalLength > 0 && loadedFull == null
     val body = listOf(approval.body, itemText).filter { it.isNotBlank() }.joinToString("\n\n")
     if (body.isBlank()) return
     var expanded by remember(approval.key) { mutableStateOf(false) }
@@ -215,6 +222,23 @@ private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>) {
         SelectionContainer {
             Text(body, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                 maxLines = if (expanded) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis)
+        }
+        if (truncated) {
+            Text("当前改动预览已截断，请先读取完整内容再确认。", fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+            TextButton({
+                if (loadingFull) return@TextButton
+                loadingFull = true; loadError = null
+                scope.launch {
+                    try {
+                        loadedFull = readFull(matched)
+                        expanded = true
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { loadError = e.message ?: "读取完整改动失败" }
+                    finally { loadingFull = false }
+                }
+            }, enabled = !loadingFull) { Text(if (loadingFull) "正在读取完整改动…" else "读取完整改动") }
+            loadError?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
         }
         Text(if (expanded) "收起" else "展开完整内容", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 4.dp))

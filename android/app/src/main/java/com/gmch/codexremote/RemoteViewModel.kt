@@ -120,6 +120,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // protects newly uploaded remote temp files from concurrent back()/discardAttachmentDraft().
     private val inFlightAttachments = HashSet<String>()
     private var hostChunkedFiles = false
+    private var hostCompactHistory = false
     // Only the debounce timer belongs to the screen. A queued disk write must survive
     // ViewModel.clear(), which cancels viewModelScope before calling onCleared().
     private class DraftWrite(val text: String, val revision: String) {
@@ -197,7 +198,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun client() = rpc ?: error("请先连接开发机")
     internal fun sessionClient(connection: RpcClient = client()) = CodexEngineClient(
         EngineOrigin(mutable.value.profile.resumeIdentity, "codex", mutable.value.profile.binary),
-        connection, mutable.value.profile.root, chunkedFileRead = hostChunkedFiles)
+        connection, mutable.value.profile.root, chunkedFileRead = hostChunkedFiles,
+        compactHistory = hostCompactHistory)
     private fun action(block: suspend () -> Unit): Job {
         lateinit var job: Job
         job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -318,6 +320,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         reconnectJob?.cancel(); reconnectJob = null
         epoch++
         hostChunkedFiles = false
+        hostCompactHistory = false
         lastLiveEventAt = 0L
         lastLiveEventThreadId = ""
         inFlightAttachments.clear()
@@ -508,6 +511,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     hostChunkedFiles = mutable.value.useHost &&
                         initialized.optJSONObject("capabilities")?.optBoolean("chunkedFileRead") == true
+                    hostCompactHistory = mutable.value.useHost &&
+                        initialized.optJSONObject("capabilities")?.optBoolean("compactHistory") == true
                     val journal = journal()
                     withTimeoutOrNull(6000) { journal.cleanup(connection) }
                     ensureActive()
@@ -957,9 +962,25 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun quoteChange(file: ReviewFile, index: Int): Boolean {
         val s = mutable.value
-        if (file !in reviewFiles(s.items) || s.historyCached || s.editorLoading || s.editorError != null) return false
+        if (file.file.truncated || file !in reviewFiles(s.items) || s.historyCached || s.editorLoading || s.editorError != null) return false
         appendDraft(file.citation(index))
         return true
+    }
+
+    internal suspend fun hydrateFileChange(itemId: String, turnId: String): List<FilePatch> {
+        val scope = attachmentScope()
+        val id = checkNotNull(mutable.value.selected).id
+        val (patches, fullText) = sessionClient().fullFileChanges(id, turnId, itemId)
+        check(scope == attachmentScope())
+        val buffer = workspace.thread(id)
+        val existing = buffer.items[itemId]
+        if (existing != null && existing.kind == "fileChange" && existing.turnId == turnId) {
+            val hydrated = existing.copy(text = boundedText(fullText),
+                originalLength = if (fullText.length > MAX_ITEM_TEXT) fullText.length else 0, files = patches)
+            buffer.item(hydrated, null)
+            mutable.update { it.copy(items = buffer.items.values.toList()) }
+        }
+        return patches
     }
 
     internal fun preparePlan(item: TimelineItem) = action {

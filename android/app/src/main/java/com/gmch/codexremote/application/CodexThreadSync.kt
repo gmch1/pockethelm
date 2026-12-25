@@ -107,14 +107,19 @@ internal class CodexThreadSync(
             }
             latest = reader.latestTurn(ref)
         }
-        reader.history(ref, onPage = { snapshot ->
+        val coldOpen = buffer.items.isEmpty() && !buffer.hasOlderPages
+        var windowReset = false
+        reader.history(ref, cursor = null, limit = if (coldOpen) 20 else 100, onPage = { snapshot ->
             withContext(Dispatchers.Main) {
                 if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
-                    buffer.latest(snapshot.items.map { it.presentationItem() }, snapshot.next?.token, baseline)
+                    if (buffer.latest(snapshot.items.map { it.presentationItem() }, snapshot.next?.token, baseline)) {
+                        windowReset = true
+                    }
                     mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
                 }
             }
         })
+        if (windowReset) prefetched = null
         if (generation != epoch || mutable.value.selected?.id != id || version != selectionVersion) return
         var updated = session.copy(model = mutable.value.modelSettings?.model ?: session.model, lastTurnStatus = latest?.status.orEmpty(),
             activeTurnId = if (session.runtime == "active" && latest?.status == "inProgress") latest.id else "")

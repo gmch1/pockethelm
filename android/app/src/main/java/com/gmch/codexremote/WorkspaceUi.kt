@@ -745,6 +745,31 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
         val index = rows.indexOfFirst { it.id == jump }
         if (jump != null && index >= 0) { list.scrollToItem(index); jump = null }
     }
+    val contentVm = LocalCodexContent.current
+    var readingProcess by remember { mutableStateOf<Pair<TimelineItem, String>?>(null) }
+    val inspectProcess: (TimelineItem, String) -> Unit = { item, title ->
+        if (item.originalLength > 0 && contentVm != null) readingProcess = item to title
+        else {
+            val description = if (item.kind == "imageView") "助手在开发机查看了内部图片。需要这张图时，可让助手将它导出到当前项目的 artifacts 目录。" else item.text
+            detail(title, description)
+        }
+    }
+    readingProcess?.let { (item, label) ->
+        var full by remember(item.id) { mutableStateOf(item.text) }
+        var title by remember(item.id) { mutableStateOf(label) }
+        LaunchedEffect(item.id) {
+            title = "正在读取完整内容…"
+            try {
+                full = checkNotNull(contentVm).readFullMessage(item)
+                title = label
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                title = "全文加载失败，当前显示节选"
+            }
+        }
+        TextReader(full, title, monospace = true) { readingProcess = null }
+    }
     Column(modifier) {
         val canRead = connected && !busy && !loading
         if (questions.isNotEmpty() && (hasMore || !foldProcesses || questions.size > 1 || rows.size > 3))
@@ -805,7 +830,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                         agent = if (row.item.kind == "plan") "计划" else agent, replyPhotos = replyPhotos, detail = detail)
                     "processRow" -> {
                         val group = groups[row.key]
-                        if (group == null) ProcessRow(row.item!!, detail) else ProcessGroup(group, detail)
+                        if (group == null) ProcessRow(row.item!!, detail, inspectProcess) else ProcessGroup(group, detail, inspectProcess)
                     }
                     else -> {}
                 }
@@ -918,7 +943,11 @@ internal fun AgentParagraph(item: TimelineItem, agent: String, replyPhotos: Repl
 
 /** Codex-style single-line process row: leading verb, gray text, chevron into the detail sheet. */
 @Composable
-internal fun ProcessRow(item: TimelineItem, detail: (String, String) -> Unit) {
+internal fun ProcessRow(
+    item: TimelineItem,
+    detail: (String, String) -> Unit,
+    onInspect: ((TimelineItem, String) -> Unit)? = null
+) {
     val failed = processStatusFailed(item.status)
     val icon = when (item.kind) {
         "commandExecution" -> Icons.Outlined.Terminal
@@ -927,10 +956,13 @@ internal fun ProcessRow(item: TimelineItem, detail: (String, String) -> Unit) {
         "mcpToolCall", "dynamicToolCall" -> Icons.Outlined.GridView
         else -> Icons.Outlined.Extension
     }
-    if (item.originalLength > 0) LongMessage(item, processRowTitle(item.kind, item.text))
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看完整内容") {
-        val description = if (item.kind == "imageView") "助手在开发机查看了内部图片。需要这张图时，可让助手将它导出到当前项目的 artifacts 目录。" else item.text
-        detail(processRowTitle(item.kind, item.text), description)
+        val title = processRowTitle(item.kind, item.text)
+        if (onInspect != null) onInspect(item, title)
+        else {
+            val description = if (item.kind == "imageView") "助手在开发机查看了内部图片。需要这张图时，可让助手将它导出到当前项目的 artifacts 目录。" else item.text
+            detail(title, description)
+        }
     }
         .padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(15.dp),

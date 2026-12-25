@@ -571,15 +571,20 @@ class RemoteSendRealtimeTest {
             "content" to JSONArray().put(obj("type" to "text", "text" to "问题$i"))))
         bridge.scripted["thread/items/list"] = { request ->
             val params = request.getJSONObject("params")
-            assertEquals(100, params.getInt("limit"))
             val cursor = params.string("cursor")
+            val expectedLimit = if (cursor.isEmpty() && calls.isEmpty()) 20 else 100
+            assertEquals(expectedLimit, params.getInt("limit"))
             calls.add(cursor)
             val rows = JSONArray()
             val next = when (cursor) {
                 "" -> {
                     rows.put(question(12))
-                    repeat(99) { rows.put(obj("item" to obj("type" to "reasoning", "id" to "r$it"))) }
-                    "second"
+                    repeat(19) { rows.put(obj("item" to obj("type" to "reasoning", "id" to "r$it"))) }
+                    if (expectedLimit > 20) {
+                        (11 downTo 6).forEach { rows.put(question(it)) }
+                        (5 downTo 1).forEach { rows.put(question(it)) }
+                    }
+                    if (expectedLimit > 20) "fourth" else "second"
                 }
                 "second" -> {
                     gate.await(8, TimeUnit.SECONDS)

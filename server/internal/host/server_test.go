@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -637,6 +638,227 @@ func TestPollResumesNotLoadedBeforeQueueList(t *testing.T) {
 	}
 }
 
+type mediaAndCompactFake struct {
+	fake
+	lastListParams Object
+	listResp       Object
+	readResp       Object
+}
+
+func (f *mediaAndCompactFake) Call(ctx context.Context, m string, p Object) (Object, error) {
+	if m == "thread/items/list" {
+		f.mu.Lock()
+		f.lastListParams = cloneObject(p)
+		resp := f.listResp
+		f.mu.Unlock()
+		return resp, nil
+	}
+	if m == "thread/items/read" {
+		f.mu.Lock()
+		resp := f.readResp
+		f.mu.Unlock()
+		return resp, nil
+	}
+	return f.fake.Call(ctx, m, p)
+}
+
+func TestStripMediaAndCompactHistory(t *testing.T) {
+	db, err := OpenStore(filepath.Join(t.TempDir(), "compact.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	hugeB64 := "data:image/png;base64," + strings.Repeat("A", 2048)
+	hugeOutput := strings.Repeat("中", 9000) + "TAIL_MARKER"
+	hugeDiff := strings.Repeat("+line\n", 3000)
+	hugePlan := strings.Repeat("p", 30000)
+	hugeAgent := strings.Repeat("回", 25000)
+
+	fixture := Object{
+		"data": []any{
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "imageGeneration", "id": "img1", "status": "completed",
+				"savedPath": "/tmp/out.png", "result": strings.Repeat("B", 10000),
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "userMessage", "id": "u1", "clientId": "c1",
+				"content": []any{
+					Object{"type": "image", "url": hugeB64},
+					Object{"type": "text", "text": "hello"},
+				},
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "reasoning", "id": "r1",
+				"summary": []any{"step"}, "encrypted_content": "secret", "encryptedContent": "secret2",
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "commandExecution", "id": "cmd1", "status": "completed",
+				"command": "cat big", "aggregatedOutput": hugeOutput,
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "fileChange", "id": "fc1", "status": "completed",
+				"changes": []any{Object{"path": "a.kt", "diff": hugeDiff}},
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "fileChange", "id": "fc-live", "status": "inProgress",
+				"changes": []any{Object{"path": "live.kt", "diff": hugeDiff}},
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "dynamicToolCall", "id": "dt1", "status": "completed", "tool": "fetch",
+				"contentItems": []any{
+					Object{"type": "inputImage", "imageUrl": hugeB64},
+					Object{"type": "inputText", "text": strings.Repeat("x", 9000)},
+				},
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "mcpToolCall", "id": "mcp1", "status": "completed", "server": "s", "tool": "t",
+				"result": Object{"html": "<tag>" + strings.Repeat("y", 9000)},
+				"error":  strings.Repeat("e", 9000),
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "plan", "id": "p1", "status": "completed", "text": hugePlan,
+			}},
+			Object{"turnId": "turn-1", "item": Object{
+				"type": "agentMessage", "id": "a1", "status": "completed", "text": hugeAgent,
+			}},
+		},
+	}
+
+	mf := &mediaAndCompactFake{listResp: fixture, readResp: fixture}
+	s := New(db, mf)
+
+	// 1. Legacy client (no pockethelmCompact): strips media, keeps full text & diff, never mutates fixture.
+	legacy, err := s.route(t.Context(), "thread/items/list", Object{"threadId": "t", "limit": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lItems := array(legacy["data"])
+	imgLegacy := object(object(lItems[0])["item"])
+	if _, has := imgLegacy["result"]; has || str(imgLegacy["savedPath"]) != "/tmp/out.png" {
+		t.Fatalf("expected imageGeneration.result stripped & savedPath kept: %v", imgLegacy)
+	}
+	cmdLegacy := object(object(lItems[3])["item"])
+	if str(cmdLegacy["aggregatedOutput"]) != hugeOutput {
+		t.Fatalf("legacy client should not receive truncated commandExecution output")
+	}
+	// Fixture itself must remain unmutated (copy-on-write).
+	if str(object(object(array(fixture["data"])[0])["item"])["result"]) == "" {
+		t.Fatal("fixture was mutated in place")
+	}
+
+	// 2. Compact client: pockethelmCompact stripped before upstream, media stripped, terminal big fields truncated.
+	compact, err := s.route(t.Context(), "thread/items/list", Object{"threadId": "t", "limit": 20, "pockethelmCompact": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := mf.lastListParams["pockethelmCompact"]; leaked {
+		t.Fatal("pockethelmCompact must not leak to upstream codex engine")
+	}
+	cItems := array(compact["data"])
+	uItem := object(object(cItems[1])["item"])
+	if _, hasUrl := object(array(uItem["content"])[0])["url"]; hasUrl {
+		t.Fatal("userMessage data: url should be stripped")
+	}
+	rItem := object(object(cItems[2])["item"])
+	if _, h1 := rItem["encrypted_content"]; h1 {
+		t.Fatal("reasoning encrypted_content should be stripped")
+	}
+	if _, h2 := rItem["encryptedContent"]; h2 {
+		t.Fatal("reasoning encryptedContent should be stripped")
+	}
+	cmdCompact := object(object(cItems[3])["item"])
+	if utf16Len(str(cmdCompact["aggregatedOutput"])) > compactToolLimit {
+		t.Fatalf("commandExecution preview exceeded limit: %d", utf16Len(str(cmdCompact["aggregatedOutput"])))
+	}
+	if !strings.Contains(str(cmdCompact["aggregatedOutput"]), "TAIL_MARKER") {
+		t.Fatal("expected tail preserved in truncated preview")
+	}
+	if cmdCompact["pockethelmOriginalLength"] != utf16Len(hugeOutput) {
+		t.Fatalf("expected UTF-16 length %d, got %v", utf16Len(hugeOutput), cmdCompact["pockethelmOriginalLength"])
+	}
+	fcCompact := object(object(cItems[4])["item"])
+	ch0 := object(array(fcCompact["changes"])[0])
+	if ch0["pockethelmTruncated"] != true || ch0["pockethelmOriginalLines"] != 3001 {
+		t.Fatalf("unexpected compact fileChange metadata: %v", ch0)
+	}
+	wantVer := digestParts("turn-1", "fc1", "a.kt", hugeDiff)[:12]
+	if str(ch0["pockethelmVersion"]) != wantVer {
+		t.Fatalf("version mismatch: got %q want %q", str(ch0["pockethelmVersion"]), wantVer)
+	}
+	// inProgress fileChange must NOT be compact-truncated (protects pending approvals).
+	fcLive := object(object(cItems[5])["item"])
+	if str(object(array(fcLive["changes"])[0])["diff"]) != hugeDiff {
+		t.Fatal("inProgress fileChange must not be truncated")
+	}
+	// dynamicToolCall.contentItems must remain a JSON array.
+	dtCompact := object(object(cItems[6])["item"])
+	if arr := array(dtCompact["contentItems"]); len(arr) != 1 {
+		t.Fatalf("dynamicToolCall.contentItems must remain an array, got %T %v", dtCompact["contentItems"], dtCompact["contentItems"])
+	}
+	// mcpToolCall truncates both result and error.
+	mcpCompact := object(object(cItems[7])["item"])
+	if utf16Len(str(mcpCompact["result"])) > compactToolLimit || utf16Len(str(mcpCompact["error"])) > compactToolLimit {
+		t.Fatal("mcpToolCall result and error must both be truncated")
+	}
+	// plan < 120k must NOT be truncated.
+	planCompact := object(object(cItems[8])["item"])
+	if str(planCompact["text"]) != hugePlan || planCompact["pockethelmOriginalLength"] != nil {
+		t.Fatal("plan under 120k must not be truncated")
+	}
+	// agentMessage > 24k IS truncated with UTF-16 originalLength.
+	agentCompact := object(object(cItems[9])["item"])
+	if utf16Len(str(agentCompact["text"])) > compactMessageLimit || agentCompact["pockethelmOriginalLength"] != 25000 {
+		t.Fatalf("unexpected agentMessage compact result: len=%d orig=%v", utf16Len(str(agentCompact["text"])), agentCompact["pockethelmOriginalLength"])
+	}
+
+	// 3. thread/items/read strips media (no 10MB base64 blobs) but NEVER truncates text/diffs.
+	readFull, err := s.route(t.Context(), "thread/items/read", Object{"threadId": "t", "turnId": "turn-1", "itemIds": []any{"cmd1", "img1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rItems := array(readFull["data"])
+	if _, has := object(object(rItems[0])["item"])["result"]; has {
+		t.Fatal("thread/items/read should strip unused imageGeneration.result")
+	}
+	if str(object(object(rItems[3])["item"])["aggregatedOutput"]) != hugeOutput {
+		t.Fatal("thread/items/read must keep full untruncated tool output")
+	}
+
+	// 4. Notify strips media on item/completed before encoding to peers.
+	left, right := net.Pipe()
+	defer left.Close()
+	_ = left.SetDeadline(time.Now().Add(3 * time.Second))
+	go s.Serve(t.Context(), right)
+	scan := bufio.NewScanner(left)
+	fmt.Fprintln(left, `{"id":1,"method":"initialize"}`)
+	if !scan.Scan() {
+		t.Fatal(scan.Err())
+	}
+	initAck, _ := decode(scan.Bytes())
+	if object(object(initAck["result"])["capabilities"])["compactHistory"] != true {
+		t.Fatalf("missing compactHistory capability: %v", initAck)
+	}
+	s.Notify(Object{
+		"method": "item/completed",
+		"params": Object{
+			"threadId": "t",
+			"item": Object{
+				"type": "imageGeneration", "id": "live-img", "status": "completed",
+				"savedPath": "/tmp/live.png", "result": strings.Repeat("Z", 10000),
+			},
+		},
+	})
+	if !scan.Scan() {
+		t.Fatal(scan.Err())
+	}
+	ev, _ := decode(scan.Bytes())
+	evItem := object(object(ev["params"])["item"])
+	if _, has := evItem["result"]; has || str(evItem["savedPath"]) != "/tmp/live.png" {
+		t.Fatalf("Notify item/completed did not strip imageGeneration.result: %v", evItem)
+	}
+}
+
 type approvalRecorder struct {
 	*fake
 	replies []Object
@@ -733,5 +955,24 @@ func TestQueueReceiptMatchesSubmission(t *testing.T) {
 				t.Fatalf("expected retained unknown: %v", rows)
 			}
 		})
+	}
+}
+
+func TestMediaOmissionKeepsSurroundingToolText(t *testing.T) {
+	image := "data:image/png;base64," + strings.Repeat("A", 2048)
+	for _, prefix := range []string{"", "before: "} {
+		text := prefix + image + "\nERROR: example"
+		item := Object{"type": "functionCallOutput", "output": text}
+		page := Object{"data": []any{Object{"item": item}}}
+		event := stripNotifyMedia(Object{"params": Object{"item": item}})
+		outputs := []Object{object(object(event["params"])["item"])}
+		for _, result := range []Object{stripListMedia(page), compactListResult(page)} {
+			outputs = append(outputs, object(object(array(result["data"])[0])["item"]))
+		}
+		for _, out := range outputs {
+			if out["output"] != prefix+omittedImageLabel+"\nERROR: example" || item["output"] != text {
+				t.Fatal("lost surrounding text or mutated original")
+			}
+		}
 	}
 }

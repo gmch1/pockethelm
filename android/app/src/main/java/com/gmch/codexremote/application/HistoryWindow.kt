@@ -19,7 +19,7 @@ internal class HistoryWindow private constructor(
 
     companion object {
         fun opening(loaded: Collection<TimelineItem>) =
-            HistoryWindow(12, 12, 3L * 1024 * 1024).apply { accept(loaded) }
+            HistoryWindow(12, 13, 3L * 1024 * 1024).apply { accept(loaded) }
         fun earlier() = HistoryWindow(6, 5, 1536L * 1024)
     }
 }

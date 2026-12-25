@@ -1,10 +1,14 @@
 # PocketHelm · 掌舵
 
-原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.13（60）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
+原生 Android 客户端，通过 SSH 管理开发机上的 Codex 和 DeepSeek dsh 会话和任务。Kotlin / Jetpack Compose，Android 8.0+。商店版本 2.0.14（61）。当前版本按 Codex CLI 0.177.1 的 App Server 定义接入。
 
 源码仓库：[gmch1/pockethelm](https://github.com/gmch1/pockethelm) · [CI](https://github.com/gmch1/pockethelm/actions/workflows/ci.yml)
 
 新建默认完全访问，可改为只读或工作区写入。已有会话沿用开发机权限。切到后台后只在连接仍存续时提供可选本机提醒，连接释放后任务继续在开发机执行。
+
+## 2.0.14 · 长会话加载提速
+
+Codex 冷打开会话时优先读取最近 20 项，再后台补齐历史。更新开发机服务后，历史中的生成图片按需读取，长工具输出和代码改动可以点开查看全文。直连模式不享受服务端精简。[验证记录](docs/tasks/2026-12-25-compact-history.md)
 
 ## 2.0.13 · 会话和消息可靠性
 

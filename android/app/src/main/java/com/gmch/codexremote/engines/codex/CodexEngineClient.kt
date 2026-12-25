@@ -23,7 +23,8 @@ internal data class CodexTurnHead(val id: String, val status: String)
 internal data class CodexAttachment(val response: JSONObject, val unmaterialized: Boolean, val session: EngineSessionRef, internal val owner: RpcEndpoint)
 internal data class CodexCreated(override val session: CodexSession, val settings: ModelSettings) : EngineCreatedSession
 internal class CodexEngineClient(override val origin: EngineOrigin, private val rpc: RpcEndpoint,
-    private val root: String, private val chunkedFileRead: Boolean = false) : EngineClient {
+    private val root: String, private val chunkedFileRead: Boolean = false,
+    private val compactHistory: Boolean = false) : EngineClient {
     init { require(origin.engine == "codex") }
     override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, true)
     fun session(id: String) = EngineSessionRef(origin, id)
@@ -114,33 +115,54 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             item.copy(turnId = entry.string("turnId", item.turnId), timestampMs = messageTimestamp(entry.opt("startedAtMs")).takeIf { it > 0 } ?: item.timestampMs)
         } }.reversed().map { it.engineItem() },
         value.string("nextCursor").takeIf { it.isNotBlank() }?.let { HistoryCursor(session, it) })
-    override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage {
+    private fun listParams(threadId: String, cursor: String?, limit: Int, sortDirection: String = "desc", turnId: String? = null) =
+        obj("threadId" to threadId, "cursor" to cursor, "limit" to limit, "sortDirection" to sortDirection, "turnId" to turnId).apply {
+            if (compactHistory) put("pockethelmCompact", true)
+        }
+
+    override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage =
+        history(session, cursor, limit = 100, onPage = onPage)
+
+    suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, limit: Int, onPage: (suspend (HistoryPage) -> Unit)? = null): HistoryPage {
         validateTarget(session, cursor)
         // Preserve receive-order snapshot application; do not move this callback to
         // the caller's continuation, which could run after newer streaming events.
         var decoded: HistoryPage? = null
-        val result = rpc.call("thread/items/list", obj("threadId" to session.nativeId, "cursor" to cursor?.token,
-            "limit" to 100, "sortDirection" to "desc"), onResult = if (onPage == null) null else { value ->
+        val result = rpc.call("thread/items/list", listParams(session.nativeId, cursor?.token, limit),
+            onResult = if (onPage == null) null else { value ->
                 val snapshot = page(session, value); decoded = snapshot; onPage(snapshot)
             })
         return decoded ?: page(session, result)
     }
-    suspend fun fullItem(thread: String, item: TimelineItem): String {
-        require(item.turnId.isNotBlank() && item.id.isNotBlank())
-        val response = rpc.call("thread/items/read", obj("threadId" to thread, "turnId" to item.turnId,
-            "itemIds" to JSONArray().put(item.id)))
-        val raw = response.getJSONArray("data").objects().firstOrNull {
-            it.string("turnId") == item.turnId && it.optJSONObject("item")?.string("id") == item.id
+
+    private suspend fun readRawItem(thread: String, turnId: String, itemId: String): JSONObject {
+        require(turnId.isNotBlank() && itemId.isNotBlank())
+        val response = rpc.call("thread/items/read", obj("threadId" to thread, "turnId" to turnId,
+            "itemIds" to JSONArray().put(itemId)))
+        return response.getJSONArray("data").objects().firstOrNull {
+            it.string("turnId") == turnId && it.optJSONObject("item")?.string("id") == itemId
         }?.getJSONObject("item") ?: error("原消息已不可用")
+    }
+
+    suspend fun fullItem(thread: String, item: TimelineItem): String {
+        val raw = readRawItem(thread, item.turnId, item.id)
         check(raw.string("type") == item.kind)
-        val text = when (item.kind) {
-            "agentMessage", "plan" -> raw.string("text")
-            "userMessage" -> raw.optJSONArray("content").objects().joinToString("\n", transform = ::imageItemLabel)
-            "commandExecution" -> commandDetail(raw)
-            else -> error("当前内容仅有节选")
-        }
-        check(text.length >= item.originalLength) { "服务端只提供了部分内容" }
+        val supported = setOf("agentMessage", "plan", "userMessage", "commandExecution",
+            "fileChange", "functionCallOutput", "mcpToolCall", "dynamicToolCall")
+        check(item.kind in supported) { "当前内容仅有节选" }
+        val text = timelineItemText(item.kind, raw)
+        if (item.originalLength > 1) check(text.length >= item.originalLength) { "服务端只提供了部分内容" }
         return text
+    }
+
+    suspend fun fullFileChanges(thread: String, turnId: String, itemId: String): Pair<List<FilePatch>, String> {
+        val raw = readRawItem(thread, turnId, itemId)
+        check(raw.string("type") == "fileChange")
+        val patches = raw.optJSONArray("changes").objects().map {
+            FilePatch(it.string("path"), it.string("diff"))
+        }
+        val text = timelineItemText("fileChange", raw)
+        return patches to text
     }
 
     /** Read-only bounded recovery of exact client IDs outside the loaded history. */
@@ -152,8 +174,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         // The original user message is at the start of its turn, even after thousands
         // of tool rows. A turn hint is never identity evidence: clientId must still match.
         if (turnId.isNotBlank()) {
-            val result = rpc.call("thread/items/list", obj("threadId" to ref.nativeId, "turnId" to turnId,
-                "limit" to 100, "sortDirection" to "asc"))
+            val result = rpc.call("thread/items/list", listParams(ref.nativeId, null, 100, "asc", turnId))
             val entries = result.optJSONArray("data").objects()
             val ids = entries.map { it.optJSONObject("item")?.string("id").orEmpty() }
             entries.forEachIndexed { index, entry ->
@@ -170,8 +191,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         repeat(4) {
-            val result = rpc.call("thread/items/list", obj("threadId" to ref.nativeId, "limit" to 100,
-                "sortDirection" to "desc", "cursor" to cursor))
+            val result = rpc.call("thread/items/list", listParams(ref.nativeId, cursor, 100, "desc"))
             val entries = result.optJSONArray("data").objects()
             val pageIds = entries.map { it.optJSONObject("item")?.string("id").orEmpty() }
             entries.forEachIndexed { index, entry ->

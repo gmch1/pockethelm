@@ -19,7 +19,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const MaxFrame = 32 << 20
+const (
+	MaxFrame       = 32 << 20
+	MaxEngineFrame = 128 << 20
+)
 
 type Object map[string]any
 
@@ -106,7 +109,7 @@ func OpenCodex(ctx context.Context, bin string) (*Codex, error) {
 		_ = cmd.Process.Kill()
 		return nil, err
 	}
-	ws.SetReadLimit(MaxFrame)
+	ws.SetReadLimit(MaxEngineFrame)
 	c := &Codex{socket: ws, waiting: map[string]chan Object{}, done: make(chan struct{})}
 	go func() {
 		select {

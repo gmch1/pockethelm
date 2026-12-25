@@ -180,7 +180,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         CodexEditor(state, vm, session)
     }
     if (approvalSheet && approvals.isNotEmpty())
-        CodexApprovalSheet(approvals, state.items, state.connected, vm::decide) { approvalSheet = false }
+        CodexApprovalSheet(approvals, state.items, state.connected, vm::decide, vm::readFullMessage) { approvalSheet = false }
 }
 
 @Composable
@@ -252,7 +252,11 @@ internal fun processGroups(rows: List<ChatRow>, paths: ReplyImagePaths? = null):
 }
 
 @Composable
-internal fun ProcessGroup(rows: List<ChatRow>, detail: (String, String) -> Unit) {
+internal fun ProcessGroup(
+    rows: List<ChatRow>,
+    detail: (String, String) -> Unit,
+    onInspect: ((TimelineItem, String) -> Unit)? = null
+) {
     var expanded by remember { mutableStateOf(false) }
     val failed = rows.count { processStatusFailed(it.item!!.status) }
     val colors = MaterialTheme.colorScheme
@@ -267,7 +271,7 @@ internal fun ProcessGroup(rows: List<ChatRow>, detail: (String, String) -> Unit)
                 if (expanded) "收起过程" else "查看过程")
         }
         if (expanded) Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
-            rows.forEach { ProcessRow(it.item!!, detail) }
+            rows.forEach { ProcessRow(it.item!!, detail, onInspect) }
         }
     }
 }

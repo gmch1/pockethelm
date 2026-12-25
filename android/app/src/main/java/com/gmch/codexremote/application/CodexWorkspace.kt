@@ -47,7 +47,7 @@ internal class CodexConversation {
             backingItems[id] = old.copy(
                 text = boundedText(old.text + appended),
                 turnId = delta.turnId.ifBlank { old.turnId },
-                originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0
+                originalLength = if (old.originalLength > 0 || length > MAX_ITEM_TEXT) length else 0
             )
         }
         pendingDeltas.clear()
@@ -62,7 +62,7 @@ internal class CodexConversation {
         backingItems[id] = old.copy(
             text = boundedText(old.text + appended),
             turnId = delta.turnId.ifBlank { old.turnId },
-            originalLength = length.takeIf { it > MAX_ITEM_TEXT } ?: 0
+            originalLength = if (old.originalLength > 0 || length > MAX_ITEM_TEXT) length else 0
         )
     }
 
@@ -95,9 +95,11 @@ internal class CodexConversation {
         return true
     }
 
-    /** Retain an explicitly paged prefix only across a proven overlapping boundary. */
-    fun latest(page: List<TimelineItem>, next: String?, baseline: Map<String, TimelineItem>) {
+    /** Retain an explicitly paged prefix only across a proven overlapping boundary.
+     * Returns true when a previously paged window had to be reset. */
+    fun latest(page: List<TimelineItem>, next: String?, baseline: Map<String, TimelineItem>): Boolean {
         flushDeltas()
+        val hadOlder = hasOlderPages
         val boundary = page.firstOrNull()?.id
         val preserve = hasOlderPages && next != null && boundary in backingItems
         val older = if (preserve) backingItems.values.takeWhile { it.id != boundary } else emptyList()
@@ -109,6 +111,7 @@ internal class CodexConversation {
             cursor = next
             hasOlderPages = false
         }
+        return hadOlder && !preserve
     }
     var queue: List<QueuedMessage> = emptyList()
         private set

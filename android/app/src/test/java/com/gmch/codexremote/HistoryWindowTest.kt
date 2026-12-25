@@ -21,7 +21,7 @@ class HistoryWindowTest {
 
     @Test fun boundedEvenIfNoUserMessagesAreReturned() {
         val open = HistoryWindow.opening(emptyList())
-        repeat(11) { assertTrue(open.needsPage); open.accept(emptyList()) }
+        repeat(12) { assertTrue(open.needsPage); open.accept(emptyList()) }
         assertFalse(open.needsPage)
         val earlier = HistoryWindow.earlier()
         repeat(5) { earlier.accept(emptyList()) }

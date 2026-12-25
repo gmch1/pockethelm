@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 
 internal val LocalCodexContent = staticCompositionLocalOf<RemoteViewModel?> { null }
@@ -133,12 +134,17 @@ private fun FileDialog(vm: RemoteViewModel, path: String, close: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TextReader(text: String, title: String, close: () -> Unit) {
+internal fun TextReader(text: String, title: String, monospace: Boolean = false, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
         val chunks = remember(text) { text.chunked(4000) }
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(16.dp)) {
-            items(chunks) { chunk -> SelectionContainer { Text(chunk) } }
+            items(chunks) { chunk ->
+                SelectionContainer {
+                    if (monospace) Text(chunk, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 12.sp)
+                    else Text(chunk)
+                }
+            }
         }
     }
 }

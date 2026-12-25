@@ -183,6 +183,32 @@ class ApprovalInteractionTest {
         val bitmap = checkNotNull(captured) { "UI screenshot unavailable after keyboard dismissal" }
         try { java.io.File(folder, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } finally { bitmap.recycle() }
     }
+    @Test fun compactApprovalCanReadOriginalPatch() {
+        freshCodex()
+        codexBridge.scripted["thread/items/read"] = { request ->
+            assertEquals("u1", request.getJSONObject("params").string("turnId"))
+            val patch = obj("type" to "fileChange", "id" to "patch",
+                "changes" to JSONArray().put(obj("path" to "demo", "diff" to "+complete-end-marker")))
+            obj("data" to JSONArray().put(obj("turnId" to "u1", "item" to patch)))
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                codexState.value = codexState.value.copy(items = listOf(
+                    TimelineItem("patch", "fileChange", "preview", turnId = "u1", originalLength = 20)))
+                activity.setContent { PocketHelmTheme { RemoteApp(codex) } }
+            }
+            codexDispatch(obj("id" to 18, "method" to "item/fileChange/requestApproval",
+                "params" to obj("threadId" to "s1", "turnId" to "u1", "itemId" to "patch")))
+            reviewAwait { reviewNodes().any { it.text?.contains("文件改动审批") == true } }
+            var banner = reviewNodes().first { it.text?.contains("文件改动审批") == true }
+            while (!banner.isClickable && banner.parent != null) banner = banner.parent
+            assertTrue(banner.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewClick("读取完整改动")
+            reviewAwait { reviewNodes().any { it.text?.contains("complete-end-marker") == true } }
+            assertTrue(codexBridge.clientWrites.isEmpty())
+        }
+    }
+
     @Test fun reviewCodexApprovalSheetUi() = runBlocking {
         freshCodex()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

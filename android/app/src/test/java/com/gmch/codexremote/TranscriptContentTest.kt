@@ -64,4 +64,36 @@ class TranscriptContentTest {
         assertTrue(command.text.contains("100 ms"))
         assertTrue(processRowLabel(command).contains("状态未知"))
     }
+
+    @Test fun serverCompactMetadataPreservesVersionAndHydrationAcrossRefreshes() {
+        val fullDiff = "+line1\n".repeat(1500)
+        val fullItem = TimelineItem.parse(obj("type" to "fileChange", "id" to "fc1", "turnId" to "t1", "status" to "completed",
+            "changes" to JSONArray().put(obj("path" to "a.kt", "diff" to fullDiff))))
+        val expectedVersion = reviewFiles(listOf(fullItem)).single().version
+
+        val compactItem = TimelineItem.parse(obj("type" to "fileChange", "id" to "fc1", "turnId" to "t1", "status" to "completed",
+            "pockethelmTruncated" to true, "pockethelmOriginalLength" to fullDiff.length,
+            "changes" to JSONArray().put(obj("path" to "a.kt", "diff" to "+line1\n…",
+                "pockethelmTruncated" to true, "pockethelmOriginalLines" to 1501,
+                "pockethelmVersion" to expectedVersion))))
+        assertEquals(fullDiff.length, compactItem.originalLength)
+        assertTrue(compactItem.files.single().truncated)
+        assertEquals(1501, compactItem.files.single().originalLines)
+        assertEquals(expectedVersion, reviewFiles(listOf(compactItem)).single().version)
+
+        // Once hydrated, a subsequent compact history refresh must not downgrade the full diff.
+        val timeline = linkedMapOf("fc1" to fullItem)
+        applyHistorySnapshot(timeline, listOf(compactItem), timeline.toMap())
+        assertEquals(0, timeline.getValue("fc1").originalLength)
+        assertFalse(timeline.getValue("fc1").files.single().truncated)
+        assertEquals(fullDiff, timeline.getValue("fc1").files.single().diff)
+
+        // Streaming delta on a server-truncated item must never wipe originalLength back to 0.
+        val serverTruncCmd = TimelineItem.parse(obj("type" to "commandExecution", "id" to "cmd1", "status" to "inProgress",
+            "command" to "ls", "aggregatedOutput" to "preview", "pockethelmTruncated" to true, "pockethelmOriginalLength" to 30000))
+        val conv = CodexConversation()
+        conv.item(serverTruncCmd, null)
+        conv.delta("cmd1", "commandExecution", "more")
+        assertEquals(30004, conv.items.getValue("cmd1").originalLength)
+    }
 }

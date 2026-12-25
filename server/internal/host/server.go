@@ -234,10 +234,13 @@ func (s *Server) observeHead(t string, window Object) (int64, bool) {
 // Expose engine requests to all attached phones. The first answer consumes
 // the request. The native connection generation is the lifetime of this Server.
 func (s *Server) Notify(msg Object) {
-	raw := append(encode(msg), '\n')
 	method, p := str(msg["method"]), object(msg["params"])
 	threadId := str(p["threadId"])
 	isRequest := msg["id"] != nil
+	if !isRequest && (method == "item/started" || method == "item/updated" || method == "item/completed") {
+		msg = stripNotifyMedia(msg)
+	}
+	raw := append(encode(msg), '\n')
 	itemScoped := !isRequest && threadId != "" && strings.HasPrefix(method, "item/")
 	droppable := itemScoped && (strings.HasSuffix(method, "/delta") || strings.HasSuffix(method, "Delta") || strings.HasSuffix(method, "/progress"))
 
@@ -344,7 +347,7 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			c.pushResp(Object{"id": id, "result": Object{
 				"userAgent":    "PocketHelm Host v1",
 				"pockethelm":   Version,
-				"capabilities": Object{"chunkedFileRead": true},
+				"capabilities": Object{"chunkedFileRead": true, "compactHistory": true},
 			}})
 			ready = true
 			s.mu.Lock()
@@ -614,6 +617,27 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 			return nil, reject("上传文件超过大小限制")
 		}
 		return s.engine.Call(ctx, m, p)
+	case "thread/items/list":
+		compact, _ := p["pockethelmCompact"].(bool)
+		upstream := p
+		if _, has := p["pockethelmCompact"]; has {
+			upstream = cloneObject(p)
+			delete(upstream, "pockethelmCompact")
+		}
+		res, err := s.engine.Call(ctx, m, upstream)
+		if err != nil {
+			return nil, err
+		}
+		if compact {
+			return compactListResult(res), nil
+		}
+		return stripListMedia(res), nil
+	case "thread/items/read":
+		res, err := s.engine.Call(ctx, m, p)
+		if err != nil {
+			return nil, err
+		}
+		return stripListMedia(res), nil
 	case "fs/remove":
 		path := str(p["path"])
 		if !isManagedUploadPath(path) {
@@ -834,6 +858,9 @@ func (s *Server) poll(ctx context.Context, t string, watch bool) {
 	var head Object
 	if watch || len(uncertain) > 0 {
 		head, err = s.engine.Call(ctx, "thread/items/list", Object{"threadId": t, "limit": 8, "sortDirection": "desc"})
+		if err == nil {
+			head = stripListMedia(head)
+		}
 		if err == nil && watch {
 			seq, changed := s.observeHead(t, Object{"data": head["data"]})
 			if changed {

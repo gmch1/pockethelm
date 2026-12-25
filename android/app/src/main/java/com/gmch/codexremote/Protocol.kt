@@ -97,34 +97,25 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
                 else -> ""
             }
             val changes = if (type == "fileChange") j.optJSONArray("changes").objects().map {
-                FilePatch(it.string("path"), it.string("diff").take(120_000))
+                FilePatch(
+                    path = it.string("path"),
+                    diff = it.string("diff").take(MAX_ITEM_TEXT),
+                    truncated = it.optBoolean("pockethelmTruncated", false) || it.string("diff").length > MAX_ITEM_TEXT,
+                    originalLines = it.optInt("pockethelmOriginalLines", 0).coerceAtLeast(0),
+                    versionOverride = it.string("pockethelmVersion")
+                )
             } else emptyList()
-            val text = when (type) {
-                "userMessage" -> input.joinToString("\n", transform = ::imageItemLabel)
-                "agentMessage", "plan" -> j.string("text")
-                "reasoning" -> j.optJSONArray("summary").strings().joinToString("\n")
-                "commandExecution" -> commandDetail(j)
-                "imageView" -> "查看图片"
-                "imageGeneration" -> when {
-                    !j.isNull("failure") -> "图片生成失败"
-                    imagePath.isNotBlank() -> "生成图片"
-                    j.string("status") == "inProgress" -> "正在生成图片"
-                    else -> "图片暂不可用"
-                }
-                "dynamicToolCall" -> listOf(j.string("tool"), j.optJSONArray("contentItems")?.toString().orEmpty()).joinToString("\n")
-                "collabAgentToolCall" -> listOf(j.string("tool"), j.string("prompt"), j.opt("agentsStates")?.toString().orEmpty()).joinToString("\n")
-                "subAgentActivity" -> "子任务 · ${j.string("agentPath")}\n${j.string("kind")}"
-                "functionCallOutput" -> "${j.string("name")}\n${j.string("output")}"
-                "fileChange" -> j.optJSONArray("changes").objects().joinToString("\n\n") { "${it.string("path")}\n${it.string("diff")}" }
-                "mcpToolCall" -> "${j.string("server")} / ${j.string("tool")}\n${j.opt("result")?.takeUnless { it == JSONObject.NULL } ?: ""}${j.opt("error")?.takeUnless { it == JSONObject.NULL } ?: ""}"
-                "webSearch" -> "搜索：${j.string("query")}"
-                "contextCompaction" -> "上下文整理"
-                else -> j.toString(2)
-            }
+            val text = timelineItemText(type, j, imagePath)
             val status = if (type == "dynamicToolCall" && j.opt("success") == false) "failed" else j.string("status")
+            val serverOriginal = j.optInt("pockethelmOriginalLength", 0).coerceAtLeast(0)
+            val serverTruncated = j.optBoolean("pockethelmTruncated", false) || changes.any { it.truncated }
+            val originalLength = maxOf(
+                serverOriginal,
+                if (text.length > MAX_ITEM_TEXT) text.length else if (serverTruncated) 1 else 0
+            )
             return TimelineItem(j.string("id"), type, boundedText(text), status, j.string("clientId"),
                 entityId = if (type == "imageGeneration" && !j.isNull("failure")) "" else imagePath, timestampMs = messageTimestamp(j.opt("startedAtMs")), photos = photos(input),
-                turnId = j.string("turnId"), originalLength = if (text.length > MAX_ITEM_TEXT) text.length else 0, files = changes)
+                turnId = j.string("turnId"), originalLength = originalLength, files = changes)
         }
     }
 }
@@ -213,11 +204,27 @@ internal fun applyHistorySnapshot(
 ) {
     val snapshotIds = snapshot.mapTo(HashSet()) { it.id }
     val unlisted = timeline.filter { (id, item) -> id !in snapshotIds && baseline[id] != item }
-    val knownTimes = timeline.mapValues { it.value.timestampMs }
-    val knownClients = timeline.filterValues { it.kind == "userMessage" }.mapValues { it.value.clientId }
+    val prior = timeline.toMap()
     timeline.clear()
-    snapshot.forEach { item -> timeline[item.id] = item.copy(timestampMs = item.timestampMs.takeIf { it > 0 } ?: knownTimes[item.id] ?: 0,
-        clientId = item.clientId.ifBlank { if (item.kind == "userMessage") knownClients[item.id].orEmpty() else "" }) }
+    snapshot.forEach { item ->
+        val prev = prior[item.id]
+        val keepHydrated = prev != null && prev.kind == item.kind && prev.turnId == item.turnId &&
+            prev.status == item.status &&
+            item.kind == "fileChange" && item.files.any { it.truncated } &&
+            prev.files.size == item.files.size && item.files.indices.all { index ->
+                val old = prev.files[index]
+                val next = item.files[index]
+                !old.truncated && old.path == next.path && if (next.truncated) {
+                    next.versionOverride.isNotBlank() &&
+                        ReviewFile(item.turnId, item.id, old).version == next.versionOverride
+                } else old.diff == next.diff
+            }
+        val merged = if (keepHydrated) item.copy(text = prev.text, originalLength = prev.originalLength, files = prev.files) else item
+        timeline[item.id] = merged.copy(
+            timestampMs = merged.timestampMs.takeIf { it > 0 } ?: prev?.timestampMs ?: 0,
+            clientId = merged.clientId.ifBlank { if (merged.kind == "userMessage") prev?.takeIf { it.kind == "userMessage" }?.clientId.orEmpty() else "" }
+        )
+    }
     // Keep new live items that were not included in this history page.
     timeline.putAll(unlisted)
 }
