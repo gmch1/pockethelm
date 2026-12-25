@@ -14,7 +14,7 @@ internal class ConversationCache(context: Context, private val vault: Vault, pri
     private val appContext = if (context is android.app.Application) context else context.applicationContext
     private val database: ConversationDatabase
         get() = sharedDatabase(appContext, engine)
-    // Match Room's 32-window retention so an evicted thread always re-persists on return.
+    // Digest hits are hints only. Another writer or Room trimming can invalidate them.
     private val lastSaved = object : LinkedHashMap<String, Pair<Long, ByteArray>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ByteArray>>?) = size > 32
     }
@@ -41,11 +41,14 @@ internal class ConversationCache(context: Context, private val vault: Vault, pri
             val bytes = snapshot.copy(sessions = emptyList(), projects = emptyList()).json().toString().toByteArray()
             if (bytes.size > 1_500_000) return@withContext
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            synchronized(lastSaved) {
-                val prev = lastSaved[scope]
-                if (prev != null && observed >= prev.first && prev.second.contentEquals(digest)) return@withContext
+            val windows = database.windows()
+            val cached = synchronized(lastSaved) { lastSaved[scope] }
+            // Refresh retention even when the encrypted content did not change. If the
+            // previous version disappeared, fall back to the timestamp-guarded upsert.
+            if (cached == null || observed < cached.first || !cached.second.contentEquals(digest) ||
+                windows.touch(scope, cached.first, observed) == 0) {
+                windows.save(ConversationDatabase.Window(scope, observed, vault.encrypt(scope, bytes)))
             }
-            database.windows().save(ConversationDatabase.Window(scope, observed, vault.encrypt(scope, bytes)))
             synchronized(lastSaved) {
                 val prev = lastSaved[scope]
                 if (prev == null || observed >= prev.first) lastSaved[scope] = observed to digest

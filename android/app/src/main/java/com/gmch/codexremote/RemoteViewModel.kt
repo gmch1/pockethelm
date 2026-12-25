@@ -120,7 +120,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // protects newly uploaded remote temp files from concurrent back()/discardAttachmentDraft().
     private val inFlightAttachments = HashSet<String>()
     private var hostChunkedFiles = false
-    private var draftSaveJob: Job? = null
+    // Only the debounce timer belongs to the screen. A queued disk write must survive
+    // ViewModel.clear(), which cancels viewModelScope before calling onCleared().
+    private class DraftWrite(val text: String, val revision: String) {
+        var write: Deferred<Result<Unit>>? = null
+    }
+    private val dirtyDrafts = mutableMapOf<CodexEditorStore.Address, DraftWrite>()
+    private var draftTimer: Job? = null
+    private val draftWriter = CoroutineScope(Dispatchers.Main.immediate)
     private var lastLiveEventAt = 0L
     private var lastLiveEventThreadId = ""
     private val prefsDisk = Dispatchers.IO.limitedParallelism(1)
@@ -348,7 +355,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         writtenFiles.clear()
     }
 
-    internal fun environmentChanging() { cancelEnvironmentActions(); manuallyDisconnected = false; disconnect() }
+    internal fun environmentChanging() { flushDraft(); cancelEnvironmentActions(); manuallyDisconnected = false; disconnect() }
     internal fun reloadEnvironment(): Boolean {
         return runCatching {
             val next = environmentStore.refresh()
@@ -358,6 +365,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             disconnect()
             appliedEnvironmentRevision = next.revision
             if (profileChanged) {
+                flushDraft()
                 photoCache = PhotoCache()
                 protectedIds.clear()
                 settingsRevisions.clear()
@@ -834,6 +842,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val location = address(id)
         editorRead = viewModelScope.launch {
             try {
+                persistDraft(location)?.await()?.getOrThrow()
                 val editor = editors.load(location)
                 if (!current()) return@launch
                 mutable.update { state -> state.copy(
@@ -920,6 +929,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             historyCursor = null, draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null,
             diff = "", previousDiffs = emptyMap(), stopping = false, queueError = null, tab = 0, modelSettings = created.settings, settingsNotice = null,
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
+        watchThread(session.id)
         loadSessions(false)
     }
     internal fun operations(session: SessionInfo): com.gmch.codexremote.engines.codex.ThreadOperations {
@@ -968,33 +978,41 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val revision = UUID.randomUUID().toString()
         val key = address(id)
         mutable.update { it.copy(draft = text, draftRevision = revision) }
-        draftSaveJob?.cancel()
-        draftSaveJob = viewModelScope.launch {
+        dirtyDrafts[key] = DraftWrite(text, revision)
+        draftTimer?.cancel()
+        draftTimer = viewModelScope.launch {
             delay(400)
-            try { editors.edit(key, text, revision) { mutable.value.draftRevision == revision } }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (mutable.value.draftRevision == revision) fail(e) }
+            persistDraft(key)
         }
     }
 
-    private fun flushDraft(detached: Boolean = false): Job? {
-        val job = draftSaveJob
-        if (job?.isActive != true) return null
-        job.cancel()
-        draftSaveJob = null
-        val s = mutable.value
-        val id = s.selected?.id ?: return null
-        val revision = s.draftRevision.takeIf { it.isNotBlank() } ?: return null
-        val text = s.draft
-        val key = address(id)
-        val scope = if (detached) CoroutineScope(SupervisorJob() + Dispatchers.IO) else viewModelScope
-        return scope.launch {
-            runCatching { editors.edit(key, text, revision) }
+    private fun persistDraft(key: CodexEditorStore.Address): Deferred<Result<Unit>>? {
+        val draft = dirtyDrafts[key] ?: return null
+        draft.write?.let { return it }
+        val task = draftWriter.async(start = CoroutineStart.LAZY) {
+            val result = runCatching { editors.edit(key, draft.text, draft.revision) }
+            if (dirtyDrafts[key] === draft) {
+                if (result.isSuccess) dirtyDrafts.remove(key)
+                else {
+                    draft.write = null
+                    fail(result.exceptionOrNull()!!)
+                }
+            }
+            result
         }
+        draft.write = task
+        task.start()
+        return task
+    }
+
+    private fun flushDraft(): Deferred<Result<Unit>>? {
+        draftTimer?.cancel()
+        draftTimer = null
+        return mutable.value.selected?.id?.let { persistDraft(address(it)) }
     }
 
     private suspend fun flushDraftNow() {
-        flushDraft()?.join()
+        flushDraft()?.await()?.getOrThrow()
     }
 
     /** Picks one image, decodes/normalizes it off the main thread, appends to the batch.
@@ -1684,7 +1702,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         sync.event(method, threadId, p)
     }
     override fun onCleared() {
-        flushDraft(detached = true)
+        draftTimer?.cancel()
+        dirtyDrafts.keys.toList().forEach { persistDraft(it) }
         rpc?.close()
         transport?.close()
         super.onCleared()

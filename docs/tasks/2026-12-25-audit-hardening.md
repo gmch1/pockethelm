@@ -126,3 +126,56 @@
   - 原商店条目已更新至 **2.0.12（59）**；上传回执、发布说明、推荐版本、v1 与 v2 索引证书签名及公开完整下载包核验全部通过，本地构建产物、真机测试包与公开下载包 SHA-256 逐字节一致（`44171d387f4da32ad3add47067632afc37bf4dcb4aac305866de7b0fd5c64b49`）。
   - 私有证据保存在 `~/.local/state/pockethelm/release-2.0.12/`（含 `build.log`、`verified-local.json`、`seedPairing.txt`、`verifyPairing.txt`、`device.txt`、`upload.json`、`store-verified.json`、`modern-index-signature.log`、`download.apk`）。
 - 完成时间：2026-12-25 05:44，已提交并合入 `main` 推送远程。
+
+## 发布后复查（2026-12-25）
+
+范围为 e62fbd1a..b23bdcf0 的产品改动及关联路径。2.0.12 已发布，以下为后续待修复项，不改变前次发布记录。本轮只做 review，不更改产品或部署。
+
+### R15 P1 新建会话漏订阅，正常流程缺失实时正文
+
+- RemoteViewModel.kt:887、918–923，server/internal/host/server.go:274、376–384。使用开发机服务，打开会话 A、返回列表（follow 空 ID），再成功新建 B。正常创建分支直接写 selected，没有像 openThread 那样 watchThread。服务端仍处于已设置过滤且目标为空的状态，丢弃 B 的 item 事件，并且不会因该手机订阅而轮询 B 的尾部。可能等到刷新才出现正文。
+- 用 net.Pipe 模拟上述订阅序列，只收到 thread/started 和 turn/completed，未收到中间的正文增量及 item/completed。建议成功创建后立即订阅新 ID，覆盖首次创建和返回后创建的流式测试。
+- 复修已关闭。新建成功时调用 watchThread(session.id)。129 上验证先发空订阅再订阅新会话，Go 管道测试验证重新订阅后只收到新会话的增量和完成事件。
+
+### R16 P2 未完成审批被静默淘汰
+
+- server/internal/host/server.go:194–204、282–288，RemoteViewModel.kt:1593–1600。第 65 个未处理请求到达时，服务删除最早的请求且不告知客户端。手机仍显示旧卡，点击后可能显示已发送，但服务直接忽略，重连也不重放。
+- 模拟 65 个请求，再拒绝第 1 个，假引擎收到 0 次答复。建议对新请求做显式过载处理，或为未决请求保留可恢复状态，不让任何卡片静默失去答复能力。验收覆盖 65 个并发请求及重连。
+- 复修已关闭。保留已展示的 64 个请求。超出的新请求在锁外向引擎返回明确的过载错误，不向手机发无法应答的卡片。验证第 65 项被拒绝、重连重放原 64 项、最早的答复可送达并释放名额。
+
+### R17 P2 草稿最后一次保存可能被取消
+
+- RemoteViewModel.kt:295、980–997、1686–1688。background 取消防抖任务并清空引用，将写入交给 viewModelScope。若紧接着销毁页面且写入仍在排队，作用域被清理，onCleared 又因引用为空直接返回。若未先执行 background，AndroidX 也在调用 onCleared 前取消作用域，isActive 判定同样跳过。runCatching 还吞掉了写盘错误。
+- 静态复核及 AndroidX 字节码核对，未做真机丢稿复现。建议按编辑版本独立记录脏状态，跟踪实际落盘任务直到成功，避免用防抖任务是否活动来判断是否需要保存。验收用阻塞写入、400 ms 内退后台并清理 ViewModel 后重开核对。
+- 复修已关闭。按编辑地址跟踪最新未保存版本，防抖计时与实际写入分离。写任务跨 ViewModel 销毁继续执行，新旧实例共用串行磁盘通道。切换环境也触发保存。写失败保留脏版本并阻止本次发送。真机验证阻塞写入、退出后新实例读取最新稿、失败后仅发送一次及发送中继续输入。
+
+### R18 P2 服务端错误接受矛盾的排队回执（既有问题）
+
+- server/internal/host/server.go:739–754。自 f6b29632 已存在。若上游同时返回非空 queuedSubmissionId 和属于另一条消息的 queuedSubmission，服务端按成功完成并清空原 payload。Android 直连 CodexEngineClient.kt:553–558 会拒绝这种回执。
+- 假引擎注入冲突回执，原队列剩余 0 条。没有证据表明线上 Codex 已返回过这种组合。建议仅在缺少嵌套对象时允许只凭 ID 确认，否则校验 client ID 和队列 ID 一致，冲突时保留 unknown，不自动重发。
+- 复修已关闭。仅无嵌套对象时允许单独队列 ID。存在嵌套回执时校验消息 ID、非空队列 ID 和外层一致性。7 种回执组合验证，通过两次轮询确认异常记录保留原内容且不重发。
+
+### R19 P3 内存去重与数据库淘汰顺序不一致
+
+- data/ConversationCache.kt:44–51 与 data/ConversationDatabase.java:41–48。依次保存 32 个会话，再保存内容不变的第一个会话 A，最后加入第 33 个。内存读取刷新了 A 的顺序，但跳过了数据库 observed 更新。数据库淘汰 A 后再次保存相同内容仍跳过写入，离线可能读不到近期会话。
+- 用 SQLite 原始裁剪语句和等价访问顺序模拟，A 在内存摘要里但不在库里。建议命中摘要时对现有行更新 observed，若行不存在则重新写入。验收覆盖上述序列。
+- 复修已关闭。摘要命中时以原时间戳为条件更新 Room 观察时间，无匹配行则重新走带时间保护的写入。真机验证 32 项中重新访问 A 后再插入、另一缓存实例挤掉 A 后再保存相同内容，均能恢复 A。
+
+### 本轮验证
+
+- 原有 Go 测试 24 通过、1 跳过，go test -race -count=1 ./... 和 go vet ./... 成功。Android :app:testReleaseUnitTest --rerun-tasks 197 通过、1 个 SSH 集成用例跳过。git diff --check 通过。
+- 在仓库外的 server 副本中运行 go test -race -count=3 ./internal/host -run '^TestReview'，R15、R16、R18 的正确行为断言各失败 3/3。R15 仅模拟手机发出的帧，未实际操作 Android UI。证据 ~/.local/state/pockethelm/review-b23bdcf0/ 中 check/internal/host/regression_review_test.go、repeated.log、go.log、android.log。本次未启动真实模型或改动线上会话。
+
+### R15–R19 修复及复测
+
+状态：分支 fix/post-review-2.0.12 已完成复修，未提交、未部署、未上架。基于 main 的 b23bdcf0。工作区 android、scripts、server 源码逐文件 SHA-256 清单摘要 260860645734b0d148062376139d1b4f50a9c316d8ca0cd8fa7339b147914362。私有证据 ~/.local/state/pockethelm/post-review/ 下 source.sha256、before.log、go.json、build.log、ui.log、device.txt。
+
+- 修前 Go 新增审批和异常回执断言失败。修后 go test -race -count=1 ./... 33 项通过、0 失败，未配置联合环境的 TestPhoneFixture 跳过。go vet ./... 通过，相关三组竞态测试额外重复 5 次通过。
+- Android 离线预览 assembleRelease、assembleReleaseAndroidTest、testReleaseUnitTest、lintRelease 成功。JVM 197 通过、0 失败、1 项独立 SSH 未配置跳过，lint 0 错误、21 警告。git diff --check 通过。
+- 129 Android 13，scripts/android/device_test.py --preview --install 运行隔离脚本 RPC 与真实 UI 回归 37/37 通过。预览 com.gmch.codexremote.preview APK SHA-256 3b7e9a2677615b3cd527005146968bd94bcb39eeb7fa585f2a08a1651dff5332，测试包 5b2153b99b4044909a1cee33929e9c1f778c86af8f67ed34de9e0d9cd4285bff。清理预览和测试包，复查正式包权限。未调用真实模型，未验证系统强制结束进程时尚未完成的磁盘写入。
+
+### 2.0.13（60）正式包验收
+
+- 基于 b23bdcf0。android、scripts、server 共 188 项文件的 SHA-256 路径映射摘要 8676588e2cbe956721bc1e880fbddc3c0f4497c8c1065cb5baba3c63250feef4。正式离线 assembleRelease、assembleReleaseAndroidTest、testReleaseUnitTest、lintRelease 成功，JVM 197 通过、1 项独立 SSH 跳过，lint 0 错误、20 警告。
+- com.gmch.codexremote 不可调试，签名 SHA-256 54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5，与商店一致。正式 APK SHA-256 555db16297f4acfd7816dfccfd9b2013f1aeed727c8c1836a7fc3f508a6f3714，测试 APK cea071632fe871354b35b3c0aa2166eeb3bfc2b480f7e8c61ea9446066edfef4。
+- 129 Android 13 正式包覆盖升级 2.0.12 → 2.0.13，隔离配对与主机信任检查 2/2，重装后真实 UI 和脚本 RPC 回归 37/37。测试包已移除，权限基线复查通过。证据 ~/.local/state/pockethelm/release-2.0.13/ 下 build.log、verified-local.json、seedPairing.txt、verifyPairing.txt、device.txt。

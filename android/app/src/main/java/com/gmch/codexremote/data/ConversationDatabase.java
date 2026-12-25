@@ -35,6 +35,9 @@ public abstract class ConversationDatabase extends RoomDatabase {
         @Query("SELECT observed FROM windows WHERE scope = :scope")
         abstract long timestamp(String scope);
 
+        @Query("UPDATE windows SET observed = :now WHERE scope = :scope AND observed = :previous")
+        abstract int touch(String scope, long previous, long now);
+
         @Insert(onConflict = OnConflictStrategy.REPLACE)
         abstract void replace(Window window);
 

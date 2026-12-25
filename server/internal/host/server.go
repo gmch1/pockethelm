@@ -9,6 +9,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -191,17 +192,16 @@ func (s *Server) deletePendingLocked(key string) {
 	}
 }
 
-func (s *Server) addPendingLocked(key string, msg Object) {
+// A request already shown to a phone must remain answerable until resolved.
+func (s *Server) addPendingLocked(key string, msg Object) bool {
 	if _, exists := s.pending[key]; !exists {
+		if len(s.pendingOrder) >= maxPending {
+			return false
+		}
 		s.pendingOrder = append(s.pendingOrder, key)
 	}
 	s.pending[key] = msg
-	for len(s.pendingOrder) > maxPending {
-		oldest := s.pendingOrder[0]
-		s.pendingOrder = s.pendingOrder[1:]
-		delete(s.pending, oldest)
-		delete(s.answering, oldest)
-	}
+	return true
 }
 
 func (s *Server) observeHead(t string, window Object) (int64, bool) {
@@ -244,8 +244,15 @@ func (s *Server) Notify(msg Object) {
 	// Encode outside s.mu, but perform non-blocking enqueue under s.mu so causal
 	// order (e.g. request before serverRequest/resolved) is strictly preserved.
 	s.mu.Lock()
-	if isRequest {
-		s.addPendingLocked(string(encode(msg["id"])), msg)
+	if isRequest && !s.addPendingLocked(string(encode(msg["id"])), msg) {
+		s.mu.Unlock()
+		// Never publish an unanswerable card or grant permission implicitly.
+		if err := s.engine.Respond(Object{"id": msg["id"], "error": &Rejection{
+			Code: -32000, Message: "等待处理的请求过多，请先处理已有请求",
+		}}); err != nil {
+			log.Print("pockethelmd: could not return request capacity error")
+		}
+		return
 	}
 	if method == "serverRequest/resolved" {
 		s.deletePendingLocked(string(encode(p["requestId"])))
@@ -723,6 +730,20 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 	}
 }
 
+// Older engines may acknowledge a duplicate using only the queue ID.
+// A supplied object must identify this message and agree with the outer ID.
+func matchesQueueReceipt(result Object, client string) bool {
+	outer, hasOuter := result["queuedSubmissionId"]
+	raw, hasRow := result["queuedSubmission"]
+	if !hasRow {
+		return strings.TrimSpace(str(outer)) != ""
+	}
+	row := object(raw)
+	id := str(row["id"])
+	return strings.TrimSpace(id) != "" && str(row["clientUserMessageId"]) == client &&
+		(!hasOuter || outer == id)
+}
+
 func (s *Server) dispatch(ctx context.Context, t string, p Object) (Object, error) {
 	row, err := s.db.claim(t, p)
 	if err != nil {
@@ -739,7 +760,7 @@ func (s *Server) dispatch(ctx context.Context, t string, p Object) (Object, erro
 	next := "unknown"
 	if err == nil {
 		if p != nil && str(result["turnId"]) == str(p["expectedTurnId"]) ||
-			p == nil && (str(object(result["queuedSubmission"])["clientUserMessageId"]) == row.client || str(result["queuedSubmissionId"]) != "") {
+			p == nil && matchesQueueReceipt(result, row.client) {
 			next = "done"
 		} else {
 			err = errLost

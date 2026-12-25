@@ -167,6 +167,29 @@ class SessionRecoveryDeviceTest {
         }
     }
 
+    @Test fun unchangedWindowRefreshesRetentionAndRecreatesEvictedRow() = runBlocking {
+        val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }
+        val cache = ConversationCache(app, Vault(app))
+        val other = ConversationCache(app, Vault(app))
+        fun snapshot(id: Int) = ResumeSnapshot("env", selected = SessionInfo(id.toString(), "title", "/tmp", "", "idle", 1),
+            items = listOf(TimelineItem("msg", "agentMessage", "test")))
+        val now = System.currentTimeMillis()
+        try {
+            for (i in 0..31) cache.save(snapshot(i), now + i)
+            cache.save(snapshot(0), now + 32)
+            cache.save(snapshot(32), now + 33)
+            assertNotNull(cache.read("env", "0"))
+            assertNull(cache.read("env", "1"))
+            for (i in 33..64) other.save(snapshot(i), now + i + 1)
+            assertNull(cache.read("env", "0"))
+            cache.save(snapshot(0), now + 66)
+            assertNotNull(cache.read("env", "0"))
+        } finally {
+            instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
+            app.noBackupFilesDir.deleteRecursively()
+        }
+    }
+
     @Test fun encryptedWindowsAreIndependentAndDoNotRestoreAnActiveTurn(): Unit = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }
         val cache = ConversationCache(app, Vault(app))

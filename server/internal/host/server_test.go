@@ -541,6 +541,20 @@ func TestNotifyFiltersItemDeltasByFollowedThread(t *testing.T) {
 	if str(object(got["params"])["threadId"]) != "t1" {
 		t.Fatalf("expected only t1 delta, got %v", got)
 	}
+	// Returning to the list clears the subscription. Creating a new thread
+	// must select it again without replaying events from the previous thread.
+	fmt.Fprintln(left, `{"id":3,"method":"session.follow","params":{"threadId":""}}`)
+	recv()
+	fmt.Fprintln(left, `{"id":4,"method":"session.follow","params":{"threadId":"new"}}`)
+	recv()
+	for _, method := range []string{"item/agentMessage/delta", "item/completed"} {
+		s.Notify(Object{"method": method, "params": Object{"threadId": "t1"}})
+		s.Notify(Object{"method": method, "params": Object{"threadId": "new"}})
+		frame := recv()
+		if frame["method"] != method || object(frame["params"])["threadId"] != "new" {
+			t.Fatalf("incorrect event after resubscribing: %v", frame)
+		}
+	}
 }
 
 func TestUnknownQueueConfirmedAcrossPages(t *testing.T) {
@@ -620,5 +634,104 @@ func TestPollResumesNotLoadedBeforeQueueList(t *testing.T) {
 	}
 	if len(nf.calls) != 1 {
 		t.Fatalf("expected queued message to dispatch after resume, got calls=%v", nf.calls)
+	}
+}
+
+type approvalRecorder struct {
+	*fake
+	replies []Object
+}
+
+func (f *approvalRecorder) Respond(o Object) error {
+	f.replies = append(f.replies, o)
+	return nil
+}
+
+func TestApprovalOverflowPreservesReplayAndOldestAnswer(t *testing.T) {
+	s, f := prepare(t)
+	recorder := &approvalRecorder{fake: f}
+	s.engine = recorder
+	for i := 1; i <= maxPending+1; i++ {
+		s.Notify(Object{"id": i, "method": "item/commandExecution/requestApproval", "params": Object{"threadId": "t"}})
+	}
+	if len(recorder.replies) != 1 || recorder.replies[0]["id"] != maxPending+1 || recorder.replies[0]["error"] == nil {
+		t.Fatalf("overflow must reject only the new request: %v", recorder.replies)
+	}
+	phone, host := net.Pipe()
+	defer phone.Close()
+	phone.SetDeadline(time.Now().Add(3 * time.Second))
+	go s.Serve(t.Context(), host)
+	fmt.Fprintln(phone, `{"id":0,"method":"initialize"}`)
+	scan := bufio.NewScanner(phone)
+	for i := 0; i <= maxPending; i++ {
+		if !scan.Scan() {
+			t.Fatal(scan.Err())
+		}
+		frame, err := decode(scan.Bytes())
+		if err != nil || fmt.Sprint(frame["id"]) != fmt.Sprint(i) {
+			t.Fatalf("missing replay %d: %v", i, frame)
+		}
+	}
+	s.answer(Object{"id": 1, "result": Object{"decision": "decline"}})
+	if len(recorder.replies) != 2 || recorder.replies[1]["id"] != 1 {
+		t.Fatal("oldest answer lost")
+	}
+	s.Notify(Object{"id": maxPending + 2, "method": "item/commandExecution/requestApproval", "params": Object{"threadId": "t"}})
+	if len(recorder.replies) != 2 {
+		t.Fatal("slot was not released")
+	}
+}
+
+type queueReceiptFake struct {
+	*fake
+	receipt Object
+	sends   int
+}
+
+func (f *queueReceiptFake) Call(ctx context.Context, m string, p Object) (Object, error) {
+	if m == "thread/queue/add" {
+		f.sends++
+		return f.receipt, nil
+	}
+	return f.fake.Call(ctx, m, p)
+}
+func TestQueueReceiptMatchesSubmission(t *testing.T) {
+	row := Object{"id": "q", "clientUserMessageId": "mine"}
+	for _, tc := range []struct {
+		name     string
+		receipt  Object
+		accepted bool
+	}{
+		{"legacy", Object{"queuedSubmissionId": "q"}, true},
+		{"nested", Object{"queuedSubmission": row}, true},
+		{"both", Object{"queuedSubmissionId": "q", "queuedSubmission": row}, true},
+		{"other-client", Object{"queuedSubmissionId": "q", "queuedSubmission": Object{"id": "q", "clientUserMessageId": "other"}}, false},
+		{"other-queue-id", Object{"queuedSubmissionId": "q2", "queuedSubmission": row}, false},
+		{"missing-id", Object{"queuedSubmission": Object{"clientUserMessageId": "mine"}}, false},
+		{"null", Object{"queuedSubmissionId": "q", "queuedSubmission": nil}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := prepare(t)
+			f.active = false
+			f.external = []any{}
+			engine := &queueReceiptFake{fake: f, receipt: tc.receipt}
+			s.engine = engine
+			enqueue(t, s, "mine")
+			s.poll(t.Context(), "t", false)
+			s.poll(t.Context(), "t", false)
+			rows, err := load(s.db.db, "t")
+			if err != nil || engine.sends != 1 {
+				t.Fatalf("sends=%d err=%v", engine.sends, err)
+			}
+			if tc.accepted {
+				if len(rows) != 0 {
+					t.Fatal("valid receipt not accepted")
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].state != "unknown" || len(array(rows[0].payload["input"])) == 0 {
+				t.Fatalf("expected retained unknown: %v", rows)
+			}
+		})
 	}
 }

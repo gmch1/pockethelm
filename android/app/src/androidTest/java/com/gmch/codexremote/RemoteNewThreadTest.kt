@@ -114,6 +114,63 @@ class RemoteNewThreadTest {
         }
     }
 
+    @Test fun newHostThreadFollowsAfterReturningToList() = runBlocking {
+        fresh(); script()
+        val followed = CopyOnWriteArrayList<String>()
+        bridge.scripted["session.follow"] = { request ->
+            val id = request.getJSONObject("params").getString("threadId")
+            followed.add(id)
+            obj("watching" to id)
+        }
+        state.value = state.value.copy(useHost = true, selected = SessionInfo("old", "", "/tmp", "", "idle", 1))
+        instrumentation.runOnMainSync { vm.back() }
+        withTimeout(5_000) { while (followed.isEmpty()) delay(10) }
+        instrumentation.runOnMainSync { vm.createThread("/tmp/new-thread", "[测试]订阅") }
+        settled()
+        withTimeout(5_000) { while (followed.size < 2) delay(10) }
+        assertEquals(listOf("", "new-thread"), followed.toList())
+    }
+
+    @Test fun blockedDraftWriteSurvivesBackgroundAndClear() = runBlocking {
+        fresh()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val key = "draft:${state.value.profile.identity}:old"
+        state.value = state.value.copy(selected = SessionInfo("old", "", "/tmp", "", "idle", 1))
+        app.beforeCommit = { started.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            instrumentation.runOnMainSync { vm.draft("first"); vm.background() }
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                vm.draft("last")
+                vm.background()
+                vm.viewModelScope.cancel()
+                vm.javaClass.getDeclaredMethod("onCleared").apply { isAccessible = true }.invoke(vm)
+            }
+        } finally {
+            app.beforeCommit = null
+            release.countDown()
+        }
+        val reader = com.gmch.codexremote.data.CodexEditorStore(Vault(app), app.noBackupFilesDir)
+        assertEquals("last", reader.load(com.gmch.codexremote.data.CodexEditorStore.Address(key, "none")).text)
+    }
+
+    @Test fun failedDraftFlushBlocksSendingUntilRetried() = runBlocking {
+        fresh(); script()
+        instrumentation.runOnMainSync { vm.createThread("/tmp/new-thread", "[测试]草稿") }
+        settled()
+        app.failCommits = true
+        instrumentation.runOnMainSync { vm.draft("retain"); vm.send() }
+        settled()
+        assertTrue(messages.isEmpty())
+        assertEquals("retain", state.value.draft)
+        assertNotNull(state.value.error)
+        app.failCommits = false
+        instrumentation.runOnMainSync { vm.send() }
+        settled()
+        assertEquals(1, messages.size)
+    }
+
     @Test fun namedNewThreadCanRefreshEmptyHistoryThenSendAndContinue() = runBlocking {
         fresh(); script()
         instrumentation.runOnMainSync { vm.createThread("/tmp/new-thread", "[测试]首次发送") }

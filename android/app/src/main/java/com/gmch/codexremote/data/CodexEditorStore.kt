@@ -20,7 +20,10 @@ internal class CodexEditorStore(private val vault: Vault, directory: File) {
     }
     data class Editor(val text: String, val revision: String, val pending: JSONObject?, val recovered: JSONObject?,
         val attachments: List<ChatAttachment>, val expired: Boolean)
-    private val disk = Dispatchers.IO.limitedParallelism(1)
+    // A replacement ViewModel must not load a draft ahead of its predecessor's final write.
+    companion object {
+        private val disk = Dispatchers.IO.limitedParallelism(1)
+    }
 
     suspend fun load(key: Address) = withContext(disk) {
         val draft = vault.get(key.draft).orEmpty()

@@ -23,6 +23,7 @@ import kotlin.concurrent.thread
  * the ViewModel's private rpc field by reflection. No network, no real sessions.
  */
 class TestPrefsApp(val namespace: String) : Application() {
+    @Volatile var beforeCommit: (() -> Unit)? = null
     var failCommits = false
     lateinit var prefsContext: Context
         private set
@@ -35,7 +36,10 @@ class TestPrefsApp(val namespace: String) : Application() {
                     override fun edit(): android.content.SharedPreferences.Editor {
                         val editor = prefs.edit()
                         return object : android.content.SharedPreferences.Editor by editor {
-                            override fun commit() = if (failCommits) false else editor.commit()
+                            override fun commit(): Boolean {
+                                beforeCommit?.invoke()
+                                return !failCommits && editor.commit()
+                            }
                             override fun remove(key: String?): android.content.SharedPreferences.Editor {
                                 editor.remove(key); return this
                             }
