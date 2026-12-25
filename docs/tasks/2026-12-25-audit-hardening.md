@@ -1,6 +1,6 @@
 # 全仓审计高危缺陷与性能综合加固（2026-12-25）
 
-状态：已发布（2.0.12 / 59，开发机 `pockethelmd` 已更新并在线）
+状态：已发布（2.0.13 / 60，开发机 `pockethelmd` 已更新并在线）
 
 ## 需求与验收
 
@@ -168,7 +168,7 @@
 
 ### R15–R19 修复及复测
 
-状态：分支 fix/post-review-2.0.12 已完成复修，未提交、未部署、未上架。基于 main 的 b23bdcf0。工作区 android、scripts、server 源码逐文件 SHA-256 清单摘要 260860645734b0d148062376139d1b4f50a9c316d8ca0cd8fa7339b147914362。私有证据 ~/.local/state/pockethelm/post-review/ 下 source.sha256、before.log、go.json、build.log、ui.log、device.txt。
+预览阶段：分支 fix/post-review-2.0.12 已完成复修。基于 main 的 b23bdcf0。工作区 android、scripts、server 源码逐文件 SHA-256 清单摘要 260860645734b0d148062376139d1b4f50a9c316d8ca0cd8fa7339b147914362。私有证据 ~/.local/state/pockethelm/post-review/ 下 source.sha256、before.log、go.json、build.log、ui.log、device.txt。
 
 - 修前 Go 新增审批和异常回执断言失败。修后 go test -race -count=1 ./... 33 项通过、0 失败，未配置联合环境的 TestPhoneFixture 跳过。go vet ./... 通过，相关三组竞态测试额外重复 5 次通过。
 - Android 离线预览 assembleRelease、assembleReleaseAndroidTest、testReleaseUnitTest、lintRelease 成功。JVM 197 通过、0 失败、1 项独立 SSH 未配置跳过，lint 0 错误、21 警告。git diff --check 通过。
@@ -179,3 +179,5 @@
 - 基于 b23bdcf0。android、scripts、server 共 188 项文件的 SHA-256 路径映射摘要 8676588e2cbe956721bc1e880fbddc3c0f4497c8c1065cb5baba3c63250feef4。正式离线 assembleRelease、assembleReleaseAndroidTest、testReleaseUnitTest、lintRelease 成功，JVM 197 通过、1 项独立 SSH 跳过，lint 0 错误、20 警告。
 - com.gmch.codexremote 不可调试，签名 SHA-256 54c2508d89048ef721e3d67d0a192397f103886a9f40e65ba31d696c2e2fbab5，与商店一致。正式 APK SHA-256 555db16297f4acfd7816dfccfd9b2013f1aeed727c8c1836a7fc3f508a6f3714，测试 APK cea071632fe871354b35b3c0aa2166eeb3bfc2b480f7e8c61ea9446066edfef4。
 - 129 Android 13 正式包覆盖升级 2.0.12 → 2.0.13，隔离配对与主机信任检查 2/2，重装后真实 UI 和脚本 RPC 回归 37/37。测试包已移除，权限基线复查通过。证据 ~/.local/state/pockethelm/release-2.0.13/ 下 build.log、verified-local.json、seedPairing.txt、verifyPairing.txt、device.txt。
+- 代码提交 66b71b7e。开发机部署前确认本地队列没有待处理记录。Codex 守护进程和服务共享控制组，本次临时设置单元 KillMode=process，仅重启服务后恢复原配置。守护进程 PID 未变化。新服务已自启并运行，实际运行二进制与独立构建一致，SHA-256 8e8f67e30721d0070a011fb19852466d2311ffb321e5cdec18ea90f176b3b6f3。实际 SSH 跳板初始化、列表、订阅与取消订阅通过，部署前后均观察到 3 个活跃会话。DSH Web 路由仍能返回登录页。
+- 2026-12-25 21:40（北京时间）已更新原商店条目，推荐版本 2.0.13（60）。回执、更新说明、v1/v2 索引及签名校验通过，公开下载、真机测试与 artifacts/PocketHelm-2.0.13.apk 逐字节相同。
