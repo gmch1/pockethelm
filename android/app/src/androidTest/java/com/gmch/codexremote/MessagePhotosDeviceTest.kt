@@ -151,6 +151,7 @@ class MessagePhotosDeviceTest {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
         val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
         val bridge = FakeRpcBridge(vm).also { it.install() }
+        bridge.scripted["thread/goal/get"] = { obj() }
         @Suppress("UNCHECKED_CAST")
         val flow = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(vm) as MutableStateFlow<UiState>
         val assets = inst.context.assets
@@ -228,6 +229,7 @@ class MessagePhotosDeviceTest {
         val flow = vm.javaClass.getDeclaredField("mutable").apply { isAccessible = true }.get(vm) as MutableStateFlow<UiState>
         val images = listOf(photo(0xff83b9dc.toInt()), photo(0xffe6a087.toInt(), 880))
         val bridge = FakeRpcBridge(vm).also { it.install() }
+        bridge.scripted["thread/goal/get"] = { obj() }
         val sent = AtomicReference<JSONObject>()
         val uploads = AtomicInteger()
         val thread = obj("id" to "s", "cwd" to "/work/gallery", "name" to "图片预览", "status" to obj("type" to "idle"))
@@ -292,6 +294,7 @@ class MessagePhotosDeviceTest {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
         val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }
         val bridge = FakeRpcBridge(vm).also { it.install() }
+        bridge.scripted["thread/goal/get"] = { obj() }
         val img = photo(0xffb7c8e0.toInt())
         val path = ImagePolicy.codexPath(img.id)
         val fileReads = AtomicInteger()

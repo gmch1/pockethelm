@@ -51,7 +51,7 @@ class SshTransport : Closeable {
     var diagnostics: String = ""
         private set
 
-    suspend fun connect(profile: ConnectionProfile, vault: SecretReader, targetPassword: String, jumpPassword: String, endpoint: EngineEndpoint) {
+    suspend fun connect(profile: ConnectionProfile, vault: SecretReader, targetPassword: String, jumpPassword: String, endpoint: EngineEndpoint, progress: (String) -> Unit = {}) {
         check(connector == null && !closing) { "连接已关闭" }
         connectionIdentity = "${profile.resumeIdentity}|${endpoint.id}"
         retiring.filter { it !== this && it.connectionIdentity == connectionIdentity }.forEach {
@@ -60,7 +60,7 @@ class SshTransport : Closeable {
         }
         val budget = minOf(45_000L, currentCoroutineContext()[RecoveryDeadline]?.remainingMillis() ?: 45_000L)
         if (budget <= 0) throw RecoveryTimeout()
-        val worker = connectionScope.async(start = CoroutineStart.LAZY) { connectBlocking(profile, vault, targetPassword, jumpPassword, endpoint) }
+        val worker = connectionScope.async(start = CoroutineStart.LAZY) { connectBlocking(profile, vault, targetPassword, jumpPassword, endpoint, progress) }
         connector = worker
         worker.invokeOnCompletion { if (cleanupSucceeded) retiring.remove(this) }
         worker.start()
@@ -71,7 +71,7 @@ class SshTransport : Closeable {
     }
 
     private suspend fun connectBlocking(profile: ConnectionProfile, vault: SecretReader, targetPassword: String,
-        jumpPassword: String, endpoint: EngineEndpoint) = withContext(Dispatchers.IO) {
+        jumpPassword: String, endpoint: EngineEndpoint, progress: (String) -> Unit) = withContext(Dispatchers.IO) {
         // Socket keepalives alone cannot time out a silent exec command / WebSocket upgrade.
         val deadline = launch { delay(45_000); close() }
         try {
@@ -126,14 +126,17 @@ class SshTransport : Closeable {
             var targetHost = profile.host
             var targetPort = profile.port
             if (profile.useJump) {
+                progress("连接跳板机")
                 val jump = session(profile.jumpUser, profile.jumpHost, profile.jumpPort,
                     "${profile.jumpHost}:${profile.jumpPort}", "jump-key", jumpPassword)
                 targetPort = jump.setPortForwardingL("127.0.0.1", 0, profile.host, profile.port)
                 targetHost = "127.0.0.1"
             }
+            progress("连接开发机")
             val target = session(profile.user, targetHost, targetPort,
                 if (profile.useJump) "${profile.host}:${profile.port} via ${profile.jumpHost}:${profile.jumpPort}" else "${profile.host}:${profile.port}",
                 "target-key", targetPassword)
+            progress("建立远程通道")
             val exec = target.openChannel("exec") as ChannelExec
             channel = exec
             if (closing) { exec.disconnect(); error("连接已取消") }

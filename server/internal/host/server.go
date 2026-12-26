@@ -48,7 +48,7 @@ var readOnlyMethods = func() map[string]bool {
 	for _, m := range strings.Fields(`
  account/rateLimits/read model/list skills/list fs/getMetadata fs/readDirectory fs/readFile
  thread/list thread/search thread/read thread/items/list thread/items/read thread/turns/list
- thread/queue/list host/fileInfo host/readFileChunk
+ thread/queue/list host/blockedQueues host/fileInfo host/readFileChunk
  `) {
 		ro[m] = true
 	}
@@ -352,7 +352,7 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			c.pushResp(Object{"id": id, "result": Object{
 				"userAgent":    "PocketHelm Host v1",
 				"pockethelm":   Version,
-				"capabilities": Object{"chunkedFileRead": true, "compactHistory": true, "binaryMedia": 1},
+				"capabilities": Object{"chunkedFileRead": true, "compactHistory": true, "binaryMedia": 1, "documentUpload": 1, "blockedQueues": true},
 			}})
 			ready = true
 			s.mu.Lock()
@@ -545,6 +545,9 @@ func stringList(v any) []string {
 
 func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) {
 	switch m {
+	case "host/blockedQueues":
+		ids, err := s.db.threads("SELECT DISTINCT thread FROM inbox WHERE state IN ('paused','unknown')")
+		return Object{"threads": ids}, err
 	case "host/fileInfo":
 		path := str(p["path"])
 		f, info, err := openHostFile(path, stringList(p["allowedRoots"]))
@@ -664,6 +667,15 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 	switch m {
 	case "thread/queue/list":
 		native, err := s.engine.Call(ctx, m, p)
+		// A suspended daemon has no native queue to inspect. Confirm that
+		// state before falling back, never hide an active engine's read error.
+		if err != nil && str(p["cursor"]) == "" && ctx.Err() == nil {
+			meta, readErr := s.engine.Call(ctx, "thread/read", Object{"threadId": t, "includeTurns": false})
+			thread := object(meta["thread"])
+			if readErr == nil && str(thread["id"]) == t && str(object(thread["status"])["type"]) == "notLoaded" {
+				native, err = Object{"data": []any{}}, nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -715,11 +727,21 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 		if str(p["turnId"]) == "" {
 			return nil, reject("找不到要停止的任务，请刷新后再试。")
 		}
-		if _, err := s.db.db.Exec("UPDATE inbox SET state='paused',rev=rev+1 WHERE thread=? AND state='waiting'", t); err != nil {
+		// Keep the durable pause on lost replies. The thread lock spans both
+		// transactions, but no database transaction spans the engine call.
+		paused, err := s.db.pauseWaiting(t)
+		if err != nil {
 			return nil, err
 		}
-		s.queueChanged(t)
-		return s.engine.Call(ctx, m, p)
+		defer s.queueChanged(t)
+		result, err := s.engine.Call(ctx, m, p)
+		var refused *Rejection
+		if errors.As(err, &refused) {
+			if restoreErr := s.db.restoreWaiting(paused); restoreErr != nil {
+				return nil, reject("停止被拒绝，队列恢复失败，请检查待发送消息")
+			}
+		}
+		return result, err
 	case "turn/start", "turn/steer":
 		if m == "turn/steer" && str(p["expectedTurnId"]) == "" {
 			return nil, reject("任务已结束，消息没有发出。")
@@ -970,6 +992,7 @@ func (s *Server) Work(ctx context.Context) {
 		ticks++
 		if ticks%200 == 0 {
 			s.db.Prune()
+			pruneDocuments()
 		}
 		queued, err := s.db.pendingThreads()
 		if err != nil {

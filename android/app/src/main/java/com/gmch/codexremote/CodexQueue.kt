@@ -25,6 +25,7 @@ internal fun codexQueueStatus(row: ChatRow, useHost: Boolean): String {
     return when {
         row.outgoing?.state == OutgoingState.SENDING -> "正在排队…"
         row.outgoing != null -> outgoingStatusLabel(row.outgoing)
+        row.inHistory -> "待核对，确认后可解除阻塞"
         item?.hostState == "unknown" -> "状态未确认，请先别重发"
         item?.hostState == "dispatching" -> "正在发送…"
         item?.hostState == "paused" -> "已暂停"
@@ -57,7 +58,7 @@ private fun QueueHandoff(item: QueuedMessage, vm: RemoteViewModel) {
         Column(Modifier.weight(1f)) {
             Text(item.photos?.caption?.ifBlank { "图片" } ?: item.text, fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (delayed) "已出队，暂未在对话中显示" else "已出队，正在同步对话…",
+            Text(if (delayed) "已离开队列，未找到对应消息" else "队列已变化，正在核对…",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (delayed) TextButton(vm::retryHistory) { Text("刷新") }
@@ -91,24 +92,36 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         turn = state.selected?.activeTurnId.orEmpty()
         expanded = true
     }
-    if (rows.isEmpty() && backup == null) {
+    if (rows.isEmpty() && backup == null && editing == null) {
         LaunchedEffect(Unit) { close() }
         return
     }
     val colors = MaterialTheme.colorScheme
-    val label = if (rows.isEmpty()) "保留的消息" else "待发送 ${rows.size}"
-    QueueDock(rows, label, { show(null) }, { show(it) }) { codexQueueStatus(it, state.useHost) }
+    val blocker = state.queue.blocker()
+    val reason = when (blocker?.hostState) {
+        "unknown" -> "有消息待核对，队列暂缓发送"
+        "paused" -> "有消息已暂停，后续消息需等待"
+        else -> null
+    }
+    val label = reason ?: if (rows.isEmpty()) "保留的消息" else "待发送 ${rows.size}"
+    if (rows.isNotEmpty() || backup != null) QueueDock(rows, label, { show(null) }, { show(it) }) { codexQueueStatus(it, state.useHost) }
     if (!expanded) return
-    val shown = if (chosen == null) rows else rows.filter { it.key == chosen }
-    if (chosen != null && shown.isEmpty()) {
+    val shown = when {
+        chosen != null -> rows.filter { it.key == chosen }
+        blocker != null -> rows.sortedByDescending { it.queued == blocker }
+        else -> rows
+    }
+    if (chosen != null && shown.isEmpty() && editing == null) {
         LaunchedEffect(chosen) { close() }
         return
     }
     val canRemove = state.connected && !state.busy && !state.sending && !state.historyCached && state.queueError == null
-    ModalBottomSheet(onDismissRequest = ::close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = { if (editing == null) close() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Text(if (chosen == null) label else "消息操作", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
         state.error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = colors.error) }
         Text(when {
+            rows.isEmpty() && backup != null -> "副本只保存在本机，不会自动发送。"
+            reason != null -> reason
             shown.any { it.queued != null } && !state.useHost -> "直连时可以编辑和排序。要插入当前任务，请在排队前开启开发机服务。"
             state.useHost && shown.any { it.queued?.hostRevision == 0L } -> "已交给 Codex 的消息不能再插入当前任务。"
             else -> "排队的消息会按顺序发送。"
@@ -133,7 +146,9 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
                     row.outgoing?.state == OutgoingState.FAILED -> "移除失败记录"
                     else -> null
                 }
-                QueueEntry(row, viewer, codexQueueStatus(row, state.useHost), action, item == null || canRemove,
+                if (row.inHistory) {
+                    Text("聊天记录中已有此消息，开发机仍在等待核对。")
+                } else QueueEntry(row, viewer, codexQueueStatus(row, state.useHost), action, item == null || canRemove,
                     onChoose = if (chosen == null) ({ show(row) }) else null) { confirm = row }
                 if (item != null && !external) {
                     val index = state.queue.indexOf(item)
@@ -181,19 +196,28 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
     editing?.let { entry ->
         val original = entry.photos?.caption ?: entry.text
         var value by remember(entry) { mutableStateOf(original) }
-        val unchanged = entry in state.queue
-        AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑排队消息") },
+        val latest = state.queue.find { it.id == entry.id }
+        val unchanged = latest == entry
+        val clipboard = LocalClipboard.current
+        val scope = rememberCoroutineScope()
+        AlertDialog(onDismissRequest = { if (!state.busy) editing = null }, title = { Text("编辑排队消息") },
             text = {
                 Column {
-                    Text(if (!unchanged) "内容已变动，请重新打开。" else "仅修改文字，已附图片会保留。")
-                    OutlinedTextField(value, { value = it }, maxLines = 8)
+                    state.error?.let { Text(it, color = colors.error, maxLines = 3) }
+                    Text(when {
+                        !state.connected -> "连接已断开，修改稿已保留"
+                        latest == null -> "消息已离开队列，可复制修改稿"
+                        !unchanged -> "远端已修改：" + (latest.photos?.caption ?: latest.text)
+                        else -> "仅修改文字，已附图片会保留。"
+                    }, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    TextButton({ scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("修改稿", value))) } }) { Text("复制修改稿") }
+                    OutlinedTextField(value, { value = it }, enabled = !state.busy, maxLines = 8)
                 }
             },
             confirmButton = { TextButton({
-                vm.changeQueue(entry, state.queue, text = value)
-                editing = null
+                vm.changeQueue(entry, state.queue, text = value) { if (editing == entry) editing = null }
             }, enabled = canRemove && unchanged && value != original && (value.isNotBlank() || entry.photos != null)) { Text("保存") } },
-            dismissButton = { TextButton({ editing = null }) { Text("取消") } })
+            dismissButton = { TextButton({ editing = null }, enabled = !state.busy) { Text("取消") } })
     }
     confirm?.let { row ->
         val copy = row.key == "backup"

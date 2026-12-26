@@ -647,7 +647,8 @@ internal fun InteractionBanner(label: String, count: Int, onClick: () -> Unit) {
 
 @Composable
 internal fun ChatSettingsBar(summary: String, quota: String, settings: () -> Unit, showQuota: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(settings, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) {
             Icon(Icons.Outlined.Tune, null, Modifier.size(14.dp)); Spacer(Modifier.width(4.dp))
             Text(summary, Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -704,7 +705,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
     acknowledge: ((OutgoingMessage) -> Unit)? = null,
     queueLabel: String = "已排队", foldProcesses: Boolean = false, loadPhoto: PhotoLoader? = null,
-    replyPhotos: ReplyPhotos? = null, olderLoading: Boolean = false, olderFailed: Boolean = false) {
+    replyPhotos: ReplyPhotos? = null, olderLoading: Boolean = false, olderFailed: Boolean = false, running: Boolean = false) {
     val list = rememberLazyListState()
     // A deliberate jump applies only to this visit, not to the next open.
     var follow by remember { mutableStateOf(true) }
@@ -795,7 +796,7 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     Text("会话内容加载失败：$error", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     TextButton(retry, enabled = connected && !busy) { Text("重试") }
                 } }
-                TimelineView.Empty -> item { Text("开始这次工作，输入任务后在开发机执行。", fontSize = 12.sp) }
+                TimelineView.Empty -> item { Text(if (running) "任务执行中，等待开发机返回内容…" else "开始这次工作，输入任务后在开发机执行。", fontSize = 12.sp) }
                 TimelineView.Content -> {}
             }
             items(rows, key = { it.key }) { row ->

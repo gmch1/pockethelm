@@ -57,7 +57,8 @@ fun reconcileOutgoingList(
 data class ChatRow(
     val key: String, val item: TimelineItem? = null,
     val outgoing: OutgoingMessage? = null, val queued: QueuedMessage? = null,
-    val anchorIds: List<String>? = null
+    val anchorIds: List<String>? = null,
+    val inHistory: Boolean = false
 ) {
     val id: String get() = item?.id ?: outgoing?.clientId ?: queued?.id.orEmpty()
     val text: String get() = outgoing?.text ?: queued?.text ?: item?.text.orEmpty()

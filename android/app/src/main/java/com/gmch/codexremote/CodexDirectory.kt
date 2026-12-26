@@ -79,6 +79,6 @@ internal fun ArchiveSheet(state: UiState, vm: RemoteViewModel, close: () -> Unit
 internal fun reconnectDelay(attempt: Int, foreground: Boolean, manual: Boolean): Long? =
     if (!foreground || manual) null else listOf(1500L, 4000L, 10_000L).getOrNull(attempt)
 
-internal fun UiState.pendingThreadIds(): Set<String> = pendingSessions +
+internal fun UiState.pendingThreadIds(): Set<String> = pendingSessions + blockedQueues +
     approvals.filterNot { it.sent }.map { it.threadId } + prompts.filterNot { it.sent }.map { it.threadId } +
     sessions.filter { it.waitingForInput || it.waitingForApproval }.map { it.id }

@@ -108,7 +108,7 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
                 else { alerts = enable; prefs.edit { putBoolean("alerts", enable) } }
             })
         }
-        Text("在线时，任务完成或需要你处理会发通知。", fontSize = 12.sp)
+        Text("仅在线时提醒任务完成或待处理事项。普通后台约 30 秒后断开，返回时同步待办。", fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("状态小伙伴", Modifier.weight(1f))
             Switch(pet, { pet = it; prefs.edit { putBoolean("pet", it) } })

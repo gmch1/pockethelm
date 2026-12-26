@@ -14,8 +14,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/image/webp"
 )
@@ -69,6 +71,11 @@ func TestMediaWire(t *testing.T) {
 		return data
 	}
 	raw := bytes.Repeat([]byte{0, 255, '\n', 125, 1}, 20001)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	target := send(mediaRequest{Op: "document", Path: "sample.bin", Size: int64(len(raw))}, raw)
+	if data, e := os.ReadFile(string(target)); e != nil || !bytes.Equal(data, raw) {
+		t.Fatal("document upload", e)
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "original")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
@@ -151,5 +158,49 @@ func TestMediaReplacementWithPreservedTime(t *testing.T) {
 	}
 	if _, err := store.read(req); err == nil {
 		t.Fatal("read continued on a replaced file")
+	}
+}
+
+func TestDocumentIsolation(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, name := range []string{"../x", "/etc/file", ".env", "bad\nx", "a/b"} {
+		if _, e := receiveDocument(bytes.NewBufferString("abc"), mediaRequest{Path: name, Size: 3}); e == nil {
+			t.Fatal(name)
+		}
+	}
+	req := mediaRequest{Path: "测试.txt", Size: 3}
+	if _, e := receiveDocument(bytes.NewBufferString("ab"), req); e == nil {
+		t.Fatal("short upload")
+	}
+	path, e := receiveDocument(bytes.NewBufferString("abc"), req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	info, e := os.Stat(string(path))
+	if e != nil || info.Mode().Perm() != 0600 {
+		t.Fatal(info, e)
+	}
+	dir, _ := documentDir()
+	files, _ := os.ReadDir(dir)
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	os.Chtimes(string(path), old, old)
+	pruneDocuments()
+	if _, e = os.Stat(string(path)); !os.IsNotExist(e) {
+		t.Fatal("expired file retained")
+	}
+}
+
+func TestLongDocumentName(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, n := range []int{71, 72, 92} {
+		name := strings.Repeat("文", n) + ".txt"
+		path, e := receiveDocument(strings.NewReader("a"), mediaRequest{Path: name, Size: 1})
+		base := filepath.Base(string(path))
+		if e != nil || len(base) > 255 || !utf8.ValidString(base) || !strings.HasSuffix(base, "文.txt") || !storedDocument.MatchString(base) {
+			t.Fatal(n, base, e)
+		}
 	}
 }

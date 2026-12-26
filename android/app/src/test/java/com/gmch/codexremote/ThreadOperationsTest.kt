@@ -126,4 +126,36 @@ class ThreadOperationsTest {
         assertEquals(2,content.getJSONArray("tags").length())
         assertEquals("decline",p.response(emptyMap(),true).string("action"))
     }
+
+    @Test fun referencesStayUnderProjectAndSkipLinks() = runBlocking {
+        handle = { method, _ ->
+            if (method == "fs/getMetadata") obj("isDirectory" to true, "isSymlink" to false)
+            else obj("entries" to JSONArray().put(obj("fileName" to ".env"))
+                .put(obj("fileName" to "link", "isSymlink" to true))
+                .put(obj("fileName" to "README.md", "isDirectory" to false)))
+        }
+        assertEquals(listOf("README.md" to false), ops.entries("/work", listOf("src")))
+        assertTrue(runCatching { ops.entries("/work", listOf("..")) }.isFailure)
+        assertTrue(runCatching { ops.entries("/other", emptyList()) }.isFailure)
+        handle = { _,_ -> obj("isDirectory" to true, "isSymlink" to true) }
+        assertTrue(runCatching { ops.entries("/work", listOf("src")) }.isFailure)
+    }
+
+    @Test fun approvalRejectsAnotherRevisionOrPartialFileSet() = runBlocking {
+        val file = FilePatch("demo", "+old")
+        val version = ReviewFile("t","i",file).version
+        val preview = TimelineItem("i", "fileChange", "...", turnId = "t", originalLength = 1,
+            files = listOf(file.copy(diff = "...", truncated = true, versionOverride = version)))
+        suspend fun read(diff: String, clipped: Boolean = false, extra: Boolean = false): String {
+            val changes = JSONArray().put(obj("path" to "demo", "diff" to diff, "pockethelmTruncated" to clipped))
+            if (extra) changes.put(obj("path" to "other", "diff" to "+other"))
+            handle = { _,_ -> obj("data" to JSONArray().put(obj("turnId" to "t", "item" to
+                obj("type" to "fileChange", "id" to "i", "changes" to changes)))) }
+            return reader.fullItem("s", preview)
+        }
+        assertTrue(read("+old").endsWith("+old"))
+        assertTrue(runCatching { read("+new") }.isFailure)
+        assertTrue(runCatching { read("+old", clipped = true) }.isFailure)
+        assertTrue(runCatching { read("+old", extra = true) }.isFailure)
+    }
 }

@@ -4,7 +4,7 @@ import java.net.URI
 
 /** All paths refer to the paired development machine. Never open file: URIs on Android. */
 internal class ReplyImagePaths(root: String, cwd: String) {
-    private val project = cwd.trimEnd('/').ifEmpty { if (cwd.startsWith('/')) "/" else "" }.takeIf { dir ->
+    val project = cwd.trimEnd('/').ifEmpty { if (cwd.startsWith('/')) "/" else "" }.takeIf { dir ->
         val raw = root.trimEnd('/')
         val base = if (raw.isEmpty() && root.startsWith('/')) "/" else raw
         base.isNotBlank() && validAbsolute(dir) && when (base) {

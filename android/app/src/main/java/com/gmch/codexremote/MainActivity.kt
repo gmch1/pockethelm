@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var engines: EngineUiRegistry
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) app.taskTarget.value = TaskAlerts.target(this, intent)
         enableEdgeToEdge()
         engines = builtinEngines(this, lifecycleScope)
         app.bind(engines.runtime, legacyEnvironmentVerifier)
@@ -65,6 +66,10 @@ class MainActivity : ComponentActivity() {
                 EngineApp(app, engines)
             }
         }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        TaskAlerts.target(this, intent)?.let { app.taskTarget.value = it }
     }
     override fun onStart() { super.onStart(); app.start() }
     override fun onStop() { app.stop(); super.onStop() }
@@ -88,6 +93,15 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
     var newThread by remember(state.profile.resumeIdentity) { mutableStateOf<String?>(null) }
     var details by remember { mutableStateOf<Pair<String, String>?>(null) }
     var rename by remember { mutableStateOf(false) }
+    val target by app.taskTarget.collectAsStateWithLifecycle()
+    LaunchedEffect(target, state.foreground, state.busy) {
+        val route = target ?: return@LaunchedEffect
+        if (!state.foreground || state.busy) return@LaunchedEffect
+        if (app.taskTarget.compareAndSet(route, null)) {
+            archives = false; newThread = null; details = null; rename = false
+            vm.openAlert(route)
+        }
+    }
     val pages = rememberSaveableStateHolder()
     val chat = state.selected != null && state.tab == 0
     BackHandler(chat) { vm.back() }
@@ -111,6 +125,8 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 error = state.error, dismissError = vm::dismissError, detail = { title, text -> details = title to text },
                 selectTab = vm::tab, more = state.cursor?.takeIf { it.isNotBlank() }?.let { { vm.moreSessions(); Unit } },
                 archives = { archives = true }, remote = remember(vm, vm.connectionRevision) { CodexSearch(vm::searchSessions, vm::openThread) }) {
+                if (!state.connected && (state.busy || state.status.contains("重试")))
+                    Text(state.status, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp)
                 val pending = state.pendingThreadIds()
                 if (pending.isNotEmpty()) {
                     var expanded by remember { mutableStateOf(false) }
@@ -119,7 +135,7 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                             items(pending.toList(), key = { it }) { id ->
                                 TextButton({ expanded = false; vm.openPending(id) }, Modifier.fillMaxWidth()) {
-                                    Text(state.sessions.find { it.id == id }?.title ?: "会话 ${id.takeLast(8)}")
+                                    Text((state.sessions.find { it.id == id }?.title ?: "会话 ${id.takeLast(8)}") + if (id in state.blockedQueues) " · 队列待处理" else "")
                                 }
                             }
                         }
@@ -167,8 +183,8 @@ private val decisionLabels = linkedMapOf("accept" to "允许", "acceptForSession
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun CodexApprovalSheet(
-    approvals: List<PendingApproval>, items: List<TimelineItem>, enabled: Boolean,
-    decide: (PendingApproval, String) -> Unit, readFull: suspend (TimelineItem) -> String, onDismiss: () -> Unit
+    approvals: List<PendingApproval>, state: UiState,
+    decide: (PendingApproval, String, TimelineItem?) -> Unit, readFull: suspend (TimelineItem) -> String, onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -181,7 +197,15 @@ internal fun CodexApprovalSheet(
                     if (approval.kind == "fileChange" && approval.grantRoot.isNotBlank())
                         Text("授权目录：${approval.grantRoot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                     // Compact by default, expandable in full: never authorize against a clipped command.
-                    ApprovalBody(approval, items, readFull)
+                    val matched = approval.patch(state.items).takeIf { state.patchReady }
+                    val syncing = approval.kind == "fileChange" && !state.patchReady
+                    var reviewed by remember(approval, matched) { mutableStateOf<TimelineItem?>(null) }
+                    if (syncing) {
+                        Text("会话尚未同步，请同步后再批准文件改动。", color = MaterialTheme.colorScheme.error)
+                    } else key(approval, matched) {
+                        ApprovalBody(approval, matched, readFull) { reviewed = matched }
+                    }
+                    val displayed = matched?.takeIf { it.originalLength == 0 && it.files.none { file -> file.truncated } } ?: reviewed
                     when {
                         approval.sent -> Text("已发送，等待服务器确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         approval.decisions.isEmpty() -> Text(
@@ -190,7 +214,8 @@ internal fun CodexApprovalSheet(
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                         else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             approval.decisions.forEach { decision ->
-                                TextButton({ decide(approval, decision) }, enabled = enabled) {
+                                TextButton({ decide(approval, decision, displayed) },
+                                    enabled = approval.canDecide(decision, state, displayed)) {
                                     Text(decisionLabels[decision] ?: decision, color = if (decision == "decline") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                                 }
                             }
@@ -206,14 +231,15 @@ internal fun CodexApprovalSheet(
 /** Monospace body, collapsed to a few lines by default with an explicit expand toggle.
  *  File changes append the timeline item's own text (same thread only, by itemId). */
 @Composable
-private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>, readFull: suspend (TimelineItem) -> String) {
-    val matched = if (approval.kind == "fileChange") items.firstOrNull { it.id == approval.itemId } else null
+private fun ApprovalBody(approval: PendingApproval, matched: TimelineItem?, readFull: suspend (TimelineItem) -> String, onRead: () -> Unit) {
+    if (approval.kind == "fileChange" && matched == null)
+        Text("尚未取得对应改动，请刷新会话或在电脑上审批。", color = MaterialTheme.colorScheme.error)
     var loadedFull by remember(approval.key, matched) { mutableStateOf<String?>(null) }
     var loadingFull by remember(approval.key) { mutableStateOf(false) }
     var loadError by remember(approval.key, matched) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val itemText = loadedFull ?: matched?.text.orEmpty()
-    val truncated = matched != null && matched.originalLength > 0 && loadedFull == null
+    val truncated = matched != null && (matched.originalLength > 0 || matched.files.any { it.truncated }) && loadedFull == null
     val body = listOf(approval.body, itemText).filter { it.isNotBlank() }.joinToString("\n\n")
     if (body.isBlank()) return
     var expanded by remember(approval.key) { mutableStateOf(false) }
@@ -231,7 +257,8 @@ private fun ApprovalBody(approval: PendingApproval, items: List<TimelineItem>, r
                 loadingFull = true; loadError = null
                 scope.launch {
                     try {
-                        loadedFull = readFull(matched)
+                        loadedFull = readFull(matched).also { check(it.isNotBlank()) }
+                        onRead()
                         expanded = true
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) { loadError = e.message ?: "读取完整改动失败" }

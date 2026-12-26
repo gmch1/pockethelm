@@ -31,6 +31,21 @@ internal class ThreadOperations(private val rpc: RpcEndpoint, private val thread
         return reply
     }
     private fun ref() = obj("threadId" to thread.id)
+    suspend fun entries(root: String, folders: List<String>): List<Pair<String, Boolean>> {
+        val base = checkNotNull(ReplyImagePaths(root, thread.cwd).project) { "会话不在项目目录内" }
+        require(base != "/" && folders.all(::referenceName))
+        var path = base
+        for (part in listOf("") + folders) {
+            if (part.isNotEmpty()) path += "/$part"
+            val metadata = request("fs/getMetadata", obj("path" to path))
+            check(metadata.optBoolean("isDirectory") && !metadata.optBoolean("isSymlink", true)) { "目录不可用" }
+        }
+        return request("fs/readDirectory", obj("path" to path)).optJSONArray("entries").objects()
+            .filter { !it.optBoolean("isSymlink") && referenceName(it.string("fileName")) }
+            .map { it.string("fileName") to it.optBoolean("isDirectory") }
+            .sortedWith(compareBy({ !it.second }, { it.first }))
+    }
+
     suspend fun readGoal() = request("thread/goal/get", ref()).optJSONObject("goal")?.let(ThreadGoal::parse)
     suspend fun setGoal(objective: String?, status: String?, budget: Long?): ThreadGoal {
         require(objective == null || objective.isNotBlank())

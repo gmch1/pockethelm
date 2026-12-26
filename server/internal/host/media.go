@@ -59,7 +59,16 @@ func (s *Server) serveMedia(ctx context.Context, c net.Conn) {
 			return
 		}
 		var data []byte
-		if req.Op == "upload" {
+		if req.Op == "document" {
+			if req.Size <= 0 || req.Size > maxUpload || !documentName.MatchString(req.Path) {
+				return
+			}
+			c.SetReadDeadline(time.Now().Add(90 * time.Second))
+			data, err = receiveDocument(in, req)
+			if err != nil {
+				return
+			}
+		} else if req.Op == "upload" {
 			if !isManagedUploadPath(req.Path) || req.Size <= 0 || req.Size > maxUpload {
 				return
 			}

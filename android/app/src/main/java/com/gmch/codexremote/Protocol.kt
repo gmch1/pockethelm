@@ -102,7 +102,9 @@ data class TimelineItem(val id: String, val kind: String, val text: String, val 
                     diff = it.string("diff").take(MAX_ITEM_TEXT),
                     truncated = it.optBoolean("pockethelmTruncated", false) || it.string("diff").length > MAX_ITEM_TEXT,
                     originalLines = it.optInt("pockethelmOriginalLines", 0).coerceAtLeast(0),
-                    versionOverride = it.string("pockethelmVersion")
+                    versionOverride = it.string("pockethelmVersion"),
+                    localDigest = if (it.string("diff").length > MAX_ITEM_TEXT && !it.optBoolean("pockethelmTruncated"))
+                        com.gmch.codexremote.data.digestParts(it.string("diff")) else ""
                 )
             } else emptyList()
             val text = timelineItemText(type, j, imagePath)
@@ -463,4 +465,20 @@ class RpcClient(
         scope.cancel()
         // The transport owner closes streams/sockets, releasing a blocking read.
     }
+}
+
+internal fun PendingApproval.patch(items: List<TimelineItem>): TimelineItem? =
+    if (kind != "fileChange") null else items.singleOrNull {
+        it.kind == "fileChange" && it.id == itemId && (turnId.isBlank() || it.turnId == turnId)
+    }
+
+internal val UiState.patchReady: Boolean
+    get() = connected && !historyCached && !historyLoading && historyError == null && recoveryPhase != RecoveryPhase.Failed
+
+internal fun PendingApproval.canDecide(decision: String, state: UiState, reviewed: TimelineItem?): Boolean {
+    if (!state.connected || decision !in decisions) return false
+    if (kind != "fileChange" || decision == "decline" || decision == "cancel") return true
+    if (!state.patchReady || state.selected?.id != threadId) return false
+    val current = patch(state.items) ?: return false
+    return current == reviewed && current.files.isNotEmpty() && current.text.isNotBlank()
 }

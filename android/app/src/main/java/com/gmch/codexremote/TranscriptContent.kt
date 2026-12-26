@@ -8,7 +8,8 @@ data class FilePatch(
     val diff: String,
     val truncated: Boolean = false,
     val originalLines: Int = 0,
-    val versionOverride: String = ""
+    val versionOverride: String = "",
+    val localDigest: String = ""
 )
 
 internal fun boundedText(text: String, limit: Int = MAX_ITEM_TEXT): String {

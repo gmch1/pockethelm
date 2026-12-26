@@ -72,7 +72,7 @@ internal class MediaLink(
                     if (upload != null) out.write(upload)
                     out.flush()
                     val size = stream.readInt()
-                    check(size in 0..CHUNK && (upload == null || size == 0)) { "文件已变化或无法读取，请重试" }
+                    check(size in 0..CHUNK && (upload == null || header.string("op") == "document" || size == 0)) { "文件已变化或无法读取，请重试" }
                     ByteArray(size).also { stream.readFully(it) }
                 } catch (e: Throwable) {
                     transport.compareAndSet(ssh, null)
@@ -88,6 +88,14 @@ internal class MediaLink(
                 }
             }
         }
+
+    suspend fun uploadDocument(name: String, bytes: ByteArray): String {
+        require(bytes.size in 1..DOCUMENT_LIMIT)
+        val reply = exchange(obj("op" to "document", "path" to name, "size" to bytes.size), bytes)
+        val path = reply.decodeToString()
+        check(path.startsWith("/") && path.endsWith("_$name") && path.none { it.isISOControl() }) { "文件上传未确认" }
+        return path
+    }
 
     suspend fun upload(image: ChatAttachment, path: String) {
         require(image.bytes.toLong() in 1..ImagePolicy.OUTPUT_MAX_BYTES)

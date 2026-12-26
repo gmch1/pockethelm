@@ -59,6 +59,7 @@ class RemoteSendRealtimeTest {
         }
         state.value = UiState(connected = true, foreground = true)
         bridge = FakeRpcBridge(vm)
+        bridge.scripted["thread/goal/get"] = { obj() }
         bridge.install()
     }
 
@@ -354,7 +355,7 @@ class RemoteSendRealtimeTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
             assertComposerAction("发送消息", "排队发送")
-            assertComposerAction("发送消息", "停止执行")
+            composerNode("停止执行") { it.contentDescription?.toString() == "停止执行" && it.isEnabled }
             val pic = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
             java.io.File(instrumentation.targetContext.cacheDir, "steer.png").outputStream().use {
                 pic.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
@@ -813,5 +814,77 @@ class RemoteSendRealtimeTest {
         } finally {
             turnGate.countDown()
         }
+    }
+
+    @Test fun openingPaintsHistoryBeforeControlProbeFinishes(): Unit = runBlocking {
+        freshViewModel()
+        scriptQueueSend()
+        val gate = CountDownLatch(1)
+        bridge.scripted["thread/turns/list"] = {
+            gate.await(5, TimeUnit.SECONDS)
+            obj("data" to JSONArray())
+        }
+        val start = android.os.SystemClock.elapsedRealtime()
+        instrumentation.runOnMainSync { vm.openThread(SessionInfo("s1", "测试", "/tmp/remote", "", "idle", 0)) }
+        try {
+            await(3500) { it.items.isNotEmpty() && !it.editorLoading }
+            val visible = android.os.SystemClock.elapsedRealtime() - start
+            instrumentation.runOnMainSync { vm.draft("timing") }
+            assertNotNull(state.value.deliveryBlock())
+            delay(250)
+            gate.countDown()
+            await { it.deliveryBlock() == null }
+            val ready = android.os.SystemClock.elapsedRealtime() - start
+            instrumentation.sendStatus(2, android.os.Bundle().apply {
+                putString("syncTiming", "visibleMs=$visible sendReadyMs=$ready")
+            })
+        } finally { gate.countDown() }
+    }
+
+    @Test fun hostQueueVisibleWithoutAttachingDormantThread(): Unit = runBlocking {
+        freshViewModel()
+        bridge.scripted["session.follow"] = { obj() }
+        bridge.scripted["thread/read"] = {
+            obj("thread" to obj("id" to "s1","status" to obj("type" to "notLoaded")))
+        }
+        bridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/items/list"] = { obj("data" to JSONArray()) }
+        bridge.scripted["thread/queue/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "a", "clientUserMessageId" to "b",
+                "input" to textArray("paused"), "hostRevision" to 2, "hostState" to "paused")))
+        }
+        instrumentation.runOnMainSync {
+            state.value = state.value.copy(useHost = true, blockedQueues = setOf("s1"))
+            vm.openPending("s1")
+        }
+        await { !it.historyLoading && it.queue.blocker()?.hostState == "paused" }
+        assertEquals("notLoaded", state.value.selected?.runtime)
+    }
+
+    @Test fun reconnectPreservesPickerButRequiresNewControlSnapshot(): Unit = runBlocking {
+        freshViewModel()
+        seedThread("idle","keep")
+        val owner = vm.draftOwner()
+        val old = vm.attachmentScope()
+        instrumentation.runOnMainSync { vm.disconnect() }
+        bridge.close()
+        bridge.assertClean()
+        assertEquals(owner, vm.draftOwner())
+        assertNotEquals(old, vm.attachmentScope())
+        bridge = FakeRpcBridge(vm)
+        bridge.install()
+        scriptQueueSend(readError = "not ready")
+        instrumentation.runOnMainSync {
+            state.value = state.value.copy(connected = true)
+            vm.retryHistory()
+        }
+        await { it.historyError != null && !it.historyLoading }
+        assertNotNull(state.value.deliveryBlock())
+        scriptQueueSend()
+        instrumentation.runOnMainSync { vm.retryHistory() }
+        await { it.deliveryBlock() == null }
+        assertEquals(owner,vm.draftOwner())
+        instrumentation.runOnMainSync { vm.back() }
+        assertNotEquals(owner,vm.draftOwner())
     }
 }

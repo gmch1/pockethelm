@@ -9,6 +9,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 internal class AppViewModel(app: Application) : AndroidViewModel(app) {
+    val taskTarget = MutableStateFlow<TaskAlerts.Target?>(null)
     val store = EnvironmentStore.forApp(app)
     private var verifier: EnvironmentVerifier? = null
     private var coordinator: AppCoordinator? = null

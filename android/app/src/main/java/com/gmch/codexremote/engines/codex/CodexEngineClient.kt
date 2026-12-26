@@ -123,13 +123,14 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage =
         history(session, cursor, limit = 100, onPage = onPage)
 
-    suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, limit: Int, onPage: (suspend (HistoryPage) -> Unit)? = null): HistoryPage {
+    suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, limit: Int,
+        onDispatched: ((String) -> Unit)? = null, onPage: (suspend (HistoryPage) -> Unit)? = null): HistoryPage {
         validateTarget(session, cursor)
         // Preserve receive-order snapshot application; do not move this callback to
         // the caller's continuation, which could run after newer streaming events.
         var decoded: HistoryPage? = null
         val result = rpc.call("thread/items/list", listParams(session.nativeId, cursor?.token, limit),
-            onResult = if (onPage == null) null else { value ->
+            onDispatched = onDispatched, onResult = if (onPage == null) null else { value ->
                 val snapshot = page(session, value); decoded = snapshot; onPage(snapshot)
             })
         return decoded ?: page(session, result)
@@ -145,6 +146,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     }
 
     suspend fun fullItem(thread: String, item: TimelineItem): String {
+        if (item.kind == "fileChange") return fullFileChanges(thread, item.turnId, item.id, item).second
         val raw = readRawItem(thread, item.turnId, item.id)
         check(raw.string("type") == item.kind)
         val supported = setOf("agentMessage", "plan", "userMessage", "commandExecution",
@@ -155,13 +157,29 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return text
     }
 
-    suspend fun fullFileChanges(thread: String, turnId: String, itemId: String): Pair<List<FilePatch>, String> {
+    suspend fun fullFileChanges(thread: String, turnId: String, itemId: String, preview: TimelineItem? = null): Pair<List<FilePatch>, String> {
         val raw = readRawItem(thread, turnId, itemId)
         check(raw.string("type") == "fileChange")
-        val patches = raw.optJSONArray("changes").objects().map {
-            FilePatch(it.string("path"), it.string("diff"))
+        val changes = raw.getJSONArray("changes")
+        check(!raw.optBoolean("pockethelmTruncated") && changes.length() > 0) { "未取得完整改动" }
+        val patches = List(changes.length()) { index ->
+            val change = changes.getJSONObject(index)
+            check(!change.optBoolean("pockethelmTruncated")) { "文件改动仍被截断" }
+            FilePatch(change.getString("path"), change.getString("diff"))
         }
         val text = timelineItemText("fileChange", raw)
+        if (preview != null) {
+            check(text.length >= preview.originalLength && preview.files.size == patches.size &&
+                patches.indices.all { index ->
+                    val old = preview.files[index]
+                    val full = patches[index]
+                    old.path == full.path && when {
+                        old.versionOverride.isNotEmpty() -> old.versionOverride == ReviewFile(turnId, itemId, full).version
+                        old.localDigest.isNotEmpty() -> old.localDigest == com.gmch.codexremote.data.digestParts(full.diff)
+                        else -> !old.truncated && old.diff == full.diff
+                    }
+                }) { "文件改动版本不一致，请刷新后重新审批" }
+        }
         return patches to text
     }
 

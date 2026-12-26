@@ -1,10 +1,5 @@
 package com.gmch.codexremote
 
-import android.app.Activity
-import android.content.Intent
-import android.speech.RecognizerIntent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,7 +23,6 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
     var goal by remember { mutableStateOf<ThreadGoal?>(null) }
     var objective by remember { mutableStateOf("") }
     var budget by remember { mutableStateOf("") }
-    var voiceOwner by remember { mutableStateOf("") }
     val available = !busy && s.connected && !s.busy && !s.sending && !session.archived
     fun run(block: suspend ThreadOperations.() -> Unit) {
         if (!available) return
@@ -39,13 +33,6 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message ?: "操作失败，请检查电脑是否在线" }
             finally { busy = false }
-        }
-    }
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (result.resultCode == Activity.RESULT_OK && !text.isNullOrBlank() && voiceOwner == vm.attachmentScope()) {
-            vm.appendDraft(text)
-            close()
         }
     }
     ModalBottomSheet(onDismissRequest = { if (!busy) close() }) {
@@ -115,14 +102,6 @@ internal fun CodexTools(vm: RemoteViewModel, s: UiState, session: SessionInfo, c
                     } }, enabled = available) { Text("管理目标") }
                     OutlinedButton({ section = "分叉" }, enabled = available) { Text("分叉到新会话") }
                     OutlinedButton({ run { skills = skills(); section = "技能" } }, enabled = available) { Text("添加技能到草稿") }
-                    OutlinedButton({
-                        voiceOwner = vm.attachmentScope()
-                        try {
-                            speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
-                                RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
-                        } catch (_: android.content.ActivityNotFoundException) { error = "系统未安装语音识别服务" }
-                    }, enabled = !busy && !s.editorLoading) { Text("语音输入") }
-                    Text("识别结果仅填入输入框，不会自动发送。")
                 }
             }
         }

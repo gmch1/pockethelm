@@ -59,6 +59,10 @@ internal class CodexThreadSync(
     private suspend fun loadThread(id: String) {
         val version = selectionVersion
         val generation = epoch
+        fun stage(label: String) {
+            if (generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
+                mutable.update { it.copy(historyStage = label) }
+        }
         val buffer = workspace.thread(id)
         val turnStamp = buffer.revision
         val baseline = buffer.items.toMap()
@@ -72,12 +76,15 @@ internal class CodexThreadSync(
         // Subscribe to a thread already owned by this daemon. Merely viewing a disk-only thread never starts another engine.
         val reader = sessionClient(connection)
         val ref = reader.session(id)
+        if (session.runtime != "notLoaded") stage("同步运行状态")
         val attachment = if (session.runtime == "notLoaded") null else reader.attach(ref) { settings ->
             withContext(Dispatchers.Main) {
                 if (generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
                     acceptSettings(id, settings)
             }
         }
+        if (generation != epoch || version != selectionVersion || mutable.value.selected?.id != id) return
+        if (mutable.value.useHost || session.runtime != "notLoaded" && attachment?.unmaterialized != true) refreshQueue(id)
         if (attachment?.unmaterialized == true) {
             if (generation != epoch || version != selectionVersion || mutable.value.selected?.id != id) return
             val live = mutable.value.selected!!
@@ -92,33 +99,52 @@ internal class CodexThreadSync(
         }
         if (session.runtime == "notLoaded" && generation == epoch && version == selectionVersion && mutable.value.selected?.id == id)
             mutable.update { it.copy(modelSettings = ModelSettings.metadata(metadata)) }
-        if (session.runtime != "notLoaded") refreshQueue(id)
-        var latest = reader.latestTurn(ref)
-        if ((session.runtime == "active") != (latest?.status == "inProgress") &&
-            generation == epoch && version == selectionVersion && buffer.revision == turnStamp) {
-            // The two reads can straddle a turn boundary. Recheck once before
-            // granting controls. A stale idle flag is not evidence of completion.
-            val fresh = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false))
-            session = SessionInfo.parse(fresh.getJSONObject("thread")).withReadState(fresh.optJSONObject("readState"))
-            check(session.id == id) { "会话已变化，请刷新" }
-            if (session.runtime == "active" && attachment == null) {
-                reader.attach(ref)
-                refreshQueue(id)
-            }
-            latest = reader.latestTurn(ref)
-        }
-        val coldOpen = buffer.items.isEmpty() && !buffer.hasOlderPages
+        if (generation != epoch || version != selectionVersion || mutable.value.selected?.id != id) return
+        stage("同步消息与回合")
+        // History can paint before the turn probe completes. Keep control state
+        // gated until both replies have been reconciled against live events.
         var windowReset = false
-        reader.history(ref, cursor = null, limit = if (coldOpen) 20 else 100, onPage = { snapshot ->
-            withContext(Dispatchers.Main) {
-                if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
-                    if (buffer.latest(snapshot.items.map { it.presentationItem() }, snapshot.next?.token, baseline)) {
-                        windowReset = true
+        val latest = coroutineScope {
+            // The RPC writer runs on a separate dispatcher. Order the frames,
+            // not the replies, so a serial peer cannot hold history behind the probe.
+            val dispatched = CompletableDeferred<Unit>()
+            val history = async {
+                val coldOpen = buffer.items.isEmpty() && !buffer.hasOlderPages
+                reader.history(ref, cursor = null, limit = if (coldOpen) 20 else 100,
+                    onDispatched = { dispatched.complete(Unit) }, onPage = { snapshot ->
+                    withContext(Dispatchers.Main) {
+                        if (generation == epoch && mutable.value.selected?.id == id && version == selectionVersion) {
+                            if (buffer.latest(snapshot.items.map { it.presentationItem() }, snapshot.next?.token, baseline)) {
+                                windowReset = true
+                            }
+                            mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
+                        }
                     }
-                    mutable.update { it.copy(items = buffer.items.values.toList(), historyCursor = buffer.cursor) }
-                }
+                })
+                stage("核对当前回合")
             }
-        })
+            history.invokeOnCompletion { cause ->
+                if (cause != null) dispatched.completeExceptionally(cause) else dispatched.complete(Unit)
+            }
+            dispatched.await()
+            var latest = reader.latestTurn(ref)
+            if ((session.runtime == "active") != (latest?.status == "inProgress") &&
+                generation == epoch && version == selectionVersion && buffer.revision == turnStamp) {
+                // The two reads can straddle a turn boundary. Recheck once before
+                // granting controls. A stale idle flag is not evidence of completion.
+                val fresh = connection.call("thread/read", obj("threadId" to id, "includeTurns" to false))
+                session = SessionInfo.parse(fresh.getJSONObject("thread")).withReadState(fresh.optJSONObject("readState"))
+                check(session.id == id) { "会话已变化，请刷新" }
+                if (session.runtime == "active" && attachment == null) {
+                    reader.attach(ref)
+                    refreshQueue(id)
+                }
+                latest = reader.latestTurn(ref)
+            }
+            if (!history.isCompleted) stage("读取历史消息")
+            history.await()
+            latest
+        }
         if (windowReset) prefetched = null
         if (generation != epoch || mutable.value.selected?.id != id || version != selectionVersion) return
         var updated = session.copy(model = mutable.value.modelSettings?.model ?: session.model, lastTurnStatus = latest?.status.orEmpty(),
@@ -220,11 +246,7 @@ internal class CodexThreadSync(
     private fun reconcileOutgoing(id: String) {
         if (mutable.value.selected?.id != id) return
         val key = OutgoingKey(mutable.value.profile.identity, id)
-        mutable.update { state ->
-            val idToFind = state.queueHandoff?.clientId
-            if (idToFind != null && state.items.any { it.kind == "userMessage" && it.clientId == idToFind })
-                state.copy(queueHandoff = null) else state
-        }
+        if (mutable.value.handoffs.isNotEmpty()) mutable.update { it.withQueueSnapshot(it.queue) }
         val list = outgoingBySession[key] ?: return
         if (list.isEmpty()) return
         val itemIds = timeline.values.filter { it.kind == "userMessage" }

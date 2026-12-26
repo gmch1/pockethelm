@@ -168,7 +168,10 @@ func (s *Store) enqueue(p Object) (result Object, err error) {
 }
 
 func (s *Store) pendingThreads() ([]string, error) {
-	rows, err := s.db.Query("SELECT DISTINCT thread FROM inbox WHERE state IN ('waiting','unknown')")
+	return s.threads("SELECT DISTINCT thread FROM inbox WHERE state IN ('waiting','unknown')")
+}
+func (s *Store) threads(query string) ([]string, error) {
+	rows, err := s.db.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -338,4 +341,31 @@ func (s *Store) once(method string, p Object, send func() (Object, error)) (Obje
 	}
 	_, err = s.db.Exec("UPDATE receipts SET result=?,done_at=? WHERE thread=? AND client=?", encode(result), time.Now().Unix(), t, c)
 	return result, err
+}
+
+func (s *Store) pauseWaiting(thread string) (paused []entry, err error) {
+	err = s.change(func(tx *sql.Tx) error {
+		rows, e := load(tx, thread)
+		if e != nil {
+			return e
+		}
+		for _, row := range rows {
+			if row.state == "waiting" {
+				paused = append(paused, row)
+			}
+		}
+		_, e = tx.Exec("UPDATE inbox SET state='paused',rev=rev+1 WHERE thread=? AND state='waiting'", thread)
+		return e
+	})
+	return
+}
+func (s *Store) restoreWaiting(paused []entry) error {
+	return s.change(func(tx *sql.Tx) error {
+		for _, row := range paused {
+			if _, err := tx.Exec("UPDATE inbox SET state='waiting',rev=rev+1 WHERE id=? AND state='paused' AND rev=?", row.id, row.rev+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

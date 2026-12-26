@@ -51,6 +51,7 @@ class ApprovalInteractionTest {
         codexState.value = UiState(connected = true, foreground = true,
             selected = SessionInfo("s1", "集成", "/tmp/remote", "", "active", 0))
         codexBridge = FakeRpcBridge(codex)
+        codexBridge.scripted["thread/goal/get"] = { obj() }
         codexBridge.install()
     }
 
@@ -194,7 +195,9 @@ class ApprovalInteractionTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 codexState.value = codexState.value.copy(items = listOf(
-                    TimelineItem("patch", "fileChange", "preview", turnId = "u1", originalLength = 20)))
+                    TimelineItem("patch", "fileChange", "preview", turnId = "u1", originalLength = 20,
+                        files = listOf(FilePatch("demo", "+comp", true, versionOverride =
+                            ReviewFile("u1","patch",FilePatch("demo","+complete-end-marker")).version)))))
                 activity.setContent { PocketHelmTheme { RemoteApp(codex) } }
             }
             codexDispatch(obj("id" to 18, "method" to "item/fileChange/requestApproval",
@@ -203,8 +206,17 @@ class ApprovalInteractionTest {
             var banner = reviewNodes().first { it.text?.contains("文件改动审批") == true }
             while (!banner.isClickable && banner.parent != null) banner = banner.parent
             assertTrue(banner.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            fun enabled(label: String): Boolean {
+                var node = reviewNodes().first { it.text?.toString() == label }
+                while (!node.isClickable && node.isEnabled && node.parent != null) node = node.parent
+                return node.isEnabled
+            }
+            reviewAwait { reviewNodes().any { it.text?.toString() == "允许" } }
+            assertFalse(enabled("允许"))
+            assertTrue(enabled("拒绝"))
             reviewClick("读取完整改动")
             reviewAwait { reviewNodes().any { it.text?.contains("complete-end-marker") == true } }
+            assertTrue(enabled("允许"))
             assertTrue(codexBridge.clientWrites.isEmpty())
         }
     }
@@ -245,5 +257,208 @@ class ApprovalInteractionTest {
             }
         }
         if (::codexBridge.isInitialized) codexBridge.assertClean()
+    }
+
+    @Test fun alertTargetsAreDistinctAndBoundToTheActiveProfile() {
+        freshCodex()
+        codexBridge.scripted["thread/read"] = {
+            assertEquals("s2", it.getJSONObject("params").getString("threadId"))
+            obj("thread" to obj("id" to "s2", "name" to "target", "status" to obj("type" to "notLoaded")))
+        }
+        codexBridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+        codexBridge.scripted["thread/items/list"] = { obj("data" to JSONArray()) }
+        val profile = codexState.value.profile.identity
+        val a = TaskAlerts.intent(codexApp,profile,"s1",true)
+        val b = TaskAlerts.intent(codexApp,profile,"s2",true)
+        assertFalse(a.filterEquals(b))
+        assertFalse(a.filterEquals(TaskAlerts.intent(codexApp,profile,"s1",false)))
+        assertNull(TaskAlerts.target(codexApp, android.content.Intent(a).putExtra("token","wrong")))
+        val target = checkNotNull(TaskAlerts.target(codexApp,b))
+        instrumentation.runOnMainSync {
+            codexState.value = codexState.value.copy(saved = true, connected = false)
+            codex.openAlert(target.copy(profile = "other"))
+            assertEquals("s1",codexState.value.selected?.id)
+            codexState.value = codexState.value.copy(connected = true)
+            codex.openAlert(target)
+            assertEquals("s2",codexState.value.selected?.id)
+        }
+        reviewAwait { !codexState.value.historyLoading && codexState.value.selected?.title == "target" }
+    }
+
+    @Test fun editorAndQueueKeepDraftAcrossAConflict() {
+        freshCodex()
+        val a = QueuedMessage("q", "c", "original", hostRevision = 1, hostState = "paused")
+        val later = (2..3).map { QueuedMessage("q$it", "c$it", "later$it", hostRevision = 1, hostState = "waiting") }
+        codexState.value = codexState.value.copy(useHost = true, queue = listOf(a) + later, draft = "long draft")
+        codexBridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }
+        // Disappeared rows trigger the normal, read-only history reconciliation.
+        codexBridge.scripted["thread/read"] = {
+            obj("thread" to obj("id" to "s1", "name" to "集成", "status" to obj("type" to "notLoaded")))
+        }
+        codexBridge.scripted["thread/turns/list"] = { obj("data" to JSONArray()) }
+        codexBridge.scripted["thread/items/list"] = { obj("data" to JSONArray()) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewAwait { reviewNodes().any { it.contentDescription?.toString() == "全屏编辑" } }
+            var expand = reviewNodes().first { it.contentDescription?.toString() == "全屏编辑" }
+            while (!expand.isClickable && expand.parent != null) expand = expand.parent
+            assertTrue(expand.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewClick("完成")
+            assertEquals("long draft", codexState.value.draft)
+            reviewClick("有消息已暂停，后续消息需等待")
+            reviewClick("编辑")
+            reviewAwait { reviewNodes().any { it.isEditable && it.text?.toString() == "original" } }
+            val field = reviewNodes().first { it.isEditable && it.text?.toString() == "original" }
+            assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"my edit")
+            }))
+            reviewAwait {
+                val nodes = reviewNodes()
+                val text = nodes.firstOrNull { it.text?.toString() == "保存" }
+                nodes.any { it.isEditable && it.text?.toString() == "my edit" } &&
+                    text != null && text.isEnabled && (text.isClickable || text.parent?.isEnabled == true)
+            }
+            reviewClick("保存")
+            reviewAwait { codexState.value.queue.isEmpty() && reviewNodes().any { it.text?.toString() == "my edit" } }
+            reviewClick("取消")
+        }
+    }
+
+    @Test fun referencesAndCommandsOnlyModifyTheCurrentDraft() {
+        freshCodex()
+        codexState.value = codexState.value.copy(profile = ConnectionProfile(root = "/tmp"),
+            draft = "查看 @", selected = codexState.value.selected!!.copy(runtime = "idle"))
+        codexBridge.scripted["fs/getMetadata"] = { obj("isDirectory" to true, "isSymlink" to false) }
+        codexBridge.scripted["fs/readDirectory"] = {
+            assertEquals("/tmp/remote", it.getJSONObject("params").getString("path"))
+            obj("entries" to JSONArray().put(obj("fileName" to "README.md", "isFile" to true)))
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewAwait { reviewNodes().any { it.contentDescription?.toString() == "引用项目文件" } }
+            var button = reviewNodes().first { it.contentDescription?.toString() == "引用项目文件" }
+            while (!button.isClickable && button.parent != null) button = button.parent
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewClick("README.md")
+            reviewAwait { codexState.value.draft == "查看 @README.md" }
+            instrumentation.runOnMainSync { codex.draft("/工") }
+            reviewClick("/工具")
+            reviewAwait { reviewNodes().any { it.text?.toString() == "会话工具" } }
+            assertFalse(reviewNodes().any { it.text?.toString() == "语音输入" })
+            assertTrue(codexState.value.draft.isEmpty())
+            assertTrue(codexBridge.clientWrites.isEmpty())
+        }
+    }
+
+    @Test fun dockSwitchesIntentAndShowsLiveProgressWithoutSubmitting() {
+        freshCodex()
+        codexState.value = codexState.value.copy(
+            selected = codexState.value.selected!!.copy(activeTurnId = "turn"),
+            draft = "keep", items = listOf(TimelineItem("op","commandExecution","echo demo", "inProgress", turnId = "turn")))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewClick("下一轮")
+            reviewClick("补充当前")
+            reviewAwait { !codexState.value.preferQueue }
+            assertEquals("keep", codexState.value.draft)
+            assertFalse(codexState.value.sending)
+            reviewClick("0/1 项")
+            reviewAwait { reviewNodes().any { it.text?.toString() == "任务进度" } }
+            codexState.value = codexState.value.copy(items = listOf(
+                TimelineItem("op","commandExecution","echo demo", "completed", turnId = "turn")))
+            reviewAwait { reviewNodes().any { it.text?.toString()?.contains("已运行") == true } }
+            assertTrue(codexBridge.clientWrites.isEmpty())
+        }
+    }
+
+    @Test fun attachmentPanelGroupsPhotosFilesAndProjectReferences() {
+        freshCodex()
+        codexState.value = codexState.value.copy(documentUpload = true)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewAwait { reviewNodes().any { it.contentDescription?.toString() == "附件与快捷命令" } }
+            assertEquals(1, reviewNodes().count { it.contentDescription?.toString() == "语音输入" })
+            var button = reviewNodes().first { it.contentDescription?.toString() == "附件与快捷命令" }
+            while (!button.isClickable && button.parent != null) button = button.parent
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewAwait {
+                val labels = reviewNodes().map { it.text?.toString() }
+                labels.containsAll(listOf("添加图片", "引用项目文件", "上传手机文件并引用", "查看文件改动"))
+            }
+        }
+    }
+
+    @Test fun cachedApprovalCannotBeSentBeforeSynchronization() = runBlocking {
+        freshCodex()
+        val patch = TimelineItem("patch","fileChange","demo +old",turnId = "u1",
+            files = listOf(FilePatch("demo","+old")))
+        codexState.value = codexState.value.copy(historyCached = true, items = listOf(patch))
+        codexDispatch(obj("id" to 18, "method" to "item/fileChange/requestApproval",
+            "params" to obj("threadId" to "s1", "turnId" to "u1", "itemId" to "patch")))
+        val request = codexState.value.approvals.single()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            codex.decide(request,"accept",patch).join()
+            assertTrue(codexBridge.clientWrites.isEmpty())
+            val fresh = patch.copy(text = "demo +new",files = listOf(FilePatch("demo","+new")))
+            codexState.value = codexState.value.copy(historyCached = false, items = listOf(fresh))
+            codex.decide(request,"accept",patch).join()
+            assertTrue(codexBridge.clientWrites.isEmpty())
+            codex.decide(request,"accept",fresh).join()
+        }
+        reviewAwait { codexBridge.clientWrites.size == 1 }
+        assertEquals("accept",codexBridge.clientWrites.single().getJSONObject("result").getString("decision"))
+    }
+
+    @Test fun queueBackupAccessibleWithoutLiveRows() {
+        freshCodex()
+        val backup = obj("clientId" to "legacy","text" to "saved copy","fromQueue" to true)
+        val session = checkNotNull(codexState.value.selected)
+        val storageKey = "pending:${codexState.value.profile.identity}:${session.id}:recovered"
+        Vault(codexApp).put(storageKey, backup.toString())
+        instrumentation.runOnMainSync {
+            codexState.value = codexState.value.copy(connected = false)
+            codex.openThread(session)
+        }
+        reviewAwait { codexState.value.recoveredQueue != null }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewClick("查看副本")
+            reviewAwait { reviewNodes().any { it.text?.toString() == "saved copy" } }
+            assertTrue(reviewNodes().any { it.contentDescription?.toString() == "复制原文" })
+            reviewClick("删除副本")
+            reviewClick("确认")
+            reviewAwait { codexState.value.recoveredQueue == null }
+            assertNull(Vault(codexApp).get(storageKey))
+            instrumentation.runOnMainSync { codex.back(); codex.openThread(session) }
+            reviewAwait { !codexState.value.editorLoading }
+            assertNull(codexState.value.recoveredQueue)
+            assertTrue(codexBridge.clientWrites.isEmpty())
+        }
+    }
+
+    @Test fun confirmedHistoryKeepsUnknownQueueAction() {
+        freshCodex()
+        val row = QueuedMessage("q", "cid", "already sent", hostRevision = 2, hostState = "unknown")
+        codexState.value = codexState.value.copy(useHost = true, queue = listOf(row),
+            items = listOf(TimelineItem("m","userMessage","already sent",clientId = "cid")))
+        val dismissals = java.util.concurrent.atomic.AtomicInteger()
+        codexBridge.scripted["queue.dismiss"] = {
+            assertEquals("q",it.getJSONObject("params").getString("queuedSubmissionId"))
+            dismissals.incrementAndGet()
+            obj()
+        }
+        codexBridge.scripted["thread/read"] = {
+            obj("thread" to obj("id" to "s1","status" to obj("type" to "notLoaded")))
+        }
+        for (method in listOf("thread/queue/list","thread/items/list","thread/turns/list"))
+            codexBridge.scripted[method] = { obj("data" to JSONArray()) }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewClick("聊天记录中已有此消息")
+            reviewClick("我已检查")
+            reviewClick("移除记录")
+            reviewAwait { codexState.value.queue.isEmpty() && !codexState.value.busy }
+            assertEquals(1,dismissals.get())
+        }
     }
 }

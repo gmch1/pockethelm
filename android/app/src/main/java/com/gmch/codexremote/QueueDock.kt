@@ -32,7 +32,12 @@ internal fun QueueDock(
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val visible = if (keyboard) 1 else 2
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val visible = when {
+        keyboard && landscape -> 0
+        keyboard -> 1
+        else -> 2
+    }
     val start = (rows.size - visible).coerceAtLeast(0)
     Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
         color = colors.surfaceContainerLow, shape = RoundedCornerShape(18.dp),
@@ -42,10 +47,9 @@ internal fun QueueDock(
                 .heightIn(min = 40.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Queue, null, Modifier.size(18.dp), tint = colors.primary)
-                Text(label, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                     fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
-                Spacer(Modifier.weight(1f))
-                Text(if (start > 0) "查看全部" else "长按消息可操作", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Text(if (rows.isEmpty()) "查看副本" else if (start > 0) "查看全部" else "长按消息可操作", fontSize = 12.sp, color = colors.onSurfaceVariant)
                 Icon(Icons.Outlined.ExpandLess, "查看待发送消息", Modifier.size(18.dp))
             }
             for (i in start until rows.size) {
@@ -64,7 +68,7 @@ internal fun QueueDock(
                                 color = colors.onPrimaryContainer)
                         }
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text(row.summary.ifBlank { "查看消息" }, fontSize = 15.sp, lineHeight = 21.sp,
+                            Text(if (row.inHistory) "聊天记录中已有此消息" else row.summary.ifBlank { "查看消息" }, fontSize = 15.sp, lineHeight = 21.sp,
                                 maxLines = if (keyboard) 1 else 2, overflow = TextOverflow.Ellipsis)
                             Text(state, fontSize = 12.sp, lineHeight = 18.sp,
                                 color = if (row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN)

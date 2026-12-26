@@ -80,21 +80,24 @@ class Device:
                         raise RuntimeError("Could not verify the MIUI test launch rule")
         # MIUI's install observer can reset background launch after the first write.
         # Set these last and verify the settled modes before starting any activity.
-        for package in (self.app, self.test_package):
-            if not self.installed(package):
-                continue
-            if self.run("shell", "getprop", "ro.miui.ui.version.name"):
-                for op in ("10021", "10032"):
-                    for _ in range(5):
-                        self.root(f"cmd appops set {package} {op} allow")
-                        time.sleep(0.2)
-                        actual = self.root(f"cmd appops get {package} {op}")
-                        modes = re.findall(r":\s*(allow|ignore|deny|default|foreground|ask)\b", actual)
-                        if modes and all(mode == "allow" for mode in modes):
-                            break
-                        time.sleep(0.3)
-                    else:
-                        raise RuntimeError(f"Could not verify {package} AppOp {op}: {actual}")
+        if self.run("shell", "getprop", "ro.miui.ui.version.name"):
+            targets = [(package, op) for package in (self.app, self.test_package)
+                       if self.installed(package) for op in ("10021", "10032")]
+            for _ in range(5):
+                for package, op in targets:
+                    self.root(f"cmd appops set {package} {op} allow")
+                time.sleep(0.8)
+                # Verify the entire set after the last write. A reset can affect
+                # the first package while the second is being configured.
+                for package, op in targets:
+                    actual = self.root(f"cmd appops get {package} {op}")
+                    modes = re.findall(r":\s*(allow|ignore|deny|default|foreground|ask)\b", actual)
+                    if not modes or any(mode != "allow" for mode in modes):
+                        break
+                else:
+                    break
+            else:
+                raise RuntimeError(f"Could not verify {package} AppOp {op}: {actual}")
         print("Verified root, camera, background launch and test-package launch permissions", flush=True)
 
     def install(self):
@@ -193,6 +196,10 @@ def main():
     try:
         if args.install:
             device.install()
+            # MIUI can reset the first package while the second package is
+            # being configured. Let its install observer finish before setup.
+            if device.run("shell", "getprop", "ro.miui.ui.version.name"):
+                time.sleep(3)
         device.setup()
         if args.classes:
             device.test(args.classes, args.out, args.timeout, args.fixture_port, args.upgrade)
