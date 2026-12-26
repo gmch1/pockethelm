@@ -319,7 +319,7 @@ class MessagePhotosDeviceTest {
                 tap("查看待发送消息")
                 waitFor("查看图片 1")
                 waitFor("图片不可用 · 点按重试")
-                waitFor("已排队")
+                waitFor("排队中 · 本轮结束后发送")
                 assertNull(find("选择要跳转的消息"))
                 shot("queued-images")
                 touch("查看图片 1")

@@ -633,28 +633,14 @@ internal fun ChatRunHeader(run: AgentRun, label: String, cached: Boolean, connec
  */
 @Composable
 internal fun InteractionBanner(label: String, count: Int, onClick: () -> Unit) {
-    Surface(color = Color(0xfffdeccd), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).floatPanel()) {
         Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看待交互内容", onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            .heightIn(min = 38.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.PanToolAlt, null, Modifier.size(14.dp), tint = Color(0xff8a5a00))
             Spacer(Modifier.width(6.dp))
-            Text("待交互 $count · $label", Modifier.weight(1f), fontSize = 12.sp, color = Color(0xff6b4700),
+            Text("等你确认 · $label", Modifier.weight(1f), fontSize = 12.sp, color = Color(0xff6b4700),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = Color(0xff8a5a00))
-        }
-    }
-}
-
-@Composable
-internal fun ChatSettingsBar(summary: String, quota: String, settings: () -> Unit, showQuota: () -> Unit) {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(settings, Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Icon(Icons.Outlined.Tune, null, Modifier.size(14.dp)); Spacer(Modifier.width(4.dp))
-            Text(summary, Modifier.weight(1f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        TextButton(showQuota, contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Text(quota, Modifier.widthIn(max = 120.dp), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -705,7 +691,9 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     dismissFailed: ((OutgoingMessage) -> Unit)? = null,
     acknowledge: ((OutgoingMessage) -> Unit)? = null,
     queueLabel: String = "已排队", foldProcesses: Boolean = false, loadPhoto: PhotoLoader? = null,
-    replyPhotos: ReplyPhotos? = null, olderLoading: Boolean = false, olderFailed: Boolean = false, running: Boolean = false) {
+    replyPhotos: ReplyPhotos? = null, olderLoading: Boolean = false, olderFailed: Boolean = false, running: Boolean = false,
+    showDirectory: Boolean = false, closeDirectory: () -> Unit = {},
+    inlineApprovals: List<PendingApproval> = emptyList(), chatState: UiState? = null) {
     val list = rememberLazyListState()
     // A deliberate jump applies only to this visit, not to the next open.
     var follow by remember { mutableStateOf(true) }
@@ -752,6 +740,11 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
         if (jump != null && index >= 0) { list.scrollToItem(index); jump = null }
     }
     val contentVm = LocalCodexContent.current
+    var selectedMessage by remember { mutableStateOf<ChatRow?>(null) }
+    if (contentVm != null) selectedMessage?.let { selected ->
+        MessageActions(selected, contentVm, editable = chatState != null && !chatState.editorLoading &&
+            chatState.editorError == null && !chatState.sending) { selectedMessage = null }
+    }
     var readingProcess by remember { mutableStateOf<Pair<TimelineItem, String>?>(null) }
     val inspectProcess: (TimelineItem, String) -> Unit = { item, title ->
         if (item.originalLength > 0 && contentVm != null) readingProcess = item to title
@@ -778,7 +771,9 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
     }
     Column(modifier) {
         val canRead = connected && !busy && !loading
-        if (questions.isNotEmpty() && (hasMore || !foldProcesses || questions.size > 1 || rows.size > 3))
+        if (showDirectory) UserMessageBar(rows.filter { it.isUserRow || it.item?.kind in setOf("agentMessage","plan") }, hasMore, olderLoading, canRead, compact, history,
+            { follow = false; jump = it }, olderFailed, true, closeDirectory)
+        if (chatState == null && questions.isNotEmpty() && (hasMore || !foldProcesses || questions.size > 1 || rows.size > 3))
             UserMessageBar(questions, hasMore, olderLoading, canRead, compact, history,
                 { follow = false; jump = it }, olderFailed)
         if (hasMore) {
@@ -796,7 +791,14 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     Text("会话内容加载失败：$error", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     TextButton(retry, enabled = connected && !busy) { Text("重试") }
                 } }
-                TimelineView.Empty -> item { Text(if (running) "任务执行中，等待开发机返回内容…" else "开始这次工作，输入任务后在开发机执行。", fontSize = 12.sp) }
+                TimelineView.Empty -> item {
+                    if (contentVm != null && chatState != null && !running && inlineApprovals.isEmpty() && !compact &&
+                        chatState.connected && !chatState.editorLoading && chatState.draft.isEmpty()) {
+                        Box(Modifier.fillParentMaxHeight(.92f), contentAlignment = Alignment.Center) {
+                            EmptyConversation(chatState.selected?.project.orEmpty(), contentVm::appendDraft)
+                        }
+                    } else if (running && inlineApprovals.isEmpty()) Text("任务执行中，等待开发机返回内容…", fontSize = 13.sp)
+                }
                 TimelineView.Content -> {}
             }
             items(rows, key = { it.key }) { row ->
@@ -815,7 +817,8 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                             else -> emptyList()
                         }
                         UserBubble(caption, receipt, row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN),
-                            actions, caption.length > 24_000 && row.item == null, photos?.ids.orEmpty(), row.clientId, photoViewer, detail)
+                            actions, caption.length > 24_000 && row.item == null, photos?.ids.orEmpty(), row.clientId, photoViewer,
+                            if (contentVm != null && caption.isNotBlank()) ({ selectedMessage = row }) else null, detail)
                         row.item?.takeIf { it.originalLength > 0 || caption.length > 24_000 }?.let { LongMessage(it, "你的消息") }
                     }
                     "image" -> {
@@ -833,7 +836,8 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                     }
                     "reasoningHeader" -> ReasoningHeader(row.item!!, detail)
                     "agentParagraph" -> AgentParagraph(row.item!!,
-                        agent = if (row.item.kind == "plan") "计划" else agent, replyPhotos = replyPhotos, detail = detail)
+                        agent = if (row.item.kind == "plan") "计划" else agent, replyPhotos = replyPhotos,
+                        onActions = if (contentVm != null) ({ selectedMessage = row }) else null, detail = detail)
                     "processRow" -> {
                         val group = groups[row.key]
                         if (group == null) ProcessRow(row.item!!, detail, inspectProcess) else ProcessGroup(group, detail, inspectProcess)
@@ -842,9 +846,17 @@ internal fun ChatTimeline(agent: String, items: List<TimelineItem>, outgoing: Li
                 }
             }
             if (diff.isNotBlank()) item { OutlinedButton({ detail("本轮改动", diff) }, Modifier.fillMaxWidth()) { Text("查看本轮修改") } }
+            if (chatState != null && contentVm != null) {
+                items(inlineApprovals, key = { "approve-${it.generation}-${it.key}" }) { approval ->
+                    ApprovalCard(approval, chatState, contentVm::decide, contentVm::readFullMessage)
+                }
+            }
             item(key = "tail") { Spacer(Modifier.height(1.dp)) }
         }
-        if (!follow) TextButton({ jump = null; follow = true }, Modifier.align(Alignment.CenterHorizontally)) { Text("回到最新") }
+        if (!follow) FilledTonalButton({ jump = null; follow = true }, Modifier.align(Alignment.CenterHorizontally)) {
+            Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(16.dp))
+            Text("回到最新")
+        }
     }
 }
 
@@ -858,25 +870,24 @@ internal data class UserBubbleAction(val label: String, val destructive: Boolean
 internal fun UserBubble(text: String, receipt: String, receiptFailed: Boolean,
     actions: List<UserBubbleAction>, truncated: Boolean,
     photoIds: List<String> = emptyList(), clientId: String = "", photoViewer: PhotoViewer? = null,
-    detail: (String, String) -> Unit) {
+    onActions: (() -> Unit)? = null, detail: (String, String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         val hasPhotos = photoIds.isNotEmpty() && photoViewer != null
         Column(Modifier.widthIn(max = 306.dp).clip(RoundedCornerShape(22.dp))
-            .background(if (hasPhotos) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLowest)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer)
             .combinedClickable(onClickLabel = if (truncated) "查看完整内容" else null,
                 onClick = { if (truncated) detail("你", text) },
-                onLongClickLabel = if (actions.isNotEmpty()) "消息操作" else null,
-                onLongClick = { if (actions.isNotEmpty()) menu = true })
+                onLongClickLabel = "消息操作",
+                onLongClick = onActions ?: { if (actions.isNotEmpty()) menu = true })
             .padding(if (hasPhotos) 6.dp else 10.dp),
             horizontalAlignment = Alignment.End) {
             if (hasPhotos) PhotoGallery(photoIds, clientId, checkNotNull(photoViewer))
             if (text.isNotBlank() || actions.isNotEmpty()) Row(
                 Modifier.padding(horizontal = if (hasPhotos) 6.dp else 2.dp, vertical = if (hasPhotos) 4.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (text.isNotBlank()) SelectionContainer(Modifier.weight(1f, fill = false)) {
-                    Text(boundedText(text, 24_000), fontSize = 14.sp, lineHeight = 21.sp,
+                if (text.isNotBlank()) Box(Modifier.weight(1f, fill = false)) {
+                    Text(boundedText(text, 24_000), fontSize = 16.sp, lineHeight = 25.sp,
                         color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (actions.isNotEmpty()) Box {
@@ -926,7 +937,17 @@ private fun queuedBubbleActions(queued: QueuedMessage, enabled: Boolean,
  */
 @Composable
 internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Unit) {
-    Text(item.text.trim(), Modifier.fillMaxWidth()
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }, verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Psychology, null, Modifier.size(26.dp)
+            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(8.dp)).padding(4.dp),
+            tint = MaterialTheme.colorScheme.primary)
+        Text("思考 · " + item.text.trim(), Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 14.sp,
+            maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, "展开思考", Modifier.size(18.dp))
+    }
+    if (expanded) Text("查看完整思考", Modifier.fillMaxWidth()
         .clickable(onClickLabel = "查看完整思考") { detail("思考摘要", item.text) }
         .padding(vertical = 4.dp),
         fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold,
@@ -936,10 +957,12 @@ internal fun ReasoningHeader(item: TimelineItem, detail: (String, String) -> Uni
 }
 
 /** Agent answers and plans read as plain paragraphs; long text still opens the detail sheet. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun AgentParagraph(item: TimelineItem, agent: String, replyPhotos: ReplyPhotos? = null, detail: (String, String) -> Unit) {
+internal fun AgentParagraph(item: TimelineItem, agent: String, replyPhotos: ReplyPhotos? = null, onActions: (() -> Unit)? = null, detail: (String, String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        SelectionContainer {
+        Box(if (onActions == null) Modifier else Modifier.combinedClickable(
+            onLongClickLabel = "消息操作", onLongClick = onActions, onClick = {})) {
             MarkdownText(boundedText(item.text.ifBlank { "执行中…" }, 24_000), item.id, replyPhotos)
         }
         if (item.text.length > 24_000 || item.originalLength > 0) LongMessage(item, agent)
@@ -971,7 +994,7 @@ internal fun ProcessRow(
         }
     }
         .padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(15.dp),
+        Icon(icon, null, Modifier.size(24.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)).padding(4.dp),
             tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(9.dp))
         Text(processRowLabel(item), Modifier.weight(1f), fontSize = 13.sp,

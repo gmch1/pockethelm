@@ -1,11 +1,8 @@
 package com.gmch.codexremote
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -28,7 +25,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun QueueDock(
     rows: List<ChatRow>, label: String, onExpand: () -> Unit, onChoose: (ChatRow) -> Unit,
-    status: (ChatRow) -> String,
+    insert: (ChatRow) -> (() -> Unit)?, status: (ChatRow) -> String,
 ) {
     val colors = MaterialTheme.colorScheme
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -39,44 +36,45 @@ internal fun QueueDock(
         else -> 2
     }
     val start = (rows.size - visible).coerceAtLeast(0)
-    Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
-        color = colors.surfaceContainerLow, shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = .22f))) {
-        Column {
-            Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onExpand)
-                .heightIn(min = 40.dp).padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Queue, null, Modifier.size(18.dp), tint = colors.primary)
-                Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
-                Text(if (rows.isEmpty()) "查看副本" else if (start > 0) "查看全部" else "长按消息可操作", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                Icon(Icons.Outlined.ExpandLess, "查看待发送消息", Modifier.size(18.dp))
-            }
-            for (i in start until rows.size) {
-                val row = rows[i]
-                key(row.key) {
-                    val state = status(row)
-                    val choose = { onChoose(row) }
-                    HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = colors.outlineVariant)
-                    Row(Modifier.fillMaxWidth().combinedClickable(
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.End) {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onExpand)
+            .heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp), tint = colors.primary)
+            Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.primary)
+            Text(if (rows.isEmpty()) "查看副本" else "查看全部", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Icon(Icons.Outlined.ExpandLess, "查看待发送消息", Modifier.size(18.dp))
+        }
+        for (i in start until rows.size) {
+            val row = rows[i]
+            key(row.key) {
+                val choose = { onChoose(row) }
+                val promote = insert(row)
+                val warning = row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN) ||
+                    row.queued?.hostState in setOf("unknown", "paused")
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End) {
+                    Column(Modifier.weight(1f, fill = false).combinedClickable(
                         onClickLabel = "查看待发消息", onClick = choose,
-                        onLongClickLabel = "消息操作", onLongClick = choose
-                    ).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(25.dp).background(colors.primaryContainer, CircleShape),
-                            contentAlignment = Alignment.Center) {
-                            Text("${i + 1}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                color = colors.onPrimaryContainer)
-                        }
-                        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                            Text(if (row.inHistory) "聊天记录中已有此消息" else row.summary.ifBlank { "查看消息" }, fontSize = 15.sp, lineHeight = 21.sp,
+                        onLongClickLabel = "消息操作", onLongClick = choose),
+                        horizontalAlignment = Alignment.End) {
+                        Surface(shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+                            color = if (warning) colors.errorContainer else colors.primaryContainer.copy(alpha = .65f)) {
+                            Text(if (row.inHistory) "聊天记录中已有此消息" else row.summary.ifBlank { "查看消息" },
+                                Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 14.sp,
                                 maxLines = if (keyboard) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            Text(state, fontSize = 12.sp, lineHeight = 18.sp,
-                                color = if (row.outgoing?.state in setOf(OutgoingState.FAILED, OutgoingState.UNCERTAIN)
-                                    || row.queued?.hostState == "unknown") colors.error else colors.primary)
                         }
-                        IconButton(choose) {
-                            Icon(Icons.Outlined.MoreHoriz, "第 ${i + 1} 条待发消息的操作")
+                        Text(status(row), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (warning) colors.error else colors.onSurfaceVariant)
+                    }
+                    if (promote != null) {
+                        TextButton(promote, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                            Text("插入", fontSize = 13.sp)
                         }
+                    } else IconButton(choose) {
+                        Icon(Icons.Outlined.MoreHoriz, "第 ${i + 1} 条待发消息的操作")
                     }
                 }
             }

@@ -108,7 +108,8 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
     pages.SaveableStateProvider("${state.profile.resumeIdentity}:${if (chat) "chat:${state.selected!!.id}" else "tab:${if (state.tab == 2) 2 else 0}"}") {
         when {
             chat -> key(state.selected!!.id) {
-                CodexChat(state, vm, rename = { rename = true }) { title, text -> details = title to text }
+                ConversationScene(state, vm, rename = { rename = true },
+                    create = { newThread = creationDirectory(state.selected!!.cwd, state.profile.root) }) { title, text -> details = title to text }
             }
             state.tab == 2 -> WorkspaceScaffold("连接", tab = state.tab, busy = state.busy, refresh = vm::refresh, selectTab = vm::tab,
                 engine = "codex" to app::selectEngine) {
@@ -191,38 +192,60 @@ internal fun CodexApprovalSheet(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             approvals.forEach { approval ->
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(approvalTitle(approval.kind), style = MaterialTheme.typography.titleLarge)
-                    if (approval.cwd.isNotBlank()) Text("目录：${approval.cwd}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (approval.kind == "fileChange" && approval.grantRoot.isNotBlank())
-                        Text("授权目录：${approval.grantRoot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                    // Compact by default, expandable in full: never authorize against a clipped command.
-                    val matched = approval.patch(state.items).takeIf { state.patchReady }
-                    val syncing = approval.kind == "fileChange" && !state.patchReady
-                    var reviewed by remember(approval, matched) { mutableStateOf<TimelineItem?>(null) }
-                    if (syncing) {
-                        Text("会话尚未同步，请同步后再批准文件改动。", color = MaterialTheme.colorScheme.error)
-                    } else key(approval, matched) {
-                        ApprovalBody(approval, matched, readFull) { reviewed = matched }
-                    }
-                    val displayed = matched?.takeIf { it.originalLength == 0 && it.files.none { file -> file.truncated } } ?: reviewed
-                    when {
-                        approval.sent -> Text("已发送，等待服务器确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-                        approval.decisions.isEmpty() -> Text(
-                            if (approval.hasObjectDecisions) "该审批包含当前客户端不支持的决策类型（如策略修改），请在原终端处理。"
-                            else "该审批没有当前客户端可用的决策选项，请在原终端处理。",
-                            fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                        else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            approval.decisions.forEach { decision ->
-                                TextButton({ decide(approval, decision, displayed) },
-                                    enabled = approval.canDecide(decision, state, displayed)) {
-                                    Text(decisionLabels[decision] ?: decision, color = if (decision == "decline") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                                }
-                            }
+                key(approval.key) { ApprovalCard(approval, state, decide, readFull) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ApprovalCard(approval: PendingApproval, state: UiState,
+    decide: (PendingApproval, String, TimelineItem?) -> Unit, readFull: suspend (TimelineItem) -> String) {
+    Surface(shape = RoundedCornerShape(20.dp), color = Color.White.copy(.82f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xffeddbbd))) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp), tint = Color(0xff995800))
+                Spacer(Modifier.width(6.dp))
+                Text(when (approval.kind) {
+                    "fileChange" -> "允许修改这些文件吗？"
+                    "command" -> "允许运行这条命令吗？"
+                    else -> approvalTitle(approval.kind)
+                }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+            if (approval.cwd.isNotBlank()) Text("目录：${approval.cwd}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (approval.kind == "fileChange" && approval.grantRoot.isNotBlank())
+                Text("授权目录：${approval.grantRoot}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            // Compact by default, expandable in full: never authorize against a clipped command.
+            val matched = approval.patch(state.items).takeIf { state.patchReady }
+            val syncing = approval.kind == "fileChange" && !state.patchReady
+            var reviewed by remember(approval, matched) { mutableStateOf<TimelineItem?>(null) }
+            if (syncing) {
+                Text("会话尚未同步，请同步后再批准文件改动。", color = MaterialTheme.colorScheme.error)
+            } else key(approval, matched) {
+                ApprovalBody(approval, matched, readFull) { reviewed = matched }
+            }
+            val displayed = matched?.takeIf { it.originalLength == 0 && it.files.none { file -> file.truncated } } ?: reviewed
+            when {
+                approval.sent -> Text("已发送，等待服务器确认", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                approval.decisions.isEmpty() -> Text(
+                    if (approval.hasObjectDecisions) "该审批包含当前客户端不支持的决策类型（如策略修改），请在原终端处理。"
+                    else "该审批没有当前客户端可用的决策选项，请在原终端处理。",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                else -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (value in listOf("decline","accept")) if (value in approval.decisions) {
+                            val enabled = approval.canDecide(value, state, displayed)
+                            val answer = { decide(approval, value, displayed) }
+                            if (value == "accept") Button(answer, Modifier.weight(1f), enabled = enabled) { Text("允许") }
+                            else OutlinedButton(answer, Modifier.weight(1f), enabled = enabled) { Text("拒绝") }
                         }
                     }
+                    for (value in approval.decisions.filterNot { it in listOf("decline","accept") }) {
+                        TextButton({ decide(approval, value, displayed) }, Modifier.fillMaxWidth(),
+                            enabled = approval.canDecide(value, state, displayed)) { Text(decisionLabels[value] ?: value) }
+                    }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -276,11 +299,12 @@ private fun ApprovalBody(approval: PendingApproval, matched: TimelineItem?, read
 @Composable
 internal fun UserMessageBar(
     messages: List<ChatRow>, hasMore: Boolean, loading: Boolean, canLoad: Boolean, compact: Boolean,
-    onLoadMore: () -> Unit, onJump: (String) -> Unit, failed: Boolean = false
+    onLoadMore: () -> Unit, onJump: (String) -> Unit, failed: Boolean = false,
+    directoryOnly: Boolean = false, closeDirectory: () -> Unit = {}
 ) {
     var showMessages by remember { mutableStateOf(false) }
-    val latest = messages.lastOrNull() ?: return
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+    val latest = messages.lastOrNull()
+    if (!directoryOnly && latest != null) Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).clickable {
                 onJump(latest.id)
@@ -292,21 +316,30 @@ internal fun UserMessageBar(
             IconButton({ showMessages = true }, Modifier.size(if (compact) 36.dp else 48.dp)) { Icon(Icons.Outlined.ExpandMore, "选择要跳转的消息") }
         }
     }
-    if (showMessages) ModalBottomSheet(onDismissRequest = { showMessages = false },
+    if (showMessages || directoryOnly) ModalBottomSheet(onDismissRequest = { showMessages = false; closeDirectory() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Text("你的消息", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp))
+        Text(if (directoryOnly) "对话目录" else "你的消息", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp))
         val list = rememberLazyListState()
-        Text("点一条消息跳到原文", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        var query by remember { mutableStateOf("") }
+        if (directoryOnly) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+            placeholder = { Text("查找已加载的消息和回复") }, singleLine = true, shape = RoundedCornerShape(22.dp))
+        val results = remember(messages,query) {
+            messages.asReversed().filter { it.summary.contains(query.trim(),ignoreCase = true) }
+        }
+        LaunchedEffect(query) { if (results.isNotEmpty()) list.scrollToItem(0) }
+        Text(if (results.isEmpty()) "没有匹配的消息" else "点一条消息跳到原文", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(messages.asReversed(), key = { it.id }) { message ->
-                Column(Modifier.fillMaxWidth().clickable { showMessages = false; onJump(message.id) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Text(messageTime(message.timestampMs), fontSize = 10.sp, color = Muted)
+            items(results, key = { it.key }) { message ->
+                Column(Modifier.fillMaxWidth().clickable { showMessages = false; closeDirectory(); onJump(message.id) }.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                    Text((if (!directoryOnly) "" else if (message.isUserRow) "你 · " else "Codex · ") +
+                        messageTime(message.timestampMs), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                     Text(message.summary.take(1200).ifBlank { "查看消息" }, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                 }
                 HorizontalDivider(color = Line)
             }
         }
-        if (hasMore) EarlierMessages(list, atStart = false, enabled = canLoad,
+        if (hasMore && query.isNotBlank()) TextButton(onLoadMore, enabled = canLoad && !loading) { Text("加载更早消息") }
+        else if (hasMore) EarlierMessages(list, atStart = false, enabled = canLoad,
             loading = loading, failed = failed, load = onLoadMore)
     }
 }

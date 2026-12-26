@@ -257,7 +257,7 @@ class RemoteSendRealtimeTest {
             assertEquals(1, rows.count { it.item?.clientId == firstClientId })
             composerNode("独立队列") { it.text?.toString() == "待发送 1" }
             composerNode("待发正文") { it.text?.toString() == "任务Q" }
-            composerNode("队列状态") { it.text?.toString() == "已排队" }
+            composerNode("队列状态") { it.text?.toString() == "排队中 · 本轮结束后发送" }
             assertComposerAction("停止执行", "发送消息")
             clickComposerAction("停止执行")
             assertTrue(await { stopped.get() == "t1" && !it.busy })
@@ -361,8 +361,9 @@ class RemoteSendRealtimeTest {
                 pic.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
             }
             pic.recycle()
-            val arrow = composerNode("长按发送") { it.contentDescription?.toString() == "发送消息" &&
-                it.isEnabled && it.isLongClickable }
+            var arrow = composerNode("长按发送") { it.contentDescription?.toString() == "发送消息" && it.isEnabled }
+            while (!arrow.isLongClickable && arrow.parent != null) arrow = arrow.parent
+            assertTrue("发送按钮必须支持长按", arrow.isEnabled && arrow.isLongClickable)
             val bounds = Rect().also(arrow::getBoundsInScreen)
             val down = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -886,5 +887,73 @@ class RemoteSendRealtimeTest {
         assertEquals(owner,vm.draftOwner())
         instrumentation.runOnMainSync { vm.back() }
         assertNotEquals(owner,vm.draftOwner())
+    }
+
+    @Test fun inlineSteerIsOneTapAndDoesNotChangeDefault(): Unit = runBlocking {
+        activeFollowUp()
+        val received = AtomicReference<JSONObject>()
+        bridge.scripted["turn/steer"] = {
+            received.set(it.getJSONObject("params"))
+            obj("turnId" to "t1")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(vm) } } }
+            var button = composerNode("插话") { it.text?.toString() == "插话" }
+            while (!button.isClickable && button.parent != null) button = button.parent
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await { !it.sending && it.draft.isEmpty() }
+            assertEquals("t1",received.get().string("expectedTurnId"))
+            assertTrue(state.value.preferQueue)
+        }
+    }
+
+    @Test fun stopThenSendWaitsForExactTurnBeforeStarting(): Unit = runBlocking {
+        activeFollowUp()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val idle = obj("id" to "s1", "status" to obj("type" to "idle"))
+        bridge.scripted["turn/interrupt"] = {
+            assertEquals("t1",it.getJSONObject("params").string("turnId"))
+            calls.add("stop")
+            obj()
+        }
+        bridge.scripted["thread/turns/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "t1","status" to "interrupted")))
+        }
+        bridge.scripted["thread/resume"] = {
+            obj("thread" to idle, "approvalPolicy" to "never", "sandbox" to obj("type" to "dangerFullAccess"))
+        }
+        bridge.scripted["thread/read"] = { obj("thread" to idle) }
+        bridge.scripted["turn/start"] = {
+            calls.add("start")
+            obj("turn" to obj("id" to "t2", "status" to "inProgress"))
+        }
+        instrumentation.runOnMainSync { vm.send(stopFirst = true) }
+        await { it.stopping && it.replacing && calls.isNotEmpty() }
+        assertEquals(listOf("stop"),calls.toList())
+        assertNotNull(state.value.deliveryBlock())
+        await { !it.sending && !it.replacing && it.draft.isEmpty() }
+        assertEquals(listOf("stop","start"),calls.toList())
+    }
+
+    @Test fun editingDuringStopCancelsAutomaticSubmission(): Unit = runBlocking {
+        activeFollowUp()
+        bridge.scripted["turn/interrupt"] = { obj() }
+        instrumentation.runOnMainSync { vm.send(stopFirst = true) }
+        await { it.stopping && it.replacing }
+        instrumentation.runOnMainSync { vm.draft("new draft") }
+        await { !it.replacing && it.error != null }
+        assertEquals("new draft",state.value.draft)
+        assertTrue(state.value.outgoing.isEmpty())
+    }
+
+    @Test fun stopAndSendDoesNotInterruptWithAWaitingQueue(): Unit = runBlocking {
+        activeFollowUp()
+        bridge.scripted["thread/queue/list"] = {
+            obj("data" to JSONArray().put(obj("id" to "q","clientUserMessageId" to "c","input" to textArray("older"))))
+        }
+        instrumentation.runOnMainSync { vm.send(stopFirst = true) }
+        await { it.error != null && !it.replacing }
+        assertEquals("请先验证一下",state.value.draft)
+        assertFalse(state.value.stopping)
     }
 }

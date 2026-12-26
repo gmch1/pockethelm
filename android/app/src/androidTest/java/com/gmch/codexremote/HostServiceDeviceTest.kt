@@ -89,7 +89,8 @@ class HostServiceDeviceTest {
                 assertEquals("保留这份草稿", flow.value.draft)
                 stage("edited")
                 wait("先检查图片缓存")
-                click("插入当前任务")
+                inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                click("插入")
                 try {
                     wait("已收到：先检查图片缓存")
                 } catch (e: IllegalStateException) {

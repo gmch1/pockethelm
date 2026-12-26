@@ -206,6 +206,14 @@ class ApprovalInteractionTest {
             var banner = reviewNodes().first { it.text?.contains("文件改动审批") == true }
             while (!banner.isClickable && banner.parent != null) banner = banner.parent
             assertTrue(banner.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            // Both the inline card and the sheet expose the same decisions. Wait
+            // for the sheet window before interacting with its accessibility nodes.
+            reviewAwait {
+                val nodes = reviewNodes()
+                nodes.none { it.text?.contains("文件改动审批") == true } &&
+                    nodes.any { it.text?.toString() == "读取完整改动" }
+            }
+            instrumentation.waitForIdleSync()
             fun enabled(label: String): Boolean {
                 var node = reviewNodes().first { it.text?.toString() == label }
                 while (!node.isClickable && node.isEnabled && node.parent != null) node = node.parent
@@ -232,8 +240,13 @@ class ApprovalInteractionTest {
             reviewAwait { reviewNodes().any { it.text?.toString()?.contains("命令审批") == true } }
             var node = reviewNodes().first { it.text?.toString()?.contains("命令审批") == true }
             while (!node.isClickable && node.parent != null) node = node.parent
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            reviewAwait { reviewNodes().any { it.text?.toString() == "允许" } }
+            assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewAwait {
+                val nodes = reviewNodes()
+                nodes.none { it.text?.contains("命令审批") == true } &&
+                    nodes.any { it.text?.toString() == "允许" }
+            }
+            instrumentation.waitForIdleSync()
             reviewScreenshot("codex-approval")
             reviewClick("允许")
             reviewAwait { codexBridge.clientWrites.isNotEmpty() }
@@ -350,16 +363,15 @@ class ApprovalInteractionTest {
         }
     }
 
-    @Test fun dockSwitchesIntentAndShowsLiveProgressWithoutSubmitting() {
+    @Test fun dockOffersBothActionsAndShowsLiveProgressWithoutSubmitting() {
         freshCodex()
         codexState.value = codexState.value.copy(
             selected = codexState.value.selected!!.copy(activeTurnId = "turn"),
             draft = "keep", items = listOf(TimelineItem("op","commandExecution","echo demo", "inProgress", turnId = "turn")))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
-            reviewClick("下一轮")
-            reviewClick("补充当前")
-            reviewAwait { !codexState.value.preferQueue }
+            reviewAwait { reviewNodes().any { it.text?.toString() == "插话" } }
+            assertTrue(codexState.value.preferQueue)
             assertEquals("keep", codexState.value.draft)
             assertFalse(codexState.value.sending)
             reviewClick("0/1 项")
@@ -459,6 +471,58 @@ class ApprovalInteractionTest {
             reviewClick("移除记录")
             reviewAwait { codexState.value.queue.isEmpty() && !codexState.value.busy }
             assertEquals(1,dismissals.get())
+        }
+    }
+
+    @Test fun sceneQuickDraftAndDrawerDoNotSubmit() {
+        freshCodex()
+        val selected = codexState.value.selected!!.copy(runtime = "idle", title = "阅读当前项目")
+        codexState.value = codexState.value.copy(selected = selected, sessions = listOf(selected))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewAwait { reviewNodes().any { it.text?.toString() == "看看工作区" } }
+            reviewScreenshot("scene-empty")
+            reviewClick("看看工作区")
+            reviewAwait { codexState.value.draft.startsWith("阅读当前项目") }
+            var button = reviewNodes().first { it.contentDescription?.toString() == "会话列表" }
+            while (!button.isClickable && button.parent != null) button = button.parent
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewAwait { reviewNodes().any { it.text?.toString() == "全部会话与项目" } }
+            reviewScreenshot("scene-drawer")
+            assertTrue(codexBridge.clientWrites.isEmpty())
+        }
+    }
+
+    @Test fun sceneLongPressQuotesAnswerAndApprovesInline() {
+        freshCodex()
+        codexState.value = codexState.value.copy(selected = codexState.value.selected!!.copy(title = "修复表单重复提交"),
+            items = listOf(
+                TimelineItem("u","userMessage","登录按钮连点会重复提交，帮我看看是哪里的问题。"),
+                TimelineItem("r","reasoning","先检查登录按钮的状态更新时机。"),
+                TimelineItem("c","commandExecution","$ git status","completed"),
+                TimelineItem("a","agentMessage","**找到原因了。** 请求完成前按钮仍然可以点击。\n\n```kotlin\nif (submitting) return\nsubmitting = true\n```\n现在运行测试来确认修复。")))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
+            reviewAwait { reviewNodes().any { it.text?.contains("现在运行测试") == true } }
+            var response = reviewNodes().first { it.text?.contains("现在运行测试") == true }
+            while (!response.isLongClickable && response.parent != null) response = response.parent
+            assertTrue(response.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            reviewClick("引用")
+            reviewAwait { codexState.value.draft.startsWith("> **找到原因") }
+            reviewAwait { reviewNodes().any { it.contentDescription?.toString() == "移除引用" } }
+            var remove = reviewNodes().first { it.contentDescription?.toString() == "移除引用" }
+            while (!remove.isClickable && remove.parent != null) remove = remove.parent
+            assertTrue(remove.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewAwait { codexState.value.draft.isEmpty() }
+            scenario.onActivity { it.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                .hideSoftInputFromWindow(it.window.decorView.windowToken, 0) }
+            codexDispatch(obj("id" to 8, "method" to "item/commandExecution/requestApproval",
+                "params" to obj("threadId" to "s1", "turnId" to "u1", "itemId" to "c2",
+                    "command" to "./gradlew test", "cwd" to "/workspace/demo")))
+            reviewAwait { reviewNodes().any { it.text?.toString() == "允许" } }
+            reviewScreenshot("scene-inline")
+            reviewClick("允许")
+            reviewAwait { codexBridge.clientWrites.size == 1 }
         }
     }
 }

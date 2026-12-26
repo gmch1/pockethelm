@@ -1,6 +1,9 @@
 package com.gmch.codexremote
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,13 +21,13 @@ import androidx.compose.ui.unit.sp
 
 /** A single visible thread. Stop/approval readiness does not depend on the composer or on reads. */
 @Composable
-internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, detail: (String, String) -> Unit) {
+internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, create: () -> Unit, drawer: () -> Unit, detail: (String, String) -> Unit) {
     val session = state.selected ?: return
     val prompts = state.prompts.filter { it.threadId == session.id }
     val approvals = state.approvals.filter { it.threadId == session.id }
     val colors = MaterialTheme.colorScheme
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val pet = remember { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE).getBoolean("pet", false) }
+    var openSettings by remember { mutableStateOf(false) }
+    var messages by remember { mutableStateOf(false) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var tools by remember { mutableStateOf(false) }
     if (tools) CodexTools(vm, state, session) { tools = false }
@@ -44,38 +47,50 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         text = { Text("开发机服务中还在等待的消息会暂停，需要手动继续排队。") },
         confirmButton = { TextButton({ confirmStop = false; vm.interrupt(session) }) { Text("停止并暂停队列") } },
         dismissButton = { TextButton({ confirmStop = false }) { Text("取消") } })
+    val stopCurrent = {
+        if (state.useHost && state.queue.any { it.hostState == "waiting" }) confirmStop = true
+        else vm.interrupt(session)
+        Unit
+    }
     val status = when {
         !state.connected -> "离线"
         prompts.any { !it.sent } -> "等待输入"
         approvals.isNotEmpty() -> "待应答"
         session.waitingForInput || session.waitingForApproval -> session.status
         state.uncertain != null && !state.sending -> "待确认"
+        state.replacing -> "停止后发送"
         state.stopping -> "停止中"
         state.queue.blocker() != null -> "队列待处理"
         else -> session.status
     }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CircleIconButton(vm::back, Icons.AutoMirrored.Outlined.ArrowBack, "返回会话")
-            Column(Modifier.weight(1f)) {
-                Text(session.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text((if (state.modelSettings?.planMode == true) "计划模式" else "Codex") + "  /  ${session.project}", color = colors.onSurfaceVariant, fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (pet) Icon(if (session.runtime == "active") Icons.Outlined.Pets else Icons.Outlined.Bedtime,
-                "状态小伙伴 · $status", Modifier.size(18.dp), tint = if (state.connected) colors.primary else colors.outline)
-            Surface(shape = CircleShape, color = if (state.connected) colors.primaryContainer else colors.surfaceVariant) {
-                Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), fontSize = 12.sp,
-                    color = if (state.connected) colors.onPrimaryContainer else colors.onSurfaceVariant)
-            }
-            Box {
-                IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "更多") }
+            ChatCircle(Icons.Outlined.Menu, "会话列表", click = drawer)
+            Box(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().floatPanel().clickable { menu = true }.padding(horizontal = 14.dp, vertical = 5.dp)) {
+                    Text(session.title.ifBlank { "新对话" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).background(when {
+                            !state.connected -> colors.outline
+                            approvals.isNotEmpty() || prompts.isNotEmpty() -> Color(0xffaa670c)
+                            session.runtime == "active" -> colors.primary
+                            else -> Color(0xff368160)
+                        }, CircleShape))
+                        Text(" $status · ${session.project}", fontSize = 11.sp, lineHeight = 15.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                    }
+                }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("模型与额度") }, { menu = false; openSettings = true })
+                    DropdownMenuItem({ Text("对话目录") }, { menu = false; messages = true })
                     DropdownMenuItem({ Text(if (state.connected) "刷新" else "重新连接") }, { menu = false; vm.refresh() })
                     DropdownMenuItem({ Text(if (session.id in state.pins) "取消置顶" else "置顶会话") },
                         { menu = false; vm.togglePin(session.id) })
+                    DropdownMenuItem({ Text(if (state.preferQueue) "默认发送方式 · 排队" else "默认发送方式 · 插话") },
+                        { menu = false; vm.toggleFollowUp() },
+                        trailingIcon = { Icon(Icons.Outlined.SwapHoriz, "切换默认发送方式") })
                     DropdownMenuItem({ Text("复制会话 ID") },
                         { menu = false; clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id)) })
                     if (session.readRevision.isNotBlank()) DropdownMenuItem({ Text(if (session.unread) "标为已读" else "标为未读") },
@@ -93,8 +108,15 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
                     })
                 }
             }
+            ExecutionControls(state, vm, session.runtime != "active" && approvals.isEmpty() && prompts.isEmpty(),
+                openSettings) { openSettings = false }
+            if (session.runtime == "active" && (state.draft.isNotBlank() || state.attachments.isNotEmpty())) {
+                ChatCircle(Icons.Outlined.StopCircle, "停止执行", state.connected && !state.stopping &&
+                    !state.replacing && !state.historyCached && session.activeTurnId.isNotBlank(), stopCurrent)
+            } else VoiceButton(state, vm)
+            ChatCircle(Icons.Outlined.EditNote, "新建对话", state.connected && !state.busy, create)
         }
-        if (state.historyLoading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp)) else HorizontalDivider()
+        if (state.historyLoading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         WorkspaceError(state.error, vm::dismissError, detail)
         if (!state.connected || state.historyCached || state.historyLoading && state.items.isEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -121,7 +143,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
         }
         if (state.stopping && state.connected) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("正在确认是否已停止…", Modifier.weight(1f), fontSize = 12.sp)
+            Text(if (state.replacing) "正在停止，确认后发送草稿…" else "正在确认是否已停止…", Modifier.weight(1f), fontSize = 12.sp)
             TextButton(vm::retryHistory, enabled = !state.historyLoading) { Text("刷新状态") }
         }
         val pending = state.uncertain?.string("clientId")
@@ -160,7 +182,9 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
             dismissFailed = vm::dismissFailed, foldProcesses = true, loadPhoto = loadPhoto,
             replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad, vm.supportsPreviews)),
-            olderLoading = state.olderLoading, olderFailed = state.olderFailed, running = session.runtime == "active")
+            olderLoading = state.olderLoading, olderFailed = state.olderFailed, running = session.runtime == "active",
+            showDirectory = messages, closeDirectory = { messages = false },
+            inlineApprovals = if (approvalSheet) emptyList() else approvals, chatState = state)
         }
         CodexQueue(rows.waiting, state, loadPhoto, vm)
         if (approvals.isNotEmpty()) InteractionBanner(approvalLabel(approvals), approvals.size) { approvalSheet = true }
@@ -177,10 +201,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             }
         }
         state.uploadStatus?.let { Text(it, Modifier.padding(horizontal = 16.dp), fontSize = 12.sp, color = colors.primary) }
-        CodexEditor(state, vm, session, { tools = true }, { review = true }) {
-            if (state.useHost && state.queue.any { it.hostState == "waiting" }) confirmStop = true
-            else vm.interrupt(session)
-        }
+        CodexEditor(state, vm, session, { tools = true }, { review = true }, stopCurrent)
     }
     if (approvalSheet && approvals.isNotEmpty())
         CodexApprovalSheet(approvals, state, vm::decide, vm::readFullMessage) { approvalSheet = false }
@@ -220,10 +241,9 @@ private fun CodexEditor(state: UiState, vm: RemoteViewModel, session: SessionInf
         attachments = state.attachments, attachmentsBusy = state.attachmentsBusy,
         removeAttachment = vm::removeAttachment, inFlight = session.runtime == "active",
         stop = if (state.connected && !state.historyCached && session.activeTurnId.isNotBlank()) stop else null,
-        toggleMode = vm::toggleFollowUp,
+        stopAndSend = if (state.canReplaceTurn()) ({ vm.send(expected = session, stopFirst = true) }) else null,
         controls = { ComposerActions(state, vm, tools, review, pick, canPhoto) },
-        footer = { ExecutionControls(state, vm) },
-        stopping = state.stopping, connected = state.connected, loading = state.editorLoading,
+        stopping = state.stopping || state.replacing, connected = state.connected, loading = state.editorLoading,
         pending = state.uncertain != null)
 }
 

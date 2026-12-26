@@ -30,7 +30,7 @@ internal fun codexQueueStatus(row: ChatRow, useHost: Boolean): String {
         item?.hostState == "dispatching" -> "正在发送…"
         item?.hostState == "paused" -> "已暂停"
         useHost && item?.hostRevision == 0L -> "已交给 Codex"
-        else -> "已排队"
+        else -> "排队中 · 本轮结束后发送"
     }
 }
 
@@ -38,7 +38,7 @@ internal fun codexQueueStatus(row: ChatRow, useHost: Boolean): String {
 internal fun canInsertQueued(state: UiState, item: QueuedMessage, expectedTurn: String): Boolean {
     val session = state.selected ?: return false
     // The serialized action owns busy while rechecking the target. Gate taps separately.
-    return state.useHost && state.connected && !state.sending && !state.stopping &&
+    return state.useHost && state.connected && !state.sending && !state.stopping && !state.replacing &&
         !state.historyCached && state.queueError == null && state.uncertain == null &&
         item.hostRevision > 0 && item.hostState == "waiting" && item in state.queue &&
         expectedTurn.isNotBlank() && expectedTurn == session.activeTurnId && session.runtime == "active" &&
@@ -104,7 +104,18 @@ internal fun CodexQueue(rows: List<ChatRow>, state: UiState, loader: PhotoLoader
         else -> null
     }
     val label = reason ?: if (rows.isEmpty()) "保留的消息" else "待发送 ${rows.size}"
-    if (rows.isNotEmpty() || backup != null) QueueDock(rows, label, { show(null) }, { show(it) }) { codexQueueStatus(it, state.useHost) }
+    fun quickInsert(row: ChatRow): (() -> Unit)? {
+        val item = row.queued ?: return null
+        val session = state.selected ?: return null
+        if (state.busy || state.replacing || !canInsertQueued(state, item, session.activeTurnId)) return null
+        return { vm.hostQueueAction(item, session) }
+    }
+    if (rows.isNotEmpty() || backup != null) {
+        QueueDock(rows, label, { show(null) }, { show(it) }, ::quickInsert) { row ->
+            if (row.queued?.hostState == "waiting" && state.selected?.runtime != "active") "等待发送"
+            else codexQueueStatus(row, state.useHost)
+        }
+    }
     if (!expanded) return
     val shown = when {
         chosen != null -> rows.filter { it.key == chosen }

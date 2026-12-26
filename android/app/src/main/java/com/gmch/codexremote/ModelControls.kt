@@ -1,6 +1,10 @@
 package com.gmch.codexremote
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,28 +24,27 @@ private fun moment(millis: Long) = SimpleDateFormat("MM-dd HH:mm", Locale.getDef
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExecutionControls(state: UiState, vm: RemoteViewModel) {
+internal fun ExecutionControls(state: UiState, vm: RemoteViewModel, pill: Boolean, open: Boolean, consumed: () -> Unit) {
     val id = state.selected?.id ?: return
     var showSettings by remember(id) { mutableStateOf(false) }
     var showQuota by remember(id) { mutableStateOf(false) }
     val settings = state.modelSettings
     val model = state.models.firstOrNull { it.id == settings?.model }
     fun settingsPanel() { showSettings = true; vm.prepareModelSettings(id) }
-    ChatSettingsBar(
-        summary = listOf(model?.name ?: settings?.model?.ifBlank { null } ?: "模型", effortLabel(settings?.effort),
-            when { settings?.confirmed != true -> "同步中"; settings.tier == "default" -> "标准"
-                else -> model?.speeds?.firstOrNull { it.id == settings.tier }?.name ?: settings.tier }).joinToString(" · "),
-        quota = when {
-            !state.connected && state.quota != null -> "额度 · 离线"
-            state.quotaError != null -> "额度 · 待刷新"
-            state.quota?.blocked == true -> "额度受限"
-            state.quota?.remaining != null -> "额度 ${percent(state.quota.remaining!!)}"
-            state.quotaLoading -> "额度加载中"
-            else -> "额度 ▾"
-        }, settings = ::settingsPanel, showQuota = { showQuota = true; vm.refreshQuota() })
+    val title = model?.name ?: settings?.model?.ifBlank { null } ?: "模型"
+    LaunchedEffect(open) { if (open) { consumed(); settingsPanel() } }
+    if (pill) Row(Modifier.floatPanel().height(44.dp).widthIn(max = 119.dp).clickable { settingsPanel() }
+        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (settings == null) title else "$title · ${effortLabel(settings.effort)}",
+            Modifier.weight(1f, fill = false), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Outlined.KeyboardArrowDown, "模型与速度", Modifier.size(16.dp))
+    }
     if (showSettings) ModalBottomSheet(onDismissRequest = { showSettings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("模型与速度", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton({ showSettings = false; showQuota = true; vm.refreshQuota() }) {
+                Text("上下文与额度" + (state.quota?.remaining?.let { " · 剩余 ${percent(it)}" } ?: ""))
+            }
             Text(if (state.selected.runtime == "active") "正在运行的任务不受影响。下一条消息起使用新设置，已排队的消息也会使用。" else "仅对当前会话生效。", fontSize = 12.sp)
             if (!state.connected) Text("当前离线，重连后可修改。", color = MaterialTheme.colorScheme.error)
             state.settingsNotice?.let { Text(it, fontSize = 12.sp) }

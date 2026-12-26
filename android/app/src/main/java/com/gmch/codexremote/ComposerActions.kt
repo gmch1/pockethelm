@@ -64,7 +64,6 @@ internal fun ComposerActions(state: UiState, vm: RemoteViewModel, tools: () -> U
     val session = state.selected ?: return
     val scope = rememberCoroutineScope()
     val owner = vm.draftOwner()
-    var speechOwner by rememberSaveable { mutableStateOf("") }
     var fileOwner by rememberSaveable { mutableStateOf("") }
     var pending by rememberSaveable(owner) { mutableStateOf<Uri?>(null) }
     var browse by remember(owner) { mutableStateOf(false) }
@@ -72,11 +71,6 @@ internal fun ComposerActions(state: UiState, vm: RemoteViewModel, tools: () -> U
     var error by remember(owner) { mutableStateOf<String?>(null) }
     var upload by remember(owner) { mutableStateOf<Job?>(null) }
     val editable = !state.editorLoading && state.editorError == null && !state.sending
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (speechOwner == vm.draftOwner() && result.resultCode == Activity.RESULT_OK && !text.isNullOrBlank())
-            vm.appendDraft(text)
-    }
     fun startUpload(uri: Uri) {
         if (fileOwner != vm.draftOwner() || upload != null) return
         val expected = vm.attachmentScope()
@@ -116,7 +110,8 @@ internal fun ComposerActions(state: UiState, vm: RemoteViewModel, tools: () -> U
     if (pending == null) error?.let { message -> AlertDialog(onDismissRequest = { error = null }, text = { Text(message) },
         confirmButton = { TextButton({ error = null }) { Text("关闭") } }) }
     if (browse) ProjectReferences(vm, session, state.profile.root) { browse = false }
-    IconButton({ menu = true }) {
+    FilledTonalIconButton({ menu = true }, Modifier.size(39.dp),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         if (state.attachmentsBusy) CircularProgressIndicator(Modifier.size(18.dp))
         else Icon(Icons.Outlined.Add, "附件与快捷命令")
     }
@@ -155,12 +150,25 @@ internal fun ComposerActions(state: UiState, vm: RemoteViewModel, tools: () -> U
             Icon(Icons.Outlined.AlternateEmail, "引用项目文件")
         }
     }
-    IconButton({
-        speechOwner = owner
+}
+
+@Composable
+internal fun VoiceButton(state: UiState, vm: RemoteViewModel) {
+    var speechOwner by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    error?.let { AlertDialog(onDismissRequest = { error = null }, text = { Text(it) },
+        confirmButton = { TextButton({ error = null }) { Text("关闭") } }) }
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (speechOwner == vm.draftOwner() && result.resultCode == Activity.RESULT_OK && !text.isNullOrBlank())
+            vm.appendDraft(text)
+    }
+    ChatCircle(Icons.Outlined.MicNone, "语音输入", !state.editorLoading && state.editorError == null && !state.sending) {
+        speechOwner = vm.draftOwner()
         try { speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
             RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)) }
         catch (_: android.content.ActivityNotFoundException) { error = "系统未安装语音识别服务" }
-    }, enabled = editable) { Icon(Icons.Outlined.Mic, "语音输入", Modifier.size(21.dp)) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -248,9 +256,9 @@ internal fun TaskProgress(state: UiState, session: SessionInfo, vm: RemoteViewMo
     val compact = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0 &&
         androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     if (!compact) Surface(onClick = { expanded = true }, shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 12.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).floatPanel()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (running) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             else Icon(Icons.Outlined.Flag, null, Modifier.size(18.dp))

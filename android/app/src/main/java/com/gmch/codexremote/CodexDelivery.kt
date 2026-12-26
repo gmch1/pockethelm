@@ -41,6 +41,7 @@ internal fun UiState.deliveryBlock(): String? = when {
     selected.archived -> "请先恢复已归档会话"
     historyCached || editorLoading || editorError != null -> "历史、草稿或回执待确认"
     selected.canAcceptDirectInput == false -> "此会话暂不接受直接输入"
+    replacing -> "正在停止当前任务并等待发送"
     busy || sending || attachmentsBusy -> "当前操作尚未完成"
     uncertain != null || outgoing.any { it.state == OutgoingState.SENDING } -> "上一条消息待确认"
     draft.isBlank() && attachments.isEmpty() -> "请先输入消息或添加图片"
@@ -62,3 +63,9 @@ internal val UiState.queueHandoff get() = handoffs.firstOrNull()
 
 internal fun List<QueuedMessage>.blocker() = firstOrNull { it.hostState == "unknown" }
     ?: firstOrNull { it.hostState == "paused" }
+
+/** Never stop first if older work would be paused ahead of the new message. */
+internal fun UiState.canReplaceTurn(): Boolean =
+    foreground && deliveryBlock() == null && !stopping && queueError == null && queue.isEmpty() &&
+        selected?.runtime == "active" && selected.activeTurnId.isNotBlank() &&
+        outgoing.none { it.state == OutgoingState.QUEUED || it.state == OutgoingState.UNCERTAIN }

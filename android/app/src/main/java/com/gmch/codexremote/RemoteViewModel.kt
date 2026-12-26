@@ -66,7 +66,7 @@ data class UiState(
     val approvals: List<PendingApproval> = emptyList(), val prompts: List<CodexPrompt> = emptyList(),
     val draftRevision: String = "", val editorLoading: Boolean = false,
     val editorError: String? = null, val recoveredQueue: JSONObject? = null,
-    val queueError: String? = null, val stopping: Boolean = false,
+    val queueError: String? = null, val stopping: Boolean = false, val replacing: Boolean = false,
     val pendingSessions: Set<String> = emptySet(),
     val previousDiffs: Map<String, String> = emptyMap(),
     val attachments: List<ChatAttachment> = emptyList(), val attachmentsBusy: Boolean = false,
@@ -355,7 +355,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // A request still in flight loses its channel: the outcome is unknown, never a failure.
         outgoingBySession.keys.toList().forEach { markOutgoingUncertain(it) }
         mutable.update {
-            it.copy(connected = false, historyCached = it.selected != null, blockedQueues = emptySet(), documentUpload = false, busy = false, sending = false, stopping = false, queue = emptyList(), handoffs = emptyList(),
+            it.copy(connected = false, replacing = false, historyCached = it.selected != null, blockedQueues = emptySet(), documentUpload = false, busy = false, sending = false, stopping = false, queue = emptyList(), handoffs = emptyList(),
                 queueError = null, historyLoading = false, recoveryPhase = RecoveryPhase.Cached,
                 selected = it.selected?.copy(runtime = "notLoaded", activeTurnId = "", lastTurnStatus = ""),
                 // A session opened but never loaded must not fall back to the new-thread empty state.
@@ -849,7 +849,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val protected = mutable.value.approvals.mapTo(mutableSetOf()) { it.threadId }
         workspace.trim(id, protected)
         val inFlight = key in submitting
-        mutable.update { it.copy(selected = session, tab = 0, items = buffer.items.values.toList(),
+        mutable.update { it.copy(selected = session, replacing = false, tab = 0, items = buffer.items.values.toList(),
             historyCached = mutable.value.connected || buffer.items.isNotEmpty(), historyCursor = buffer.cursor, queue = buffer.queue, handoffs = emptyList(),
             queueError = null, diff = buffer.diff, previousDiffs = buffer.previousDiffs, stopping = buffer.stopping != null,
             modelSettings = null, settingsNotice = null, historyLoading = it.connected,
@@ -934,7 +934,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         selectionVersion++
         editorRead?.cancel()
         discardAttachmentDraft("返回列表")
-        mutable.update { it.copy(selected = null, items = emptyList(), queue = emptyList(), handoffs = emptyList(), queueError = null,
+        mutable.update { it.copy(selected = null, replacing = false, items = emptyList(), queue = emptyList(), handoffs = emptyList(), queueError = null,
             draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null, diff = "", previousDiffs = emptyMap(),
             stopping = false, historyLoading = false, historyError = null, sending = false, outgoing = emptyList()) }
     }
@@ -961,7 +961,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         pauseRecovery(); editorRead?.cancel(); selectionVersion++
         discardAttachmentDraft("新建会话")
         workspace.thread(session.id)
-        mutable.update { it.copy(recoveryPhase = RecoveryPhase.Ready, selected = session,
+        mutable.update { it.copy(recoveryPhase = RecoveryPhase.Ready, selected = session, replacing = false,
             sessions = (listOf(session) + it.sessions).distinctBy { row -> row.id }, items = emptyList(), queue = emptyList(), handoffs = emptyList(),
             historyCursor = null, draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null,
             diff = "", previousDiffs = emptyMap(), stopping = false, queueError = null, tab = 0, modelSettings = created.settings, settingsNotice = null,
@@ -1291,14 +1291,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun send(steer: Boolean = false,
-        expected: SessionInfo? = mutable.value.selected) = command {
-        val selected = mutable.value.selected ?: return@command
-        if (selected.id != expected?.id) return@command
-        // The engine drains an idle queue. Never jump past an older message by starting a turn here.
-        val intent = if (steer) MessageDelivery.Steer else MessageDelivery.Queue
+        expected: SessionInfo? = mutable.value.selected, stopFirst: Boolean = false) = command {
+        val initial = mutable.value.selected ?: return@command
+        if (initial.id != expected?.id) return@command
+        val selected = if (stopFirst) {
+            check(!steer && initial.activeTurnId == expected.activeTurnId && mutable.value.canReplaceTurn()) {
+                "任务或队列已变化，请重新选择"
+            }
+            awaitStoppedDraft(initial)
+        } else initial
+        // Ordinary sends respect older queued work. A verified replacement starts a new turn.
+        val intent = when {
+            stopFirst -> MessageDelivery.Start
+            steer -> MessageDelivery.Steer
+            else -> MessageDelivery.Queue
+        }
         fun checkTarget() {
             val state = mutable.value
             check(state.selected?.id == expected.id && state.connected) { "会话已切换，草稿已保留" }
+            if (stopFirst) check(state.selected.runtime == "idle" && state.queue.isEmpty() && state.queueError == null) {
+                "已有新任务或队列发生变化，草稿未发送"
+            }
             if (steer) check(state.selected.activeTurnId == expected.activeTurnId) { "当前回合已变化，草稿已保留" }
             validateCodexIntent(intent, checkNotNull(state.selected), expected.activeTurnId,
                 state.stopping, state.historyCached)
@@ -1458,18 +1471,58 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         removeOutgoing(key, submission.clientId)
     }
 
+    /** The stop ACK is not completion. Only a terminal event or a verified
+     * latest-turn read for this exact turn permits a new start. */
+    private suspend fun awaitStoppedDraft(target: SessionInfo): SessionInfo {
+        val before = mutable.value
+        val owner = attachmentScope()
+        val buffer = workspace.thread(target.id)
+        fun unchanged(s: UiState) = owner == attachmentScope() && s.foreground && s.connected &&
+            s.selected?.id == target.id && s.draftRevision == before.draftRevision &&
+            s.draft == before.draft && s.attachments == before.attachments && s.queue.isEmpty() &&
+            s.queueError == null && !s.attachmentsBusy
+        mutable.update { it.copy(replacing = true, error = null) }
+        try {
+            val completed = withTimeoutOrNull(10_000L) {
+                val reader = sessionClient()
+                check(reader.queue(reader.session(target.id)).isEmpty() && unchanged(mutable.value) &&
+                    mutable.value.selected?.activeTurnId == target.activeTurnId) {
+                    "任务、队列或草稿已变化，未停止"
+                }
+                check(stopTurn(target)) { "当前任务已变化，草稿未发送" }
+                state.first {
+                    val live = it.selected?.activeTurnId.orEmpty()
+                    !unchanged(it) || !it.stopping || (live.isNotBlank() && live != target.activeTurnId)
+                }
+            }
+            check(completed != null && unchanged(mutable.value) && unchanged(completed) &&
+                !completed.stopping && completed.selected?.runtime == "idle" &&
+                !buffer.running && buffer.turnId == target.activeTurnId) {
+                "未确认原任务已停止，或草稿已变化。请核对后手动发送"
+            }
+            return checkNotNull(completed.selected)
+        } finally {
+            if (owner == attachmentScope()) mutable.update { it.copy(replacing = false) }
+        }
+    }
+
     fun interrupt(expected: SessionInfo? = mutable.value.selected) = command {
-        val session = mutable.value.selected ?: return@command
+        if (expected != null && !mutable.value.replacing) stopTurn(expected)
+    }
+
+    private suspend fun stopTurn(expected: SessionInfo): Boolean {
+        val session = mutable.value.selected ?: return false
         val id = session.id
         val turn = session.activeTurnId
-        if (expected?.id != id || expected.activeTurnId != turn || !mutable.value.connected) return@command
+        if (expected.id != id || expected.activeTurnId != turn || !mutable.value.connected) return false
         val adapter = sessionClient()
         val buffer = workspace.thread(id)
-        if (!buffer.beginStop(turn)) return@command
+        if (!buffer.beginStop(turn)) return false
         mutable.update { it.copy(stopping = true) }
         try {
             adapter.interrupt(adapter.session(id), turn, UUID.randomUUID().toString())
             if (workspace.known(id) === buffer && buffer.acknowledgeStop(turn)) checkStopped(id, turn, buffer)
+            return true
         } catch (e: Exception) {
             buffer.stopFailed(turn)
             if (mutable.value.selected?.id == id && workspace.known(id) === buffer)

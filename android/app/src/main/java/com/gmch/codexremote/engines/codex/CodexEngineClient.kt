@@ -597,6 +597,9 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             "补充消息的回执与当前回合不一致，请核对发送结果"
         }
         val turn = response.optJSONObject("turn")?.takeIf { it.string("status") == "inProgress" }
+        if (message.delivery == MessageDelivery.Start) {
+            check(!turn?.string("id").isNullOrBlank()) { "未确认新任务是否开始，请核对会话，勿重复发送" }
+        }
         val queued = response.optJSONObject("queuedSubmission")?.let(QueuedMessage::parse)
             ?.takeIf { it.id.isNotBlank() && it.clientId == message.commandId }
             ?.let { EngineQueuedMessage(it.id, it.clientId, it.text, it.photos, it.hostRevision, it.hostState) }

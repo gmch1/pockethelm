@@ -1,6 +1,7 @@
 package com.gmch.codexremote
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -326,13 +327,17 @@ internal fun MarkdownText(source: String, messageId: String = "", replyPhotos: R
             when (block.kind) {
                 "rule" -> HorizontalDivider(indent)
                 "code" -> Surface(indent, color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                    var wrap by remember(block.language) { mutableStateOf(false) }
                     Column(Modifier.padding(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(block.language.ifBlank { "代码" }, fontSize = 10.sp)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text(block.language.ifBlank { "代码" }, Modifier.weight(1f), fontSize = 12.sp)
+                            TextButton({ wrap = !wrap }) { Text(if (wrap) "横向滚动" else "换行", fontSize = 12.sp) }
                             TextButton({ clipboard.setText(AnnotatedString(block.code)) }, contentPadding = PaddingValues(0.dp)) { Text("复制代码", fontSize = 11.sp) }
                         }
-                        Text(block.code, Modifier.horizontalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp, lineHeight = 18.sp, softWrap = false)
+                        SelectionContainer {
+                            Text(block.code, if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()),
+                                fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp, softWrap = wrap)
+                        }
                     }
                 }
                 "photos" -> if (replyPhotos != null) Box(indent) {
@@ -348,9 +353,9 @@ internal fun MarkdownText(source: String, messageId: String = "", replyPhotos: R
                 else -> Row(indent.then(if (block.quoted) Modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp) else Modifier)) {
                     if (block.marker.isNotBlank()) Text(block.marker, Modifier.padding(end = 8.dp), fontSize = 14.sp)
                     Text(markdownInline(block.runs), Modifier.weight(1f),
-                        fontSize = when (block.heading) { 1 -> 22.sp; 2 -> 19.sp; 3 -> 17.sp; else -> 14.sp },
+                        fontSize = when (block.heading) { 1 -> 22.sp; 2 -> 19.sp; 3 -> 18.sp; else -> 16.sp },
                         fontWeight = if (block.heading > 0) FontWeight.SemiBold else null,
-                        lineHeight = if (block.heading > 0) 28.sp else 23.sp, color = MaterialTheme.colorScheme.onSurface)
+                        lineHeight = if (block.heading > 0) 28.sp else 26.sp, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

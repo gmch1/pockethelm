@@ -128,4 +128,12 @@ class EngineWriteContractTest {
         assertTrue(error is IllegalArgumentException)
         assertEquals(listOf("thread/resume"), wire.methods)
     }
+
+    @Test fun explicitNewTurnNeedsAnIdentifiedReceipt() = runBlocking {
+        val client = CodexEngineClient(origin("codex"), Wire { method, _ ->
+            if (method == "thread/resume") attached("idle") else obj()
+        }, "/work")
+        val message = EngineMessage(client.session("s"), "client", "draft", MessageDelivery.Start)
+        assertTrue(runCatching { client.send(message) {} }.isFailure)
+    }
 }

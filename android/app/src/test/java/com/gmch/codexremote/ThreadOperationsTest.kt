@@ -51,7 +51,7 @@ class ThreadOperationsTest {
             when (method) {
                 "thread/resume" -> obj("thread" to obj("id" to "s","status" to obj("type" to "idle")),
                     "approvalPolicy" to "on-request", "sandbox" to obj("type" to "readOnly"))
-                "turn/start" -> obj()
+                "turn/start" -> obj("turn" to obj("id" to "next", "status" to "inProgress"))
                 else -> error(method)
             }
         }
