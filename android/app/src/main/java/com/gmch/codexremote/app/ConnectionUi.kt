@@ -22,11 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gmch.codexremote.HostChallenge
 import com.gmch.codexremote.BuildConfig
-import com.gmch.codexremote.engines.contract.EngineConnection
+import com.gmch.codexremote.UiState
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
-private val Green = Color(0xff226f50)
+private val Accent = Color(0xff4b66b4)
 private val Muted = Color(0xff58685e)
 
 @Composable
@@ -44,7 +44,7 @@ internal fun HostTrustDialog(challenge: HostChallenge?, trust: (HostChallenge) -
 }
 
 @Composable
-internal fun ConnectionScreen(environment: EnvironmentUiState, connection: EngineConnection, vm: EnvironmentController,
+internal fun ConnectionScreen(environment: EnvironmentUiState, connection: UiState, vm: EnvironmentController,
     reconnect: () -> Unit, disconnect: () -> Unit, useHost: Boolean = false, setHost: ((Boolean) -> Unit)? = null) {
     val state = environment.environment
     val busy = environment.busy || connection.busy
@@ -53,7 +53,6 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
     var alerts by remember { mutableStateOf(prefs.getBoolean("alerts", false) && com.gmch.codexremote.TaskAlerts.allowed(context)) }
-    var pet by remember { mutableStateOf(prefs.getBoolean("pet", false)) }
     val requestAlerts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         alerts = ok
         prefs.edit { putBoolean("alerts", ok) }
@@ -73,12 +72,24 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     val importTarget = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importKey(uri, false) } }
     val importJump = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importKey(uri, true) } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(color = Color(0xffeaf1e3), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Computer, null, tint = Green)
-                Text(state.profile.name, style = MaterialTheme.typography.titleLarge)
-                Text(if (environment.busy) environment.status else connection.status, color = Muted, fontSize = 12.sp)
-                Text("打开后自动同步，新会话默认全权限。", color = Green, fontSize = 11.sp)
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Outlined.Computer, null, tint = Accent)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (state.saved) state.profile.name else "连接开发机", style = MaterialTheme.typography.titleLarge)
+                        Text(if (environment.busy) environment.status else connection.status, fontSize = 13.sp)
+                    }
+                    if (state.saved) FilledTonalButton(reconnect, enabled = !busy) {
+                        Text(if (connection.connected) "刷新" else "连接")
+                    }
+                }
+                if (state.saved) {
+                    Text(listOf(if (state.profile.useJump) "SSH 跳板" else "SSH 直连",
+                        if (useHost) "PocketHelm 服务" else "Codex", state.profile.root)
+                        .filter { it.isNotBlank() }.joinToString(" · "), fontSize = 12.sp)
+                    if (connection.connected) OutlinedButton(disconnect, enabled = !environment.busy) { Text("断开连接") }
+                }
             }
         }
         if (setHost != null && state.saved) {
@@ -109,10 +120,6 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
             })
         }
         Text("仅在线时提醒任务完成或待处理事项。普通后台约 30 秒后断开，返回时同步待办。", fontSize = 12.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("状态小伙伴", Modifier.weight(1f))
-            Switch(pet, { pet = it; prefs.edit { putBoolean("pet", it) } })
-        }
         Text("扫码连接开发机", style = MaterialTheme.typography.titleLarge)
         Text("扫描电脑上的二维码即可自动完成配对。", color = Muted, fontSize = 13.sp)
         Button({
@@ -122,10 +129,6 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
             Icon(Icons.Outlined.QrCodeScanner, null); Spacer(Modifier.width(8.dp)); Text("扫码连接")
         }
         OutlinedButton({ qrImage.launch("image/*") }, Modifier.fillMaxWidth(), enabled = !busy) { Text("从相册选二维码") }
-        if (state.saved) {
-            OutlinedButton(reconnect, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (connection.connected) "刷新连接" else "重新连接") }
-        }
-        if (connection.connected) OutlinedButton(disconnect, Modifier.fillMaxWidth()) { Text("断开连接") }
         Text("二维码 5 分钟内有效，请只扫自己信任的电脑。", color = Muted, fontSize = 11.sp)
         TextButton({ advanced = !advanced }) { Text(if (advanced) "收起手动配置" else "手动配置") }
         if (advanced) {

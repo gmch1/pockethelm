@@ -2,7 +2,6 @@ package com.gmch.codexremote
 
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
-import com.gmch.codexremote.app.LocalEngineDescriptors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,7 +63,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
-/** Both engines adapt data and actions into these components; layout never depends on engine. */
+/** One row per Codex thread, with project identity and current activity. */
 internal data class WorkspaceSession(val id: String, val title: String, val path: String, val project: String,
     val status: String, val updatedAt: Long, val group: String = path, val preview: String = "",
     val running: Boolean = status == "执行中", val priority: Int = 0,
@@ -81,6 +80,7 @@ internal fun UiState.directory(): List<WorkspaceSession> {
             info.id in input -> row.copy(status = "等待输入", priority = 3)
             info.id in waiting -> row.copy(status = "待应答", priority = 3)
             info.waitingForInput || info.waitingForApproval -> row.copy(priority = 3)
+            info.id in blockedQueues -> row.copy(status = "队列待处理", priority = 3)
             info.id in pendingSessions -> row.copy(status = "待确认", priority = 3)
             row.running -> row.copy(priority = 2)
             else -> row
@@ -90,85 +90,15 @@ internal fun UiState.directory(): List<WorkspaceSession> {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkspaceScaffold(title: String, subtitle: String = "", chat: Boolean = false, tab: Int = 0, busy: Boolean = false,
-    back: () -> Unit = {}, refresh: () -> Unit = {}, selectTab: (Int) -> Unit = {},
-    engine: Pair<String, (String) -> Unit>? = null,
-    actions: @Composable RowScope.() -> Unit = {},
-    overflow: List<Pair<String, () -> Unit>> = emptyList(),
-    content: @Composable () -> Unit) {
-    val compact = LocalConfiguration.current.screenHeightDp < 480
+internal fun ConnectionPage(busy: Boolean, selectTab: (Int) -> Unit, content: @Composable () -> Unit) {
     Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets.navigationBars,
         topBar = {
-            if (chat) {
-                Column {
-                    ChatTopBar(title, subtitle, busy, back, refresh, actions, overflow)
-                    // Reserve the same height when loading, so titles and content never jump.
-                    Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                }
-            } else Column {
-                TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0), expandedHeight = if (compact) 48.dp else 64.dp,
-                    title = { Column {
-                        if (!compact && subtitle.isNotBlank()) Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(title, fontSize = if (compact) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    } },
-                    actions = {
-                        if (engine != null) EngineTabs(engine.first, engine.second, small = true)
-                        IconButton(refresh, enabled = !busy) { Icon(Icons.Outlined.Refresh, "刷新") }
-                        actions()
-                    })
-                // Reserve the same height when loading, so titles and content never jump.
-                Box(Modifier.fillMaxWidth().height(2.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            Column {
+                TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0), title = { Text("连接", fontWeight = FontWeight.SemiBold) })
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-        }, bottomBar = { if (!chat) WorkspaceNavBar(tab, selectTab) }) { padding -> Column(Modifier.fillMaxSize().padding(padding).imePadding()) { content() } }
-}
-
-/**
- * Codex-app chat top bar (原型 codex-chat): floating circular back/refresh buttons around a
- * white title pill with the working directory as the secondary line; the overflow menu
- * carries engine-specific entries (rename, engine info).
- */
-@Composable
-private fun ChatTopBar(title: String, subtitle: String, busy: Boolean, back: () -> Unit, refresh: () -> Unit,
-    actions: @Composable RowScope.() -> Unit, overflow: List<Pair<String, () -> Unit>>) {
-    var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        CircleIconButton(back, Icons.AutoMirrored.Outlined.ArrowBack, "返回会话")
-        Spacer(Modifier.width(8.dp))
-        Surface(Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        CircleIconButton(refresh, Icons.Outlined.Refresh, "刷新", enabled = !busy)
-        actions()
-        if (overflow.isNotEmpty()) Box {
-            CircleIconButton({ menu = true }, Icons.Outlined.MoreVert, "更多")
-            DropdownMenu(menu, { menu = false }) {
-                overflow.forEach { (label, action) -> DropdownMenuItem({ Text(label) }, { menu = false; action() }) }
-            }
-        }
-    }
-}
-
-/** Codex floating circular icon button used across the chat chrome. */
-@Composable
-internal fun CircleIconButton(onClick: () -> Unit, icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String, enabled: Boolean = true) {
-    Surface(onClick = onClick, enabled = enabled, shape = CircleShape,
-        color = if (enabled) MaterialTheme.colorScheme.surfaceContainerLowest else MaterialTheme.colorScheme.surfaceContainer,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.size(36.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, description, Modifier.size(18.dp),
-                tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        }, bottomBar = { WorkspaceNavBar(2, selectTab) }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).imePadding()) { content() }
     }
 }
 
@@ -179,8 +109,8 @@ internal fun WorkspaceNavBar(tab: Int, selectTab: (Int) -> Unit) {
         modifier = Modifier.navigationBarsPadding().height(if (compact) 56.dp else 64.dp), windowInsets = WindowInsets(0, 0, 0, 0)) {
         // Keep the connection route ID stable for saved pages from older builds.
         listOf(Triple(0, "会话", Icons.Outlined.Forum), Triple(2, "连接", Icons.Outlined.Dns)).forEach { (id, label, icon) ->
-            NavigationBarItem(tab == id, { selectTab(id) }, icon = { Icon(icon, label, Modifier.size(22.dp)) },
-                alwaysShowLabel = false,
+            NavigationBarItem(tab == id, { selectTab(id) }, icon = { Icon(icon, null, Modifier.size(22.dp)) },
+                label = { Text(label, fontSize = 11.sp) }, alwaysShowLabel = true,
                 colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primary,
                     selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant))
@@ -200,15 +130,9 @@ internal fun WorkspaceError(error: String?, dismiss: () -> Unit, detail: (String
     }
 }
 
-/**
- * Shared list page for both engines (原型 codex-list-v2): a two-row top — engine switch /
- * search / create over project filter / count / list menu — then a flat cross-project list.
- * Filters and scroll position are rememberSaveable per engine instance; offline keeps the
- * cached rows readable without status or live marks, with one reconnect banner.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
+internal fun WorkspaceListPage(
     sessions: List<WorkspaceSession>, connected: Boolean, busy: Boolean,
     canCreate: Boolean, canOpen: Boolean,
     open: (String) -> Unit, create: (String) -> Unit, reconnect: () -> Unit, refresh: suspend () -> Boolean,
@@ -216,7 +140,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     selectTab: (Int) -> Unit, more: (() -> Unit)? = null, remote: CodexSearch? = null, archives: (() -> Unit)? = null, topExtra: @Composable () -> Unit = {}) {
     // Transient gesture state must not be restored after navigation. Only manual
     // requests own the spinner; paging, automatic ticks and connecting do not.
-    val pull = remember(engine, connected) { PullToRefreshState() }
+    val pull = remember(connected) { PullToRefreshState() }
     var refreshing by remember(pull) { mutableStateOf(false) }
     var refreshResult by remember(pull) { mutableStateOf<Boolean?>(null) }
     val requestRefresh = {
@@ -247,8 +171,9 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     var projectPath by rememberSaveable { mutableStateOf("") }
     var newestFirst by rememberSaveable { mutableStateOf(true) }
     var prioritize by rememberSaveable { mutableStateOf(false) }
-    var onlyRunning by rememberSaveable { mutableStateOf(false) }
-    var onlyWaiting by rememberSaveable(engine) { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableStateOf(SessionFilter.All) }
+    var byProject by rememberSaveable { mutableStateOf(false) }
+    val folded = remember { mutableStateListOf<String>() }
     var showProjects by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -258,13 +183,14 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     val searchingWithKeyboard = showSearch && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val compactSearch = searchingWithKeyboard && LocalConfiguration.current.screenHeightDp < 480
     LaunchedEffect(showSearch) { if (showSearch) searchFocus.requestFocus() }
-    val criteria = listOf(search, projectPath, newestFirst, onlyRunning, onlyWaiting, prioritize)
+    val criteria = listOf(search, projectPath, newestFirst, filter, prioritize, byProject)
     var appliedCriteria by remember { mutableStateOf(criteria) }
     LaunchedEffect(criteria) {
         // Apply the reset on the next measure, overriding LazyColumn's stable-key
         // preservation when sorting changes the item provider in the same frame.
         // Initial/restored filters keep their saved position.
         if (appliedCriteria != criteria) {
+            folded.clear()
             list.requestScrollToItem(0)
             appliedCriteria = criteria
         }
@@ -299,18 +225,14 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
     } else sessions
     val scoped = selectSessions(sources, if (searchingRemote) "" else term, activeProject, false, newestFirst,
         prioritize)
-    val filtered = when {
-        onlyRunning -> scoped.filter { it.running }
-        onlyWaiting -> scoped.filter { it.priority == 3 }
-        else -> scoped
-    }
+    val filtered = scoped.filter(filter::matches)
     val projects = remember(catalog) {
         catalog.groupBy { it.group }.map { (group, rows) ->
             val row = rows.first()
             WorkspaceProject(group, row.path, row.project.ifBlank { row.path.trimEnd('/').substringAfterLast('/') }, rows.size)
         }.sortedWith(compareByDescending<WorkspaceProject> { it.count }.thenBy { it.name })
     }
-    val filtersActive = search.isNotBlank() || activeProject.isNotEmpty() || onlyRunning || onlyWaiting
+    val filtersActive = search.isNotBlank() || activeProject.isNotEmpty() || filter != SessionFilter.All
     BackHandler(enabled = showSearch) { showSearch = false; search = "" }
     Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets.navigationBars,
         bottomBar = { if (!searchingWithKeyboard) WorkspaceNavBar(tab = 0, selectTab = selectTab) }) { padding ->
@@ -333,27 +255,18 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         IconButton({ search = "" }, Modifier.size(36.dp)) { Icon(Icons.Outlined.Close, "清空搜索", Modifier.size(18.dp)) }
                     }
                 } else {
-                    EngineTabs(engine, onEngine)
+                    Icon(Icons.Outlined.Terminal, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Codex", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
                     IconButton({ showSearch = true }, enabled = sessions.isNotEmpty() || remote != null && connected) { Icon(Icons.Outlined.Search, "搜索会话") }
-                    IconButton({ create(activeProject) }, enabled = canCreate) {
-                        Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(17.dp)),
-                            contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Add, "新建会话", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                        }
+                    Button({ create(activeProject) }, enabled = canCreate, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                        Icon(Icons.Outlined.EditNote, null, Modifier.size(20.dp))
+                        Text("新建会话")
                     }
                 }
             }
-            if (!compactSearch) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val waiting = scoped.count { it.priority == 3 }
-                val filters = listOf("全部", "运行中", if (waiting > 0) "待处理 $waiting" else "待处理")
-                filters.forEachIndexed { index, label ->
-                    val selected = when (index) { 1 -> onlyRunning; 2 -> onlyWaiting; else -> !onlyRunning && !onlyWaiting }
-                    FilterChip(selected, { onlyRunning = index == 1; onlyWaiting = index == 2 },
-                        label = { Text(label) }, border = null, shape = RoundedCornerShape(12.dp))
-                }
-            }
+            if (!compactSearch) SessionFilters(scoped, filter) { filter = it }
             val lineColor = MaterialTheme.colorScheme.outlineVariant
             if (!compactSearch) Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 16.dp, end = 4.dp)
                 .drawBehind { drawLine(lineColor, Offset(0f, size.height), Offset(size.width, size.height), 1f) },
@@ -379,6 +292,10 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         refreshing || refreshResult == true -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     })
+                IconButton({ byProject = !byProject }) {
+                    Icon(if (byProject) Icons.Outlined.ViewList else Icons.Outlined.Folder,
+                        if (byProject) "按时间显示" else "按项目分组")
+                }
                 Box {
                     IconButton({ showMenu = true }) { Icon(Icons.Outlined.MoreVert, "列表菜单", Modifier.size(20.dp)) }
                     DropdownMenu(showMenu, { showMenu = false }) {
@@ -392,7 +309,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                         DropdownMenuItem({ Text("较早活动优先") }, { showMenu = false; newestFirst = false },
                             trailingIcon = { if (!newestFirst) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                         HorizontalDivider()
-                        if (engine == "codex") DropdownMenuItem({ Text("待处理和运行中置顶") },
+                        DropdownMenuItem({ Text("待处理和运行中置顶") },
                             { showMenu = false; prioritize = !prioritize },
                             trailingIcon = { if (prioritize) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
                     }
@@ -415,8 +332,8 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                                 queryError != null -> "当前已加载会话里没找到"
                                 searchingRemote && hits?.next != null -> "本页没找到，可继续加载"
                                 !searchingRemote && filtersActive && more != null -> "当前已加载会话里没找到，可继续加载"
-                                onlyWaiting && term.isEmpty() -> "暂无待处理会话"
-                                onlyRunning && term.isEmpty() -> "暂无运行中任务"
+                                filter == SessionFilter.Waiting && term.isEmpty() -> "暂无待处理会话"
+                                filter == SessionFilter.Running && term.isEmpty() -> "暂无运行中任务"
                                 filtersActive -> "没有匹配的会话"
                                 sessions.isNotEmpty() -> "没有匹配的会话"
                                 busy -> "正在加载会话…"
@@ -424,17 +341,16 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
                                 error != null -> "会话加载失败"
                                 else -> "暂无会话"
                             }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (filtersActive) TextButton({ search = ""; projectPath = ""; onlyRunning = false; onlyWaiting = false }) { Text("清除筛选") }
+                            if (filtersActive) TextButton({ search = ""; projectPath = ""; filter = SessionFilter.All }) { Text("清除筛选") }
                             if (error != null && !busy) TextButton(requestRefresh, enabled = connected && !refreshing) { Text("重试") }
                         }
                     }
-                    items(filtered, key = { it.id }) { row ->
+                    sessionSections(filtered, byProject && activeProject.isEmpty(), folded) { row ->
                         ConversationRow(row, canOpen) {
                             val match = matches.firstOrNull { it.id == row.id }
                             if (match != null && remote != null && sessions.none { it.id == row.id }) remote.open(match)
                             else open(row.id)
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
                     if (searchingRemote && hits?.next != null && queryError == null) item {
                         TextButton({ pageRequest++ }, Modifier.fillMaxWidth(), enabled = !searching) { Text("加载更多搜索结果") }
@@ -463,30 +379,6 @@ private fun OfflineBanner(busy: Boolean, reconnect: () -> Unit) {
         Spacer(Modifier.weight(1f))
         TextButton(reconnect, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp)) {
             Text("重新连接", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-
-/** Engine switch keeps one-tap access without owning a whole row (原型 toolbar row). */
-@Composable
-internal fun EngineTabs(engine: String, onEngine: (String) -> Unit, small: Boolean = false) {
-    val engines = LocalEngineDescriptors.current
-    if (engines.size == 1) {
-        if (!small) Text(engines.single().label, style = MaterialTheme.typography.titleLarge)
-        return
-    }
-    Row(Modifier.height(48.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        engines.forEach { (id, label) ->
-            val active = id == engine
-            Box(Modifier.height(44.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
-                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .selectable(active, role = Role.Tab) { if (!active) onEngine(id) }
-                .padding(horizontal = if (small) 9.dp else 14.dp), contentAlignment = Alignment.Center) {
-                Text(label, fontSize = if (small) 12.sp else 14.sp, maxLines = 1,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
         }
     }
 }
@@ -574,63 +466,6 @@ internal fun rememberAttachmentPicker(scope: () -> String,
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 }
 
-/** One selectable entry of the composer settings menu (Codex 式模型/力度菜单). */
-internal data class ComposerSetting(
-    val group: String, val value: String, val label: String,
-    val current: Boolean, val enabled: Boolean = true, val choose: () -> Unit
-)
-
-private fun composerSettingsSummary(settings: List<ComposerSetting>) =
-    settings.filter { it.current }.map { it.label }.distinct().joinToString(" · ")
-        .ifBlank { "设置" }
-
-@Composable
-internal fun ComposerSettingsChip(settings: List<ComposerSetting>) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 8.dp),
-        contentAlignment = Alignment.Center) {
-        Surface(onClick = { expanded = true }, shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Outlined.Bolt, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(composerSettingsSummary(settings), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        DropdownMenu(expanded, { expanded = false }) {
-            settings.forEachIndexed { index, entry ->
-                if (entry.group != settings.getOrNull(index - 1)?.group) {
-                    Text(entry.group, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                }
-                DropdownMenuItem(text = { Text(entry.label, fontSize = 14.sp) },
-                    onClick = { expanded = false; entry.choose() }, enabled = entry.enabled,
-                    trailingIcon = { if (entry.current) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) })
-            }
-        }
-    }
-}
-
-/**
- * Status line only: stop lives in the composer's stop button (Codex style, task
- * 2026-11-18-codex-chat-restyle), so the header never stacks a second action row.
- */
-@Composable
-internal fun ChatRunHeader(run: AgentRun, label: String, cached: Boolean, connected: Boolean) {
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        if (cached) Text("上次内容 · ${if (connected) "正在同步" else "离线可阅读"}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth().heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
-            RunStatusRow(run, agentRunLabel(run, label), Modifier.weight(1f))
-        }
-    }
-}
-
-/**
- * Shared compact entry for pending interactions on both engines: one line under the run
- * header with the pending count; full content and answer controls open in a bottom sheet,
- * so nothing is stacked over the timeline.
- */
 @Composable
 internal fun InteractionBanner(label: String, count: Int, onClick: () -> Unit) {
     Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).floatPanel()) {

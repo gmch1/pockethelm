@@ -8,29 +8,20 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gmch.codexremote.*
-import com.gmch.codexremote.engines.contract.*
-
-internal val LocalEngineDescriptors = staticCompositionLocalOf<List<EngineDescriptor>> { emptyList() }
 
 @Composable
-internal fun EngineApp(app: AppViewModel, engines: EngineUiRegistry) {
-    val engine by app.engine.collectAsStateWithLifecycle()
+internal fun CodexApp(app: AppViewModel, vm: RemoteViewModel) {
     val env by app.environment.state.collectAsStateWithLifecycle()
-    val host = engines.runtime[engine]
-    val connection by host.connection.collectAsStateWithLifecycle()
+    val connection by vm.state.collectAsStateWithLifecycle()
+    val revision = vm.environmentRevision
     val pages = rememberSaveableStateHolder()
     var details by remember { mutableStateOf<String?>(null) }
-    CompositionLocalProvider(LocalEngineDescriptors provides engines.runtime.descriptors) {
-        HostTrustDialog(connection.challenge,
-            trust = { challenge -> app.trustHost(engine, challenge, connection.environmentRevision) },
-            cancel = host::dismissChallenge)
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            WorkspaceError(env.error, app.environment::dismissError) { _, text -> details = text }
-            Box(Modifier.weight(1f)) {
-                pages.SaveableStateProvider("${env.environment.profile.resumeIdentity}:$engine") {
-                    engines.Content(engine, app)
-                }
-            }
+    HostTrustDialog(connection.challenge,
+        trust = { challenge -> app.trustHost(challenge, revision) }, cancel = vm::cancelTrust)
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        WorkspaceError(env.error, app.environment::dismissError) { _, text -> details = text }
+        Box(Modifier.weight(1f)) {
+            pages.SaveableStateProvider(env.environment.profile.resumeIdentity) { RemoteApp(vm, app) }
         }
     }
     details?.let { text -> AlertDialog(onDismissRequest = { details = null }, title = { Text("连接配置") },

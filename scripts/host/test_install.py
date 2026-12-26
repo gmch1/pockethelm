@@ -44,8 +44,8 @@ class UserManagerTest(unittest.TestCase):
             codex_bin.chmod(0o700)
             captured = {}
 
-            def capture_dispatcher(codex, routes):
-                captured["routes"] = dict(routes)
+            def capture_dispatcher(codex, host):
+                captured["host"] = host
                 return "#!/bin/bash\n"
 
             with patch.object(Path, "home", return_value=fake_home), \
@@ -53,5 +53,4 @@ class UserManagerTest(unittest.TestCase):
                  patch.object(host_install.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
                 host_install.install({"codexBinary": str(codex_bin), "proxyPath": str(fake_home / "proxy")}, check_only=True)
 
-            self.assertIn("pockethelm-server-v1", captured["routes"])
-            self.assertNotIn("pockethelm-dsh-web-v1", captured["routes"])
+            self.assertEqual(captured["host"], fake_home / ".local/share/pockethelm/host/pockethelmd")

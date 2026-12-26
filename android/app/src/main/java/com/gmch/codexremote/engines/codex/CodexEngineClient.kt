@@ -22,26 +22,26 @@ internal data class CodexUserMessageEvidence(val item: TimelineItem, val precedi
 internal data class CodexTurnHead(val id: String, val status: String)
 internal data class CodexAttachment(val response: JSONObject, val unmaterialized: Boolean, val session: EngineSessionRef, internal val owner: RpcEndpoint)
 internal data class CodexCreated(override val session: CodexSession, val settings: ModelSettings) : EngineCreatedSession
-internal class CodexEngineClient(override val origin: EngineOrigin, private val rpc: RpcEndpoint,
+internal class CodexEngineClient(val origin: EngineOrigin, private val rpc: RpcEndpoint,
     private val root: String, private val chunkedFileRead: Boolean = false,
-    private val compactHistory: Boolean = false, private val media: MediaLink? = null) : EngineClient {
+    private val compactHistory: Boolean = false, private val media: MediaLink? = null) {
     init { require(origin.engine == "codex") }
-    override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, true)
     fun session(id: String) = EngineSessionRef(origin, id)
     private fun validateTarget(session: EngineSessionRef, cursor: HistoryCursor?) {
-        validate(session, cursor)
+        require(session.origin == origin) { "会话不属于当前 Codex 连接" }
+        require(cursor == null || cursor.session == session) { "历史游标不属于当前会话" }
         require(session.workspacePath.isEmpty() && session.workspaceIdentity.isEmpty()) { "Codex 会话通过原生 ID 定位" }
     }
     fun cursor(token: String?) = token?.takeIf { it.isNotBlank() }?.let { SessionCursor(origin, it) }
-    override suspend fun sessions(query: SessionQuery): SessionPage<CodexSession> {
-        validate(query)
+    suspend fun sessions(query: SessionQuery = SessionQuery()): SessionPage<CodexSession> {
+        require(query.cursor == null || query.cursor.origin == origin) { "列表游标不属于当前 Codex 连接" }
         val page = rpc.call("thread/list", obj("limit" to (query.limit ?: 30), "sortKey" to "updated_at",
             "sortDirection" to "desc", "cursor" to query.cursor?.token,
             "sourceKinds" to JSONArray(listOf("cli", "vscode", "appServer", "exec", "unknown"))))
         return SessionPage(page.optJSONArray("data").objects().map(SessionInfo::parse).map {
             CodexSession(session(it.id), it.withReadState(page.optJSONObject("readStates")?.optJSONObject(it.id)))
         },
-            cursor(page.string("nextCursor")), SessionCatalogMode.Paged)
+            cursor(page.string("nextCursor")))
     }
     /** Search title and body independently. Neither cursor belongs to the main list. */
     suspend fun search(query: String, cursor: SearchCursor?): SearchPage {
@@ -95,7 +95,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             "operation" to obj("type" to if (read) "read" else "unread"))).getJSONObject("readState")
     }
 
-    override suspend fun projects(): ProjectCatalog<CodexProject, Nothing> {
+    suspend fun projects(): ProjectCatalog<CodexProject> {
         // Preserve the configured root, including the filesystem root itself.
         val path = root.trimEnd('/').ifEmpty { if (root.startsWith('/')) "/" else "" }
         val data = rpc.call("fs/readDirectory", obj("path" to path))
@@ -120,7 +120,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             if (compactHistory) put("pockethelmCompact", true)
         }
 
-    override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage =
+    suspend fun history(session: EngineSessionRef, cursor: HistoryCursor? = null, onPage: (suspend (HistoryPage) -> Unit)? = null): HistoryPage =
         history(session, cursor, limit = 100, onPage = onPage)
 
     suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, limit: Int,
@@ -229,8 +229,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return found.values.toList()
     }
 
-    override val operations = setOf(EngineOperation.Create, EngineOperation.Send, EngineOperation.Interrupt, EngineOperation.Rename)
-    override suspend fun choices(): List<EngineChoice> {
+    suspend fun choices(): List<EngineChoice> {
         val result = mutableListOf<EngineChoice>(); val seen = mutableSetOf<String>()
         var next: String? = null
         do {
@@ -269,7 +268,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
             throw e
         }
     }
-    override suspend fun create(request: EngineCreateRequest, beforeDispatch: suspend () -> Unit): CodexCreated =
+    suspend fun create(request: EngineCreateRequest, beforeDispatch: suspend () -> Unit = {}): CodexCreated =
         createWithAccess(request, AccessMode.Full, beforeDispatch)
 
     suspend fun createWithAccess(request: EngineCreateRequest, mode: AccessMode,
@@ -352,7 +351,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return rows.values.toList()
     }
 
-    override suspend fun inspect(session: EngineSessionRef): EngineSessionSnapshot {
+    suspend fun inspect(session: EngineSessionRef): EngineSessionSnapshot {
         validateTarget(session, null)
         val attached = attach(session)
         val metadata = SessionInfo.parse(attached.response.getJSONObject("thread"))
@@ -368,7 +367,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         val choice = settings.model?.takeIf { it.isNotBlank() }?.let { EngineChoice(origin, model = it, level = settings.effort.orEmpty()) }
         return EngineSessionSnapshot(session, metadata.title, history, running, runId, runId.isNotBlank(), queue, choice)
     }
-    override suspend fun send(message: EngineMessage, beforeDispatch: suspend () -> Unit): EngineReceipt {
+    suspend fun send(message: EngineMessage, beforeDispatch: suspend () -> Unit = {}): EngineReceipt {
         validateTarget(message.session, null); checkChoice(message.choice)
         val attached = attach(message.session)
         return sendAttached(message, attached, beforeDispatch)
@@ -612,12 +611,12 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         }
         return EngineReceipt(message.commandId, delivery, message.session, turn?.string("id").orEmpty(), queued)
     }
-    override suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {
+    suspend fun interrupt(session: EngineSessionRef, runId: String, commandId: String) {
         validateTarget(session, null); require(runId.isNotBlank()) { "执行轮次尚未同步，请刷新后重试" }
         try { rpc.call("turn/interrupt", obj("threadId" to session.nativeId, "turnId" to runId)) }
         catch (e: RpcException) { throw EngineRejectedException(e.code.toString(), e.message.orEmpty()) }
     }
-    override suspend fun rename(session: EngineSessionRef, title: String) {
+    suspend fun rename(session: EngineSessionRef, title: String) {
         validateTarget(session, null); require(title.isNotBlank())
         rpc.call("thread/name/set", obj("threadId" to session.nativeId, "name" to title.trim().take(120)))
     }

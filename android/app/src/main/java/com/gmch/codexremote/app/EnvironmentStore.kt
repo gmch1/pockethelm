@@ -51,8 +51,6 @@ internal class EnvironmentStore private constructor(app: Application) {
     }
     @Synchronized fun credentialsChanged() { snapshot = refresh().copy(revision = snapshot.revision + 1) }
     @Synchronized fun clearPassphrases() { targetPassphrase = ""; jumpPassphrase = "" }
-    fun selectedEngine() = runCatching { vault.get("ui:engine").orEmpty() }.getOrDefault("")
-    fun selectEngine(id: String) { vault.put("ui:engine", id) }
     companion object {
         private val stores = WeakHashMap<Application, WeakReference<EnvironmentStore>>()
         fun forApp(app: Application): EnvironmentStore = synchronized(stores) {

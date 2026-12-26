@@ -13,7 +13,7 @@ import com.gmch.codexremote.data.ConversationCache
 import android.net.Uri
 import com.gmch.codexremote.app.EnvironmentStore
 import com.gmch.codexremote.app.EnvironmentController
-import com.gmch.codexremote.engines.verifyLegacyEnvironment
+import com.gmch.codexremote.engines.verifyCodexEnvironment
 import com.gmch.codexremote.engines.codex.CodexEngineClient
 import com.gmch.codexremote.engines.codex.CodexAttachment
 import com.gmch.codexremote.engines.codex.AccessMode
@@ -403,7 +403,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // Transitional API for existing integration harnesses. Configuration logic lives
     // exclusively in the app service; production UI uses AppViewModel directly.
     private val legacyEnvironment by lazy {
-        EnvironmentController(getApplication(), viewModelScope, environmentStore, ::verifyLegacyEnvironment,
+        EnvironmentController(getApplication(), viewModelScope, environmentStore, ::verifyCodexEnvironment,
             beforeChange = ::environmentChanging,
             changed = { reconnect -> reloadEnvironment(); if (reconnect && mutable.value.saved && mutable.value.foreground) connect() }
         ).also { controller ->

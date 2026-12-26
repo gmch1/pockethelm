@@ -3,8 +3,6 @@ package com.gmch.codexremote
 import android.view.accessibility.AccessibilityNodeInfo
 import com.gmch.codexremote.app.AppViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
-import com.gmch.codexremote.app.LocalEngineDescriptors
-import com.gmch.codexremote.engines.contract.EngineDescriptor
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
 import androidx.activity.compose.setContent
@@ -251,7 +249,7 @@ class ReadingUiDeviceTest {
                     val codex = RemoteViewModel(fixture)
                     cancelModels = { codex.viewModelScope.cancel() }
                     codex.tab(0)
-                    activity.setContent { PocketHelmTheme { EngineApp(codex) } }
+                    activity.setContent { PocketHelmTheme { RemoteApp(codex) } }
                 }
                 await { matching("Codex").isNotEmpty() && matching("新建会话").isNotEmpty() }
                 assertFalse(tabSelected("Codex"))
@@ -275,14 +273,11 @@ class ReadingUiDeviceTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
-                    var engine by remember { mutableStateOf("codex") }
-                    CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("codex", "Codex"), EngineDescriptor("sample", "示例引擎"))) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        WorkspaceListPage(engine, { require(it in setOf("codex", "sample")); engine = it },
+                        WorkspaceListPage(
                             data, connected = true, busy = false, canCreate = true, canOpen = true,
                             open = {}, create = {}, reconnect = {}, refresh = { true }, addProject = { added.set(true) },
                             error = null, dismissError = {}, detail = { _, _ -> }, selectTab = {})
-                    }
                     }
                 }
             } }
@@ -294,9 +289,14 @@ class ReadingUiDeviceTest {
             await { matching("测试会话34").isNotEmpty() && matching("测试会话33").isEmpty() }
             click("全部")
             await { matching("35 个会话").isNotEmpty() && matching("测试会话33").isNotEmpty() }
-            assertTrue(tabSelected("Codex")); assertFalse(tabSelected("示例引擎"))
-            click("示例引擎")
-            await { tabSelected("示例引擎") }; assertFalse(tabSelected("Codex"))
+            assertTrue(matching("示例引擎").isEmpty())
+            click("未读")
+            await { matching("没有匹配的会话").isNotEmpty() }
+            click("全部")
+            click("按项目分组")
+            await { matching("按时间显示").isNotEmpty() }
+            click("按时间显示")
+            await { matching("测试会话34").isNotEmpty() }
             fun scroll(): Boolean {
                 val scroller = nodes().lastOrNull { node -> node.isVisibleToUser && node.isScrollable &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }

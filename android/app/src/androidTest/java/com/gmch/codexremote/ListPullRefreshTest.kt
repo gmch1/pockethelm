@@ -17,11 +17,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ListPullRefreshTest {
-    @Test fun pullRefreshWorksForBothEnginesAndEmptyListsWithoutDuplicateRequests() {
+    @Test fun pullRefreshWorksForCodexAndEmptyListsWithoutDuplicateRequests() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val busy = mutableStateOf(false)
         val connected = mutableStateOf(true)
-        val engine = mutableStateOf("sample")
         val sessions = mutableStateOf(emptyList<WorkspaceSession>())
         var calls = 0
         var result = CompletableDeferred<Boolean>()
@@ -29,7 +28,7 @@ class ListPullRefreshTest {
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        WorkspaceListPage(engine.value, {}, sessions.value, connected.value, busy.value,
+                        WorkspaceListPage(sessions.value, connected.value, busy.value,
                             false, false, {}, {}, {}, { calls++; result.await() }, null, null, {}, { _, _ -> }, {})
                     }
                 }
@@ -90,7 +89,6 @@ class ListPullRefreshTest {
             expect("已刷新")
             expect("下拉刷新指示器", false)
             instrumentation.runOnMainSync {
-                engine.value = "codex"
                 sessions.value = listOf(WorkspaceSession("one", "测试会话", "/test", "test", "", 0))
             }
             SystemClock.sleep(400)

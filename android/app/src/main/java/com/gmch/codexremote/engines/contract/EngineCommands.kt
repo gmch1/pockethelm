@@ -1,7 +1,5 @@
 package com.gmch.codexremote.engines.contract
 
-/** Protocol support, not authorization or a promise that an action is currently available. */
-internal enum class EngineOperation { Create, Send, Interrupt, Rename, CommandQuery }
 internal enum class MessageDelivery { Auto, Start, Queue, Steer }
 internal enum class ReceiptDelivery { Accepted, Queued, Steered }
 internal data class EngineChoice(val origin: EngineOrigin, val provider: String = "", val model: String,
@@ -23,14 +21,3 @@ internal data class EngineQueuedMessage(val id: String, val clientId: String, va
     val hostRevision: Long = 0, val hostState: String = "")
 internal class EngineRejectedException(val reason: String, message: String) : Exception(message)
 internal class EngineCreationUnconfirmed(val session: EngineSessionRef?, cause: Throwable) : Exception(cause.message, cause)
-
-internal enum class PendingKind { Create, Send, Interrupt }
-internal data class PendingOperation(val origin: EngineOrigin, val id: String, val kind: PendingKind,
-    val session: EngineSessionRef? = null, val workspacePath: String = "", val projectId: String = "", val text: String = "", val submittedAtMs: Long = 0)
-
-internal enum class CommandResolutionState { Accepted, Rejected, Unknown }
-internal data class CommandResolution(val state: CommandResolutionState, val session: EngineSessionRef? = null,
-    val delivery: ReceiptDelivery = ReceiptDelivery.Accepted, val reason: String = "")
-
-internal fun EngineChoice.sameSelection(other: EngineChoice, checkGuard: Boolean = true) =
-    origin == other.origin && provider == other.provider && model == other.model && level == other.level && (!checkGuard || guard == other.guard)

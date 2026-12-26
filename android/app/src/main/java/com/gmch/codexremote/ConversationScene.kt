@@ -66,29 +66,53 @@ internal fun ConversationScene(state: UiState, vm: RemoteViewModel, rename: () -
             ModalDrawerSheet {
                 var query by remember { mutableStateOf("") }
                 val current = state.selected?.id
-                val pending = state.pendingThreadIds()
+                var filter by remember { mutableStateOf(SessionFilter.All) }
+                var byProject by remember { mutableStateOf(false) }
+                val folded = remember { mutableStateListOf<String>() }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("对话", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                    TextButton({ scope.launch { drawer.close(); create() } }, enabled = state.connected && !state.busy) { Text("新建对话") }
+                    IconButton({ byProject = !byProject }) {
+                        Icon(if (byProject) Icons.Outlined.ViewList else Icons.Outlined.Folder,
+                            if (byProject) "按时间显示" else "按项目分组")
+                    }
+                    Button({ scope.launch { drawer.close(); create() } }, enabled = state.connected && !state.busy) { Text("新建对话") }
                 }
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(12.dp), singleLine = true,
                     placeholder = { Text("搜索已加载的会话或项目") }, shape = RoundedCornerShape(24.dp))
-                val sessions = remember(state.sessions, query, state.pins) {
-                    state.sessions.filter { it.title.contains(query, true) || it.project.contains(query, true) }
-                        .sortedByDescending { it.id in state.pins }
+                val sessions = remember(state.sessions, state.pins, state.approvals, state.prompts,
+                    state.pendingSessions, state.blockedQueues, state.connected, state.sessionsCached, query) {
+                    selectSessions(state.directory(), query, "", onlyRunning = false, newestFirst = true)
                 }
-                LazyColumn(Modifier.weight(1f)) {
-                    if (sessions.isEmpty()) item { Text("没有匹配的会话", Modifier.padding(20.dp)) }
-                    items(sessions, key = { it.id }) { s ->
-                        NavigationDrawerItem(
-                            label = { Column {
-                                Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(listOf(s.project, if (s.id in pending) "待处理" else s.status).joinToString(" · "),
-                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            } }, selected = s.id == current, modifier = Modifier.padding(horizontal = 10.dp),
-                            onClick = { scope.launch { drawer.close(); if (s.id != current && vm.state.value.selected?.id == current) vm.openThread(s) } })
+                SessionFilters(sessions, filter) { filter = it }
+                val visible = sessions.filter(filter::matches)
+                LaunchedEffect(query, filter, byProject) { folded.clear() }
+                key(query, filter, byProject) {
+                    LazyColumn(Modifier.weight(1f)) {
+                        if (visible.isEmpty()) item { Text("没有匹配的会话", Modifier.padding(20.dp)) }
+                        sessionSections(visible, byProject, folded) { row ->
+                            NavigationDrawerItem(
+                                label = { Column {
+                                    Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(listOf(row.project, row.status).filter { it.isNotBlank() }.joinToString(" · "),
+                                        fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                } },
+                                badge = { if (row.unread) Icon(Icons.Outlined.Circle, "未读", Modifier.size(9.dp),
+                                    tint = MaterialTheme.colorScheme.primary) },
+                                selected = row.id == current, modifier = Modifier.padding(horizontal = 10.dp),
+                                onClick = { scope.launch {
+                                    drawer.close()
+                                    val latest = vm.state.value
+                                    if (row.id != current && latest.selected?.id == current && !latest.busy)
+                                        latest.sessions.find { it.id == row.id }?.let(vm::openThread)
+                                } })
+                        }
                     }
                 }
+                ListItem(headlineContent = { Text(state.profile.name.ifBlank { "开发机" }, maxLines = 1) },
+                    supportingContent = { Text(state.status, maxLines = 1) },
+                    leadingContent = { Icon(Icons.Outlined.Terminal, null) },
+                    trailingContent = { Icon(Icons.Outlined.Settings, "连接设置") },
+                    modifier = Modifier.clickable { scope.launch { drawer.close(); vm.tab(2) } })
                 TextButton(vm::back, Modifier.fillMaxWidth()) { Text("全部会话与项目") }
             }
         }) {

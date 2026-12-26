@@ -33,40 +33,17 @@ class EngineClientContractTest {
             .put(obj("item" to obj("id" to "old", "type" to "userMessage", "clientId" to "c", "content" to JSONArray().put(obj("type" to "text", "text" to "old"))))), "nextCursor" to "older")
         else -> error("Unexpected RPC $method")
     } }
-    private data class ThirdSession(override val ref: EngineSessionRef) : EngineSession {
-        override val title = "session"; override val path = "/work"; override val updatedAtMillis = 1700000000000L
-    }
-    private data class ThirdProject(override val origin: EngineOrigin) : EngineProject {
-        override val nativeId = "p"; override val title = "project"; override val roots = listOf("/work")
-    }
-    private class ThirdClient(override val origin: EngineOrigin) : EngineClient {
-        override val capabilities = EngineReadCapabilities(SessionCatalogMode.Snapshot, false)
-        override suspend fun sessions(query: SessionQuery): SessionPage<ThirdSession> {
-            validate(query)
-            return SessionPage(listOf(ThirdSession(EngineSessionRef(origin, "s"))), null, SessionCatalogMode.Snapshot)
-        }
-        override suspend fun projects() = ProjectCatalog<ThirdProject, ThirdSession>(listOf(ThirdProject(origin)))
-        override suspend fun history(session: EngineSessionRef, cursor: HistoryCursor?, onPage: (suspend (HistoryPage) -> Unit)?): HistoryPage {
-            validate(session, cursor)
-            if (cursor != null) throw UnsupportedEngineQuery("No history paging")
-            val page = HistoryPage(session, listOf(EngineTimelineItem("old", "userMessage", "old", clientId = "c"), EngineTimelineItem("new", "agentMessage", "new")), null)
-            onPage?.invoke(page); return page
-        }
-    }
-    @Test fun codexAndGenericClientImplementTheSameReadContract() = runBlocking {
-        val clients: List<EngineClient> = listOf(CodexEngineClient(origin("codex"), codexWire(), "/work"),
-            ThirdClient(origin("third")))
-        for (client in clients) {
-            val catalog = client.projects()
-            assertEquals(listOf("/work/project").takeIf { client.origin.engine == "codex" } ?: listOf("/work"), catalog.projects.single().roots)
-            val sessions = catalog.sessions ?: client.sessions()
-            val session = sessions.items.single()
-            assertEquals(client.origin, session.ref.origin); assertEquals(1700000000000L, session.updatedAtMillis)
-            val history = client.history(session.ref)
-            assertEquals(listOf("old", "new"), history.items.map { it.id })
-            assertEquals("c", history.items.first().clientId)
-            assertEquals(session.ref, history.session)
-        }
+    @Test fun codexReadContract() = runBlocking {
+        val client = CodexEngineClient(origin("codex"), codexWire(), "/work")
+        val catalog = client.projects()
+        assertEquals(listOf("/work/project"), catalog.projects.single().roots)
+        val sessions = client.sessions()
+        val session = sessions.items.single()
+        assertEquals(client.origin, session.ref.origin); assertEquals(1700000000000L, session.updatedAtMillis)
+        val history = client.history(session.ref)
+        assertEquals(listOf("old", "new"), history.items.map { it.id })
+        assertEquals("c", history.items.first().clientId)
+        assertEquals(session.ref, history.session)
     }
     @Test fun codexPreservesNativePagingAndReceiveOrder() = runBlocking {
         val wire = codexWire(); val client = CodexEngineClient(origin("codex"), wire, "/work")
@@ -109,26 +86,6 @@ class EngineClientContractTest {
         }
         assertEquals(listOf("/visible"), CodexEngineClient(origin("codex"), wire, "/").projects().projects.map { it.path })
     }
-    @Test fun registryRejectsAClientClaimingAnotherEngine() {
-        val foreign = ThirdClient(origin("another"))
-        val host = object : EngineHost {
-            override val descriptor = EngineDescriptor("third", "Third")
-            override val connection = kotlinx.coroutines.flow.MutableStateFlow(EngineConnection(connected = true))
-            override fun sessionClient(): EngineClient = foreign
-            override fun enter() = Unit
-            override fun leave() = Unit
-            override fun keepConnection() = Unit
-            override fun background() = Unit
-            override fun connect() = Unit
-            override fun disconnect() = Unit
-            override fun prepareEnvironmentChange() = Unit
-            override fun reloadEnvironment() = Unit
-            override fun dismissError() = Unit
-            override fun dismissChallenge() = Unit
-        }
-        assertThrows(IllegalStateException::class.java) { EngineRegistry(listOf(host)).sessionClient("third") }
-    }
-
     @Test fun receiptLookupFindsOnlyExactUserIdsBeyondTheVisibleWindow() = runBlocking {
         val wire = Wire { _, params ->
             val page = params.string("cursor").ifEmpty { "0" }.toInt()

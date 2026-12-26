@@ -89,4 +89,13 @@ class CodexDirectoryTest {
         assertTrue(page.titleOnly)
         assertEquals("only", page.matches.single().id)
     }
+
+    @Test fun unreadAndBlockedSessionsUseTheSameFiltersInDrawerAndList() {
+        val rows = UiState(connected = true, sessions = listOf(row(1).copy(unread = true),
+            row(2), row(3).copy(runtime = "active")), blockedQueues = setOf("2")).directory()
+        assertEquals(listOf("1"), rows.filter(SessionFilter.Unread::matches).map { it.id })
+        assertEquals(listOf("2"), rows.filter(SessionFilter.Waiting::matches).map { it.id })
+        assertEquals(listOf("3"), rows.filter(SessionFilter.Running::matches).map { it.id })
+        assertEquals(3, rows.filter(SessionFilter.All::matches).size)
+    }
 }

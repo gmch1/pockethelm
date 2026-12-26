@@ -16,7 +16,6 @@ from pairing.config import DEFAULT_CONFIG, load
 from pairing.dispatcher import dispatcher
 from pairing.server import atomic
 
-ROUTE = "pockethelm-server-v1"
 UNIT = "pockethelmd.service"
 
 
@@ -62,12 +61,7 @@ def install(config, check_only):
     codex = Path(config["codexBinary"])
     if not codex.is_file() or not os.access(codex, os.X_OK):
         raise RuntimeError("找不到已配置的 Codex 程序。")
-    routes = dict(config.get("engineEndpoints") or {})
-    command = [str(binary), "connect"]
-    if routes.get(ROUTE, command) != command:
-        raise ValueError("此开发机已为该入口配置了其他程序。")
-    routes[ROUTE] = command
-    proxy = dispatcher(codex, routes)
+    proxy = dispatcher(codex, binary)
     local = Path.home() / ".config/systemd/user" / UNIT
     if local.exists() and "Description=PocketHelm Codex service\n" not in local.read_text():
         raise RuntimeError("已有其他同名服务，未覆盖。")

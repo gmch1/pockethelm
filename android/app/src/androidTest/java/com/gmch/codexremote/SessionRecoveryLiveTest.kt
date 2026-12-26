@@ -29,9 +29,8 @@ class SessionRecoveryLiveTest {
                 val rpc = RpcClient(ssh.input, ssh.output, {}, {})
                 client = rpc
                 assertTrue(rpc.initialize().has("userAgent"))
-                val reader: EngineClient = CodexEngineClient(EngineOrigin(profile.resumeIdentity, "codex", profile.binary), rpc, profile.root)
+                val reader = CodexEngineClient(EngineOrigin(profile.resumeIdentity, "codex", profile.binary), rpc, profile.root)
                 val page = reader.sessions(SessionQuery(limit = 1))
-                assertEquals(SessionCatalogMode.Paged, page.mode)
                 assertTrue(page.items.all { it.ref.origin == reader.origin })
                 assertTrue(reader.projects().projects.all { it.origin == reader.origin })
             } finally {

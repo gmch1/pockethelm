@@ -1,12 +1,9 @@
 package com.gmch.codexremote
 
 import android.os.Bundle
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import com.gmch.codexremote.app.*
-import com.gmch.codexremote.engines.*
 import com.gmch.codexremote.engines.codex.AccessMode
-import com.gmch.codexremote.engines.contract.EngineConnection
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,16 +51,15 @@ private val Line = Color(0xffe6e6e8)
 
 class MainActivity : ComponentActivity() {
     private val app: AppViewModel by viewModels()
-    private lateinit var engines: EngineUiRegistry
+    private val codex: RemoteViewModel by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) app.taskTarget.value = TaskAlerts.target(this, intent)
         enableEdgeToEdge()
-        engines = builtinEngines(this, lifecycleScope)
-        app.bind(engines.runtime, legacyEnvironmentVerifier)
+        app.bind(codex)
         setContent {
             PocketHelmTheme {
-                EngineApp(app, engines)
+                CodexApp(app, codex)
             }
         }
     }
@@ -111,13 +107,12 @@ internal fun RemoteApp(vm: RemoteViewModel, app: AppViewModel) {
                 ConversationScene(state, vm, rename = { rename = true },
                     create = { newThread = creationDirectory(state.selected!!.cwd, state.profile.root) }) { title, text -> details = title to text }
             }
-            state.tab == 2 -> WorkspaceScaffold("连接", tab = state.tab, busy = state.busy, refresh = vm::refresh, selectTab = vm::tab,
-                engine = "codex" to app::selectEngine) {
+            state.tab == 2 -> ConnectionPage(busy = state.busy || environment.busy, selectTab = vm::tab) {
                 WorkspaceError(state.error, vm::dismissError) { title, text -> details = title to text }
-                ConnectionScreen(environment, EngineConnection(state.connected, state.busy, state.status, state.error, state.challenge, vm.environmentRevision, state.version),
+                ConnectionScreen(environment, state,
                     app.environment, vm::connect, vm::disconnectManually, state.useHost, vm::selectHost)
             }
-            else -> WorkspaceListPage(engine = "codex", onEngine = app::selectEngine,
+            else -> WorkspaceListPage(
                 sessions = state.directory(),
                 connected = state.connected, busy = state.busy,
                 canCreate = state.connected && !state.busy, canOpen = !state.busy,

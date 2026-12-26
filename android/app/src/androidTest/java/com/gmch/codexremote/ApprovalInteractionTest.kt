@@ -477,7 +477,8 @@ class ApprovalInteractionTest {
     @Test fun sceneQuickDraftAndDrawerDoNotSubmit() {
         freshCodex()
         val selected = codexState.value.selected!!.copy(runtime = "idle", title = "阅读当前项目")
-        codexState.value = codexState.value.copy(selected = selected, sessions = listOf(selected))
+        val other = selected.copy(id = "s2", title = "检查更新", cwd = "/work/remote", unread = true)
+        codexState.value = codexState.value.copy(selected = selected, sessions = listOf(selected, other))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
             reviewAwait { reviewNodes().any { it.text?.toString() == "看看工作区" } }
@@ -488,7 +489,19 @@ class ApprovalInteractionTest {
             while (!button.isClickable && button.parent != null) button = button.parent
             assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             reviewAwait { reviewNodes().any { it.text?.toString() == "全部会话与项目" } }
+            reviewClick("未读 1")
+            reviewAwait { reviewNodes().any { it.text?.toString() == "检查更新" } }
+            reviewClick("全部")
+            var folders = reviewNodes().first { it.contentDescription?.toString() == "按项目分组" }
+            while (!folders.isClickable && folders.parent != null) folders = folders.parent
+            assertTrue(folders.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            reviewAwait { reviewNodes().any { it.text?.toString() == "/tmp/remote" } }
             reviewScreenshot("scene-drawer")
+            reviewClick("/work/remote")
+            reviewAwait { reviewNodes().none { it.text?.toString() == "检查更新" } }
+            reviewClick("/work/remote")
+            reviewAwait { reviewNodes().any { it.text?.toString() == "检查更新" } }
+            assertTrue(codexState.value.draft.startsWith("阅读当前项目"))
             assertTrue(codexBridge.clientWrites.isEmpty())
         }
     }
