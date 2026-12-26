@@ -46,7 +46,7 @@ internal fun ChatComposer(
             if (attachments.isNotEmpty()) {
                 val load = remember(attachments) {
                     val photos = attachments.associateBy { it.id }
-                    val local: PhotoLoader = { _, _, id -> photos[id]?.data }
+                    val local: PhotoLoader = { _, _, id, _ -> photos[id]?.data }
                     local
                 }
                 PhotoGallery(attachments.map { it.id }, "", rememberPhotoViewer(load), removeAttachment, editable)

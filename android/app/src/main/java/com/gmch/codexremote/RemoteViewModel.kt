@@ -119,6 +119,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     // Attachment IDs belonging to an active send() before dispatch reaches beforeDispatch:
     // protects newly uploaded remote temp files from concurrent back()/discardAttachmentDraft().
     private val inFlightAttachments = HashSet<String>()
+    private var media: MediaLink? = null
+    internal val supportsPreviews get() = media != null
+    private val previews = com.gmch.codexremote.data.PreviewCache(java.io.File(app.cacheDir, "media-v1"), vault)
     private var hostChunkedFiles = false
     private var hostCompactHistory = false
     // Only the debounce timer belongs to the screen. A queued disk write must survive
@@ -199,7 +202,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     internal fun sessionClient(connection: RpcClient = client()) = CodexEngineClient(
         EngineOrigin(mutable.value.profile.resumeIdentity, "codex", mutable.value.profile.binary),
         connection, mutable.value.profile.root, chunkedFileRead = hostChunkedFiles,
-        compactHistory = hostCompactHistory)
+        compactHistory = hostCompactHistory, media = media)
     private fun action(block: suspend () -> Unit): Job {
         lateinit var job: Job
         job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -294,6 +297,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun disconnectManually() { manuallyDisconnected = true; reconnectAttempt = 0; disconnect() }
     fun keepConnection() { backgroundJob?.cancel(); backgroundJob = null }
     fun leave() {
+        photoCache.cancelPending()
         flushDraft()
         mutable.update { it.copy(foreground = false) }
         backgroundAt = System.currentTimeMillis()
@@ -319,6 +323,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun disconnect(reason: String = "已断开，电脑上的任务会继续运行") {
         reconnectJob?.cancel(); reconnectJob = null
         epoch++
+        photoCache.cancelPending()
+        media?.close(); media = null
         hostChunkedFiles = false
         hostCompactHistory = false
         lastLiveEventAt = 0L
@@ -513,6 +519,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         initialized.optJSONObject("capabilities")?.optBoolean("chunkedFileRead") == true
                     hostCompactHistory = mutable.value.useHost &&
                         initialized.optJSONObject("capabilities")?.optBoolean("compactHistory") == true
+                    if (hostChunkedFiles && initialized.optJSONObject("capabilities")?.optInt("binaryMedia") == 1) {
+                        media = MediaLink(mutable.value.profile, vault) {
+                            environmentStore.targetPassphrase to environmentStore.jumpPassphrase
+                        }
+                    }
                     val journal = journal()
                     withTimeoutOrNull(6000) { journal.cleanup(connection) }
                     ensureActive()
@@ -805,6 +816,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openThread(session: SessionInfo) {
+        photoCache.cancelPending()
         flushDraft()
         lastLiveEventAt = 0L
         lastLiveEventThreadId = ""
@@ -895,6 +907,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryHistory() { recoverCurrent(requestFreshRead = true) }
     fun back() {
+        photoCache.cancelPending()
         flushDraft()
         lastLiveEventAt = 0L
         lastLiveEventThreadId = ""
@@ -923,6 +936,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             return@action
         }
         val session = created.session.native
+        photoCache.cancelPending()
         flushDraft()
         lastLiveEventAt = 0L
         lastLiveEventThreadId = ""
@@ -1045,15 +1059,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val cache = photoCache
         val scope = attachmentScope()
         val connection = rpc
-        suspend fun fetch(key: String): ByteArray? {
+        val link = media
+        val environment = mutable.value.profile.identity
+        suspend fun fetch(key: String, side: Int): ByteArray? {
             if (scope != attachmentScope() || connection == null || connection !== rpc || !mutable.value.connected)
                 return null
             return withContext(RecoveryDeadline(System.nanoTime() + 23_000_000_000L)) {
                 val reader = sessionClient(connection)
-                val bytes = if (replyPaths == null) reader.readPhoto(key) else {
+                val bytes = if (replyPaths == null) reader.readPhoto(key, side) else {
                     val digest = replyPaths.exportDigest(key)
-                    if (digest == null) {
+                    if (link != null && side > 0) {
                         val file = reader.fileInfo(replyPaths, key, true)
+                        if (scope != attachmentScope()) return@withContext null
+                        val root = checkNotNull(replyPaths.rootOf(key, true))
+                        val token = com.gmch.codexremote.data.digestParts(environment, file.version, side.toString())
+                        cache.read("preview:$token") {
+                            previews.read(token) ?: link.bytes(file, root, side, digest, ImagePolicy.OUTPUT_MAX_BYTES)
+                                .also { previews.put(token, it) }
+                        }
+                    } else if (digest == null) {
+                        val file = reader.fileInfo(replyPaths, key, true)
+                        if (scope != attachmentScope()) return@withContext null
                         cache.read("reply:${file.version}") {
                             if (hostChunkedFiles) reader.readChunkedBytes(replyPaths, file, ImagePolicy.OUTPUT_MAX_BYTES, true)
                             else reader.bytes(file, ImagePolicy.OUTPUT_MAX_BYTES)
@@ -1065,10 +1091,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 bytes?.takeIf { scope == attachmentScope() && connection === rpc }
             }
         }
-        return { clientId, index, id ->
-            if (replyPaths == null) cache.load(clientId, index, id, ::fetch)
+        return { clientId, index, id, side ->
+            if (replyPaths == null) cache.load(clientId, index, id, if (link == null) 0 else side) { fetch(it, side) }
             else if (!replyPaths.allows(id)) null
-            else fetch(id)
+            else fetch(id, side)
         }
     }
 
@@ -1725,6 +1751,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         draftTimer?.cancel()
         dirtyDrafts.keys.toList().forEach { persistDraft(it) }
+        photoCache.cancelPending()
+        media?.close()
         rpc?.close()
         transport?.close()
         super.onCleared()

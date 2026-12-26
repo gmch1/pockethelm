@@ -164,7 +164,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             state.historyLoading, state.historyError, state.connected, state.busy, Modifier.weight(1f),
             history = vm::moreHistory, retry = vm::retryHistory, detail = detail, diff = state.diff,
             dismissFailed = vm::dismissFailed, foldProcesses = true, loadPhoto = loadPhoto,
-            replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad)),
+            replyPhotos = ReplyPhotos(paths, rememberPhotoViewer(replyLoad, vm.supportsPreviews)),
             olderLoading = state.olderLoading, olderFailed = state.olderFailed)
         }
         ExecutionControls(state, vm)

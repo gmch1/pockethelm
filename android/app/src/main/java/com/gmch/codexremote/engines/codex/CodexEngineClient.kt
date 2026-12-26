@@ -24,7 +24,7 @@ internal data class CodexAttachment(val response: JSONObject, val unmaterialized
 internal data class CodexCreated(override val session: CodexSession, val settings: ModelSettings) : EngineCreatedSession
 internal class CodexEngineClient(override val origin: EngineOrigin, private val rpc: RpcEndpoint,
     private val root: String, private val chunkedFileRead: Boolean = false,
-    private val compactHistory: Boolean = false) : EngineClient {
+    private val compactHistory: Boolean = false, private val media: MediaLink? = null) : EngineClient {
     init { require(origin.engine == "codex") }
     override val capabilities = EngineReadCapabilities(SessionCatalogMode.Paged, true)
     fun session(id: String) = EngineSessionRef(origin, id)
@@ -356,9 +356,11 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         return sendAttached(message, attached, beforeDispatch)
     }
     /** Reconstruct only PocketHelm-generated upload paths, never arbitrary paths from chat. */
-    suspend fun readPhoto(id: String): ByteArray? {
+    suspend fun readPhoto(id: String, side: Int = 0): ByteArray? {
         if (!ImagePolicy.isUploadId(id)) return null
-        return readImageFile(ImagePolicy.codexPath(id))
+        val path = ImagePolicy.codexPath(id)
+        if (media != null) return media.bytes(metadata(path), "/tmp", side, null, ImagePolicy.OUTPUT_MAX_BYTES)
+        return readImageFile(path)
     }
 
     suspend fun fileInfo(paths: ReplyImagePaths, absolute: String, image: Boolean): RemoteFile {
@@ -372,7 +374,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
                 "allowedRoots" to JSONArray(roots)
             ), timeout = 12_000)
             check(data.optBoolean("isFile") && !data.optBoolean("isSymlink", true)) { "文件已移动或不可读取" }
-            return RemoteFile(absolute, data.optLong("sizeBytes", -1), data.optLong("modifiedAtMs", 0))
+            return RemoteFile(absolute, data.optLong("sizeBytes", -1), data.optLong("modifiedAtMs", 0), data.string("mediaStamp"))
         }
         // Only walk directories from the allowed root down to the file parent so OS-level
         // ancestor symlinks (e.g. /var -> /private/var, /home -> /mnt/home) do not break access,
@@ -450,6 +452,7 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         if (file.size == 0L) return ByteArray(0)
         val rootDir = paths.rootOf(file.path, image) ?: return null
         if (rootDir == "/") return null
+        if (media != null) return media.bytes(file, rootDir, 0, null, limit)
         val out = java.io.ByteArrayOutputStream(file.size.toInt())
         val roots = JSONArray(listOf(rootDir))
         var offset = 0L
@@ -491,6 +494,11 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
         var offset = 0L
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             java.io.FileOutputStream(target).use { out ->
+                if (media != null) {
+                    media.read(file, rootDir, 0, null, limit, out)
+                    out.fd.sync()
+                    return@withContext
+                }
                 while (true) {
                     val chunk = rpc.call("host/readFileChunk", obj(
                         "path" to file.path, "offset" to offset, "limit" to CHUNK_BYTES, "allowedRoots" to roots
@@ -511,11 +519,15 @@ internal class CodexEngineClient(override val origin: EngineOrigin, private val 
     }
 
     companion object {
-        private const val CHUNK_BYTES = 512 * 1024L
+        private const val CHUNK_BYTES = 32 * 1024L
     }
 
     suspend fun upload(image: ChatAttachment): String {
         val path = ImagePolicy.codexPath(image.id)
+        if (media != null) {
+            media.upload(image, path)
+            return path
+        }
         val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             java.util.Base64.getEncoder().encodeToString(image.data)
         }

@@ -17,9 +17,9 @@ import kotlinx.coroutines.*
 
 internal val LocalCodexContent = staticCompositionLocalOf<RemoteViewModel?> { null }
 
-internal data class RemoteFile(val path: String, val size: Long, val modified: Long) {
+internal data class RemoteFile(val path: String, val size: Long, val modified: Long, val stamp: String = "") {
     val name get() = path.substringAfterLast('/')
-    val version get() = "$modified:$size:$path"
+    val version get() = "$stamp:$modified:$size:$path"
     val text get() = ReplyImagePaths.isTextFile(name)
     val downloadable get() = size in 0..MAX_FILE
     companion object { const val MAX_FILE = 20L * 1024 * 1024 }

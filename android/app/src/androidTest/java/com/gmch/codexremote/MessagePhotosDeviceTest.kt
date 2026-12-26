@@ -123,6 +123,30 @@ class MessagePhotosDeviceTest {
         }
     }
 
+    @Test fun thumbnailThenFullscreenThenExplicitOriginal(): Unit = runBlocking {
+        val calls = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val data = photo(0xff83b9dc.toInt()).data
+        val loader: PhotoLoader = { _, _, _, side -> calls.add(side); data }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    PocketHelmTheme {
+                        PhotoGallery(listOf("test.png"), "client", rememberPhotoViewer(loader, true), reply = true)
+                    }
+                }
+            }
+            waitFor("查看图片 1")
+            assertEquals(listOf(768), calls.toList())
+            tap("查看图片 1")
+            waitFor("图片预览 1")
+            assertEquals(listOf(768, 1600), calls.toList())
+            tap("查看原图")
+            waitFor("返回预览")
+            withTimeout(5000) { while (calls.last() != 0) delay(20) }
+            assertEquals(listOf(768, 1600, 0), calls.toList())
+        }
+    }
+
     @Test fun toolObservationAndPublishedReplyHaveDistinctUi(): Unit = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(inst.targetContext) }
         val vm = withContext(Dispatchers.Main) { RemoteViewModel(app) }

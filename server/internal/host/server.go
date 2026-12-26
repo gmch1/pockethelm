@@ -66,6 +66,7 @@ type headState struct {
 }
 
 type Server struct {
+	media        mediaStore
 	db           *Store
 	engine       Engine
 	mu           sync.Mutex
@@ -341,13 +342,17 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 		method := str(m["method"])
 		id := m["id"]
 		if !ready {
+			if method == "media.open" {
+				s.serveMedia(ctx, conn)
+				return
+			}
 			if method != "initialize" || id == nil {
 				return
 			}
 			c.pushResp(Object{"id": id, "result": Object{
 				"userAgent":    "PocketHelm Host v1",
 				"pockethelm":   Version,
-				"capabilities": Object{"chunkedFileRead": true, "compactHistory": true},
+				"capabilities": Object{"chunkedFileRead": true, "compactHistory": true, "binaryMedia": 1},
 			}})
 			ready = true
 			s.mu.Lock()
@@ -553,6 +558,7 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 			"isSymlink":    false,
 			"sizeBytes":    info.Size(),
 			"modifiedAtMs": info.ModTime().UnixMilli(),
+			"mediaStamp":   mediaStamp(info),
 		}, nil
 	case "host/readFileChunk":
 		path := str(p["path"])

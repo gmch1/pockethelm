@@ -28,16 +28,13 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 
-internal typealias PhotoLoader = suspend (clientId: String, index: Int, id: String) -> ByteArray?
+internal typealias PhotoLoader = suspend (clientId: String, index: Int, id: String, side: Int) -> ByteArray?
 
 internal data class ReplyPhotos(val paths: ReplyImagePaths, val viewer: PhotoViewer)
 
@@ -48,6 +45,8 @@ internal class PhotoCache {
     }
     private val submissions = LruCache<String, List<String>>(128)
     private val reads = Semaphore(2)
+    private class Flight(val data: Deferred<ByteArray?>, var users: Int = 0)
+    private val pending = mutableMapOf<String, Flight>()
 
     fun remember(clientId: String, attachments: List<ChatAttachment>) {
         if (attachments.isEmpty()) return
@@ -55,18 +54,45 @@ internal class PhotoCache {
         attachments.forEach { originals.put(it.id, it.data) }
     }
 
-    suspend fun load(clientId: String, index: Int, id: String, fetch: suspend (String) -> ByteArray?): ByteArray? {
+    suspend fun load(clientId: String, index: Int, id: String, side: Int, fetch: suspend (String) -> ByteArray?): ByteArray? {
         val key = id.ifEmpty { submissions.get(clientId)?.getOrNull(index).orEmpty() }
         if (key.isBlank()) return null
         originals.get(key)?.let { return it }
         if (!ImagePolicy.isUploadId(key)) return null
-        return read(key) { fetch(key) }
+        return read("attachment:$side:$key") { fetch(key) }
+    }
+
+    fun cancelPending() {
+        val stale = synchronized(pending) { pending.values.toList().also { pending.clear() } }
+        stale.forEach { it.data.cancel() }
     }
 
     suspend fun read(key: String, fetch: suspend () -> ByteArray?): ByteArray? {
         originals.get(key)?.let { return it }
-        return reads.withPermit {
-            originals.get(key) ?: fetch()?.also { originals.put(key, it) }
+        val context = currentCoroutineContext()
+        val flight = synchronized(pending) {
+            pending.getOrPut(key) {
+                // A second tile may still need the result after the first tile disappears.
+                val worker = CoroutineScope(context.minusKey(Job))
+                Flight(worker.async(start = CoroutineStart.LAZY) {
+                    reads.withPermit {
+                        originals.get(key) ?: fetch()?.also {
+                            ensureActive()
+                            originals.put(key, it)
+                        }
+                    }
+                })
+            }.also { it.users++ }
+        }
+        try {
+            return flight.data.await()
+        } finally {
+            synchronized(pending) {
+                if (--flight.users == 0) {
+                    if (pending[key] === flight) pending.remove(key)
+                    flight.data.cancel()
+                }
+            }
         }
     }
 }
@@ -83,7 +109,7 @@ private suspend fun decodePhoto(bytes: ByteArray, limit: Int): ImageBitmap? = de
             return@withContext null
         val options = BitmapFactory.Options().apply {
             inSampleSize = ImagePolicy.sampleSize(bounds.outWidth, bounds.outHeight, limit)
-            val pixelLimit = if (limit >= 2048) 6_000_000L else 1_000_000L
+            val pixelLimit = if (limit >= 1600) 6_000_000L else 1_000_000L
             while ((bounds.outWidth / inSampleSize).toLong() * (bounds.outHeight / inSampleSize) > pixelLimit)
                 inSampleSize *= 2
         }
@@ -92,7 +118,7 @@ private suspend fun decodePhoto(bytes: ByteArray, limit: Int): ImageBitmap? = de
 }
 
 /** Keep the preview outside the lazy row. An ACK or a new reply may dispose that row. */
-internal class PhotoViewer(val load: PhotoLoader) {
+internal class PhotoViewer(val load: PhotoLoader, private val canRequestOriginal: Boolean) {
     private data class Preview(val ids: List<String>, val clientId: String, val index: Int)
     private var preview by mutableStateOf<Preview?>(null)
 
@@ -108,6 +134,7 @@ internal class PhotoViewer(val load: PhotoLoader) {
         val scope = rememberCoroutineScope()
         var pendingSave by remember { mutableStateOf<ByteArray?>(null) }
         var saveHint by remember(opened) { mutableStateOf<String?>(null) }
+        var original by remember(opened) { mutableStateOf(false) }
         var saving by remember { mutableStateOf(false) }
         val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             val bytes = pendingSave
@@ -134,11 +161,17 @@ internal class PhotoViewer(val load: PhotoLoader) {
         Dialog(onDismissRequest = close,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-                key(opened) {
-                    PhotoTile(ids[opened], clientId, opened, load, Modifier.fillMaxSize(), full = true,
+                key(opened, original) {
+                    PhotoTile(ids[opened], clientId, opened, load, Modifier.fillMaxSize(), full = true, original = original,
                         onOpen = close)
                 }
                 Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canRequestOriginal) {
+                        TextButton({ original = !original },
+                            modifier = Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)) {
+                            Text(if (original) "返回预览" else "查看原图", color = Color.White)
+                        }
+                    }
                     IconButton({
                         if (saving) return@IconButton
                         saving = true
@@ -147,7 +180,7 @@ internal class PhotoViewer(val load: PhotoLoader) {
                         scope.launch {
                             saveHint = "正在准备保存…"
                             val bytes = try {
-                                load(clientId, targetIndex, targetId)
+                                load(clientId, targetIndex, targetId, 0)
                             } catch (e: CancellationException) {
                                 saving = false
                                 throw e
@@ -198,8 +231,8 @@ internal class PhotoViewer(val load: PhotoLoader) {
 }
 
 @Composable
-internal fun rememberPhotoViewer(load: PhotoLoader): PhotoViewer {
-    val viewer = remember(load) { PhotoViewer(load) }
+internal fun rememberPhotoViewer(load: PhotoLoader, canRequestOriginal: Boolean = false): PhotoViewer {
+    val viewer = remember(load, canRequestOriginal) { PhotoViewer(load, canRequestOriginal) }
     viewer.PreviewDialog()
     return viewer
 }
@@ -252,14 +285,17 @@ internal fun PhotoGallery(
 
 @Composable
 private fun PhotoTile(id: String, clientId: String, index: Int, load: PhotoLoader, modifier: Modifier,
-    full: Boolean = false, sent: Boolean = false, reply: Boolean = false, single: Boolean = false, onOpen: () -> Unit) {
+    full: Boolean = false, original: Boolean = false, sent: Boolean = false, reply: Boolean = false, single: Boolean = false, onOpen: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var bitmap by remember(id, clientId, index, load) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(id, clientId, index, load) { mutableStateOf(true) }
-    LaunchedEffect(id, clientId, index, load, attempt) {
+    LaunchedEffect(id, clientId, index, load, attempt, full, single) {
         loading = true
         try {
-            bitmap = load(clientId, index, id)?.let { decodePhoto(it, if (full) 2048 else if (reply && single) 1024 else if (single) 512 else 256) }
+            // Let quick flings dispose the tile before any remote work starts.
+            if (!full && !sent) delay(120)
+            val side = if (original) 0 else if (full) 1600 else if (single) 768 else 384
+            bitmap = load(clientId, index, id, side)?.let { decodePhoto(it, if (original) 2048 else side) }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { bitmap = null }
         finally { loading = false }
