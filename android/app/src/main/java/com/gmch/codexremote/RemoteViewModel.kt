@@ -103,7 +103,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val editors = CodexEditorStore(vault, java.io.File(app.noBackupFilesDir, "draft-photos"))
     private val windows = ConversationCache(app, vault)
     private var editorRead: Job? = null
-    private val submitting = mutableMapOf<OutgoingKey, String>()
     private val removingQueued = mutableSetOf<Pair<String, String>>()
     private val answering = mutableSetOf<Pair<Int, String>>()
     private fun address(id: String) = CodexEditorStore.Address(localKey("draft", id), localKey("pending", id))
@@ -125,8 +124,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var media: MediaLink? = null
     internal val supportsPreviews get() = media != null
     private val previews = com.gmch.codexremote.data.PreviewCache(java.io.File(app.cacheDir, "media-v1"), vault)
-    private var queueSummary = false
-    private var summaryJob: Job? = null
+    private val hostSync = com.gmch.codexremote.application.HostSync(viewModelScope, mutable, { rpc }) {
+        recoverCurrent(requestFreshRead = true)
+    }
     private var hostChunkedFiles = false
     private var hostCompactHistory = false
     // Only the debounce timer belongs to the screen. A queued disk write must survive
@@ -137,13 +137,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val dirtyDrafts = mutableMapOf<CodexEditorStore.Address, DraftWrite>()
     private var draftTimer: Job? = null
     private val draftWriter = CoroutineScope(Dispatchers.Main.immediate)
-    private var lastLiveEventAt = 0L
-    private var lastLiveEventThreadId = ""
     private val prefsDisk = Dispatchers.IO.limitedParallelism(1)
     // Locally-sent messages awaiting reconciliation, keyed by environment identity + session
     // so a profile switch or a conversation switch never leaks records across.
     private val outgoingLedger = OutgoingLedger(::publishOutgoing)
     private val outgoingBySession = outgoingLedger.records
+    private val receipts = com.gmch.codexremote.application.SubmissionReceipts(
+        mutable, workspace, editors, outgoingLedger, ::address, ::flushDraftNow, { editorRead?.join() })
+    private val submitting = receipts.submitting
     private val cache = ResumeCache(app, "codex")
     private val restoreJob: Job
     private var backgroundJob: Job? = null
@@ -152,7 +153,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var loadedPages = 1
     internal val recovery = SessionRecovery(viewModelScope)
     private val sync = CodexThreadSync(viewModelScope, mutable, workspace, recovery, outgoingLedger,
-        { rpc }, ::sessionClient, { epoch }, { selectionVersion }, ::acceptSettings, ::reconcilePending)
+        { rpc }, ::sessionClient, { epoch }, { selectionVersion }, ::acceptSettings, receipts::reconcile)
     private var reconnectJob: Job? = null
     private var reconnectAttempt = 0
     private var connectedAt = 0L
@@ -236,7 +237,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         if (!mutable.value.connected) { if (!manuallyDisconnected) connect(); return }
         if (alreadyVisible) return
         scheduleRefresh()
-        refreshBlocked()
+        hostSync.refresh()
         val interruptedAux = pausedAux.toSet(); pausedAux.clear()
         if ("aux:refreshModels" in interruptedAux) refreshModels()
         if ("aux:refreshQuota" in interruptedAux) refreshQuota()
@@ -245,7 +246,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // read/refresh must restart even when the background visit lasted one frame.
         if (mutable.value.recoveryPhase == RecoveryPhase.Ready && !mutable.value.historyCached &&
             mutable.value.selected?.runtime != "active" && System.currentTimeMillis() - backgroundAt < 5_000) {
-            mutable.value.selected?.let { checkLatestTurn(it); recoverReceipts(it.id) }
+            mutable.value.selected?.let { checkLatestTurn(it); recoverReceipts(it.id); if (mutable.value.useHost) sync.refreshQueue(it.id) }
             return
         }
         recoverCurrent()
@@ -331,11 +332,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         epoch++
         photoCache.cancelPending()
         media?.close(); media = null
-        queueSummary = false; summaryJob?.cancel(); summaryJob = null
+        hostSync.reset()
         hostChunkedFiles = false
         hostCompactHistory = false
-        lastLiveEventAt = 0L
-        lastLiveEventThreadId = ""
         inFlightAttachments.clear()
         workspace.disconnect()
         sync.reset()
@@ -347,7 +346,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         pauseRecovery(all = true)
         pausedAux.clear() // A new connection starts fresh global reads itself.
         modelsJob?.cancel(); quotaJob?.cancel(); quotaRefreshPending = false
-        watch?.cancel(); watch = null
         rpc?.close(); rpc = null
         val old = transport; transport = null
         if (old != null && retiringTransport == null) retiringTransport = old
@@ -460,22 +458,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var watch: Job? = null
-    private fun watchThread(id: String) {
-        watch?.cancel()
-        val connection = rpc ?: return
-        if (!mutable.value.useHost || !mutable.value.connected) return
-        watch = viewModelScope.launch {
-            try {
-                connection.call("session.follow", obj("threadId" to id), timeout = 8000)
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                if (rpc === connection && id.isNotBlank() && mutable.value.selected?.id == id)
-                    mutable.update { it.copy(error = "暂时收不到新消息，请刷新会话。") }
-            }
-        }
-    }
-
     fun connect() {
         reconnectAttempt = 0
         reconnectJob?.cancel(); reconnectJob = null
@@ -541,14 +523,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     val journal = journal()
                     mutable.update { it.copy(status = "核对上次上传") }
                     withTimeoutOrNull(6000) { journal.cleanup(connection) }
-                    queueSummary = mutable.value.useHost && initialized.optJSONObject("capabilities")?.optBoolean("blockedQueues") == true
+                    hostSync.supportsSummary = mutable.value.useHost && initialized.optJSONObject("capabilities")?.optBoolean("blockedQueues") == true
                     ensureActive()
                     if (epoch != generation) return@launch
                     connectedAt = System.currentTimeMillis()
                     mutable.update { it.copy(connected = true, historyCached = it.selected != null, status = "已连接", version = initialized.string("userAgent"),
                         documentUpload = media != null && initialized.optJSONObject("capabilities")?.optInt("documentUpload") == 1) }
-                    refreshBlocked()
-                    mutable.value.selected?.let { watchThread(it.id) }
+                    hostSync.refresh()
                     refreshModels(); refreshQuota()
                     recoverCurrent()
                     scheduleRefresh()
@@ -580,6 +561,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         if (!mutable.value.connected) { connect(); return }
+        hostSync.refresh(force = true)
         refreshModels(); refreshQuota()
         recoverCurrent(requestFreshRead = true)
     }
@@ -589,6 +571,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         if (!mutable.value.connected || mutable.value.selected != null) return false
         val generation = epoch
         val selection = selectionVersion
+        hostSync.refresh(force = true)
         refreshModels()
         refreshQuota()
         val read = recoverCurrent() ?: return false
@@ -836,8 +819,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun openThread(session: SessionInfo) {
         photoCache.cancelPending()
         flushDraft()
-        lastLiveEventAt = 0L
-        lastLiveEventThreadId = ""
         pauseRecovery()
         editorRead?.cancel()
         val selection = ++selectionVersion
@@ -865,7 +846,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 mutable.update { it.copy(items = cached.items, historyCached = true) }
         }
         if (mutable.value.connected) {
-            watchThread(session.id)
+            hostSync.follow(session.id)
             recoverCurrent()
         }
     }
@@ -923,13 +904,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun retryHistory() { recoverCurrent(requestFreshRead = true) }
+    fun retryHistory() {
+        hostSync.refresh()
+        recoverCurrent(requestFreshRead = true)
+    }
     fun back() {
         photoCache.cancelPending()
         flushDraft()
-        lastLiveEventAt = 0L
-        lastLiveEventThreadId = ""
-        watchThread("")
+        hostSync.follow("")
         pauseRecovery()
         selectionVersion++
         editorRead?.cancel()
@@ -956,8 +938,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val session = created.session.native
         photoCache.cancelPending()
         flushDraft()
-        lastLiveEventAt = 0L
-        lastLiveEventThreadId = ""
         pauseRecovery(); editorRead?.cancel(); selectionVersion++
         discardAttachmentDraft("新建会话")
         workspace.thread(session.id)
@@ -966,7 +946,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             historyCursor = null, draft = "", draftRevision = "", editorLoading = false, editorError = null, recoveredQueue = null, uncertain = null,
             diff = "", previousDiffs = emptyMap(), stopping = false, queueError = null, tab = 0, modelSettings = created.settings, settingsNotice = null,
             historyLoading = false, historyError = null, historyCached = false, sending = false, outgoing = emptyList()) }
-        watchThread(session.id)
+        hostSync.follow(session.id)
         loadSessions(false)
     }
     internal fun operations(session: SessionInfo): com.gmch.codexremote.engines.codex.ThreadOperations {
@@ -1346,7 +1326,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val sender = sessionClient(connection)
             val attachment = resumeSettings(selected.id, connection)
             val turnStamp = buffer.revision
-            val sent = request.send(sender, attachment,
+            val sent = request.send(sender.delivery(attachment),
                 {
                     if (generation != epoch || selection != selectionVersion || rpc !== connection) false
                     else {
@@ -1371,15 +1351,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     if (mutable.value.selected?.id == selected.id) mutable.update { it.copy(queue = buffer.queue) }
                 }
             }
-            // The receipt states what the server did with the submission, not that the model
-            // has read it; the bubble stays until history or the queue reconciles it by id.
-            val (settled, ack) = when (sent.delivery) {
-                ReceiptDelivery.Steered -> OutgoingState.ACCEPTED to "已插入"
-                ReceiptDelivery.Queued -> OutgoingState.QUEUED to "已排队"
-                ReceiptDelivery.Accepted -> OutgoingState.ACCEPTED to "已接收"
-            }
-            updateOutgoing(key, clientId) { it.copy(state = settled, receipt = ack) }
-            resolveSubmission(key, location, submission, delivered = true)
+            receipts.accept(key, location, submission, sent)
             writtenFiles.keys.removeAll(submission.attachmentIds)
         } catch (e: Exception) {
             if (request.definitelyUnsent(e)) {
@@ -1390,7 +1362,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     if (connection != null) viewModelScope.launch { uploadJournal.cleanup(connection, submission.attachmentIds) }
                 }
                 if (request.phase != CodexDispatch.Phase.Preparing) withContext(NonCancellable) {
-                    resolveSubmission(key, location, submission, delivered = false)
+                    receipts.resolve(key, location, submission, delivered = false)
                 }
                 updateOutgoing(key, clientId) { it.copy(state = OutgoingState.FAILED) }
             } else if (request.phase == CodexDispatch.Phase.Dispatched) markOutgoingUncertain(key, clientId)
@@ -1405,30 +1377,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (generation == epoch && mutable.value.selected?.id == selected.id && mutable.value.foreground) {
             recoverCurrent(requestFreshRead = true)
-        }
-    }
-
-    private suspend fun resolveSubmission(key: OutgoingKey, location: CodexEditorStore.Address,
-        submission: CodexSubmission, delivered: Boolean) {
-        // Ensure any draft typed during send() reaches disk before editors.resolve() checks ownsDraft.
-        if (mutable.value.selected?.id == key.sessionId) flushDraftNow()
-        val archived = editors.resolve(location, submission, delivered)
-        if (mutable.value.selected?.id == key.sessionId && mutable.value.editorLoading) editorRead?.join()
-        val released = delivered && submitting.remove(key, submission.clientId)
-        mutable.update { state ->
-            if (state.profile.identity != key.env) return@update state
-            if (state.selected?.id != key.sessionId) return@update if (key in submitting) state
-                else state.copy(pendingSessions = state.pendingSessions - key.sessionId)
-            if (state.uncertain?.string("clientId") != submission.clientId)
-                return@update if (released) state.copy(sending = false, uploadStatus = null) else state
-            val clear = delivered && submission.ownsDraft(state.draft, state.draftRevision)
-            state.copy(uncertain = null, pendingSessions = state.pendingSessions - key.sessionId,
-                recoveredQueue = if (archived) state.uncertain else state.recoveredQueue,
-                sending = if (released) false else state.sending, uploadStatus = if (released) null else state.uploadStatus,
-                attachmentsBusy = if (released && !submission.fromQueue && submission.attachmentIds.isNotEmpty()) false else state.attachmentsBusy,
-                draft = if (clear) "" else state.draft,
-                draftRevision = if (clear) "" else state.draftRevision,
-                attachments = if (delivered) submission.remaining(state.attachments) else state.attachments)
         }
     }
 
@@ -1453,21 +1401,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun recoverReceipts(id: String) = sync.recoverReceipts(id)
 
-    private suspend fun reconcilePending(id: String, confirmedIds: Set<String> = emptySet()) {
-        val state = mutable.value
-        if (state.selected?.id != id) return
-        val submission = state.uncertain?.let(CodexSubmission::restore) ?: return
-        if (submission.confirmed(timeline.values, state.queue, confirmedIds))
-            resolveSubmission(OutgoingKey(state.profile.identity, id), address(id), submission, delivered = true)
-    }
-
     fun clearUncertain(expected: String? = mutable.value.uncertain?.string("clientId")) = command {
         val state = mutable.value
         val id = state.selected?.id ?: return@command
         if (state.sending || expected != state.uncertain?.string("clientId")) return@command
         val submission = state.uncertain?.let(CodexSubmission::restore) ?: return@command
         val key = OutgoingKey(state.profile.identity, id)
-        resolveSubmission(key, address(id), submission, delivered = false)
+        receipts.resolve(key, address(id), submission, delivered = false)
         removeOutgoing(key, submission.clientId)
     }
 
@@ -1659,21 +1599,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun readPins(profile: ConnectionProfile): Set<String> =
         runCatching { JSONArray(vault.get("pins:${profile.identity}") ?: "[]").strings().toSet() }.getOrDefault(emptySet())
 
-    private fun refreshBlocked() {
-        if (!queueSummary || !mutable.value.connected) return
-        val connection = rpc ?: return
-        summaryJob?.cancel()
-        summaryJob = viewModelScope.launch {
-            delay(150)
-            try {
-                val ids = connection.call("host/blockedQueues", obj()).optJSONArray("threads").strings().toSet()
-                ensureActive()
-                if (connection === rpc) mutable.update { it.copy(blockedQueues = ids) }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Keep the last confirmed summary until the next refresh. */ }
-        }
-    }
-
     internal fun openAlert(target: TaskAlerts.Target) {
         val s = mutable.value
         if (!s.saved || s.profile.identity != target.profile) {
@@ -1816,21 +1741,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val method = message.string("method")
         val p = message.optJSONObject("params") ?: obj()
         val threadId = p.string("threadId")
-        val selected = mutable.value.selected
-        if (selected != null && threadId == selected.id && (method.startsWith("item/") || method.startsWith("turn/"))) {
-            lastLiveEventAt = System.currentTimeMillis()
-            lastLiveEventThreadId = threadId
-        }
-        if (method == "thread/queue/changed") refreshBlocked()
-        if (method == "host/changed" && mutable.value.useHost) {
-            if (selected?.id == threadId && mutable.value.foreground) {
-                val liveStreaming = selected.runtime == "active" &&
-                    lastLiveEventThreadId == threadId &&
-                    System.currentTimeMillis() - lastLiveEventAt < 8_000L
-                if (!liveStreaming) recoverCurrent(requestFreshRead = true)
-            }
-            return
-        }
+        hostSync.event(method, threadId, p.optLong("seq"))
+        if (method == "host/changed") return
         if (!mutable.value.foreground && (method == "turn/completed" || message.has("id") && threadId.isNotBlank()))
             runCatching { TaskAlerts.post(getApplication(), method != "turn/completed", mutable.value.profile.identity, threadId) }
         if (message.has("id")) {

@@ -113,7 +113,7 @@ internal fun CodexChat(state: UiState, vm: RemoteViewModel, rename: () -> Unit, 
             if (session.runtime == "active" && (state.draft.isNotBlank() || state.attachments.isNotEmpty())) {
                 ChatCircle(Icons.Outlined.StopCircle, "停止执行", state.connected && !state.stopping &&
                     !state.replacing && !state.historyCached && session.activeTurnId.isNotBlank(), stopCurrent)
-            } else VoiceButton(state, vm)
+            }
             ChatCircle(Icons.Outlined.EditNote, "新建对话", state.connected && !state.busy, create)
         }
         if (state.historyLoading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))

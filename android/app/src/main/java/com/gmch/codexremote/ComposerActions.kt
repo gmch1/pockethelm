@@ -1,11 +1,8 @@
 package com.gmch.codexremote
 
-import android.app.Activity
 import android.content.ContentResolver
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -149,25 +146,6 @@ internal fun ComposerActions(state: UiState, vm: RemoteViewModel, tools: () -> U
         IconButton({ browse = true }, enabled = editable && state.connected) {
             Icon(Icons.Outlined.AlternateEmail, "引用项目文件")
         }
-    }
-}
-
-@Composable
-internal fun VoiceButton(state: UiState, vm: RemoteViewModel) {
-    var speechOwner by rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    error?.let { AlertDialog(onDismissRequest = { error = null }, text = { Text(it) },
-        confirmButton = { TextButton({ error = null }) { Text("关闭") } }) }
-    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (speechOwner == vm.draftOwner() && result.resultCode == Activity.RESULT_OK && !text.isNullOrBlank())
-            vm.appendDraft(text)
-    }
-    ChatCircle(Icons.Outlined.MicNone, "语音输入", !state.editorLoading && state.editorError == null && !state.sending) {
-        speechOwner = vm.draftOwner()
-        try { speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(
-            RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)) }
-        catch (_: android.content.ActivityNotFoundException) { error = "系统未安装语音识别服务" }
     }
 }
 

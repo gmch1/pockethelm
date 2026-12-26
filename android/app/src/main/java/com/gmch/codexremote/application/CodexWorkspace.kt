@@ -234,6 +234,9 @@ internal class CodexConversation {
         if (raw.id.isBlank()) return
         if (raw.id !in backingItems) flushDeltas() else flushDelta(raw.id)
         val previous = backingItems[raw.id]
+        if (previous != null && previous.turnId == raw.turnId &&
+            previous.status in setOf("completed", "failed", "interrupted", "declined") &&
+            (raw.status.isBlank() || processStatusRunning(raw.status))) return
         val next = raw.copy(
             timestampMs = raw.timestampMs.takeIf { it > 0 } ?: previous?.timestampMs ?: 0,
             clientId = raw.clientId.ifBlank {

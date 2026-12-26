@@ -844,7 +844,7 @@ class RemoteSendRealtimeTest {
 
     @Test fun hostQueueVisibleWithoutAttachingDormantThread(): Unit = runBlocking {
         freshViewModel()
-        bridge.scripted["session.follow"] = { obj() }
+        bridge.scripted["session.follow"] = { obj("watching" to "s1") }
         bridge.scripted["thread/read"] = {
             obj("thread" to obj("id" to "s1","status" to obj("type" to "notLoaded")))
         }

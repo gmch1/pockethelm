@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,7 +16,10 @@ import (
 
 // Writes are serialized by the single database connection. No transaction
 // includes a network call. A lost reply leaves a durable, non-retryable claim.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db        *sql.DB
+	documents sync.RWMutex
+}
 
 func OpenStore(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
@@ -47,7 +51,7 @@ func OpenStore(path string) (*Store, error) {
 	// Migrate pre-existing databases safely.
 	_, _ = db.Exec(`ALTER TABLE inbox ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE receipts ADD COLUMN done_at INTEGER NOT NULL DEFAULT 0`)
-	store := &Store{db}
+	store := &Store{db: db}
 	store.Prune()
 	return store, nil
 }
@@ -123,6 +127,8 @@ func (s *Store) enqueue(p Object) (result Object, err error) {
 	if t == "" || c == "" || len(array(p["input"])) == 0 {
 		return nil, reject("请先输入消息或添加图片")
 	}
+	s.documents.RLock()
+	defer s.documents.RUnlock()
 	hash := signature("queue", p)
 	err = s.change(func(tx *sql.Tx) error {
 		var direct bool
@@ -152,6 +158,9 @@ func (s *Store) enqueue(p Object) (result Object, err error) {
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
+		if !checkDocuments(p, false) {
+			return reject("引用文件不可用，请重新上传")
+		}
 		var n int
 		if e = tx.QueryRow("SELECT count(*) FROM inbox WHERE thread=? AND state!='done'", t).Scan(&n); e != nil {
 			return e
@@ -168,7 +177,7 @@ func (s *Store) enqueue(p Object) (result Object, err error) {
 }
 
 func (s *Store) pendingThreads() ([]string, error) {
-	return s.threads("SELECT DISTINCT thread FROM inbox WHERE state IN ('waiting','unknown')")
+	return s.threads("SELECT DISTINCT thread FROM inbox WHERE state IN ('waiting','unknown','dispatching')")
 }
 func (s *Store) threads(query string) ([]string, error) {
 	rows, err := s.db.Query(query)
@@ -189,6 +198,10 @@ func (s *Store) threads(query string) ([]string, error) {
 
 func (s *Store) mutate(method string, p Object) (out Object, err error) {
 	t := str(p["threadId"])
+	if method == "thread/queue/update" {
+		s.documents.RLock()
+		defer s.documents.RUnlock()
+	}
 	err = s.change(func(tx *sql.Tx) error {
 		rows, e := load(tx, t)
 		if e != nil {
@@ -237,6 +250,9 @@ func (s *Store) mutate(method string, p Object) (out Object, err error) {
 			case "thread/queue/update":
 				if len(array(p["input"])) == 0 {
 					return reject("请先输入消息")
+				}
+				if !checkDocuments(p, false) {
+					return reject("引用文件不可用，请重新上传")
 				}
 				row.payload["input"] = p["input"]
 				row.rev++

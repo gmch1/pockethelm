@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"hash/fnv"
 	"io"
 	"log"
 	"net"
@@ -76,7 +75,8 @@ type Server struct {
 	answering    map[string]bool
 	heads        map[string]headState
 	threadEpoch  map[string]uint64
-	locks        [64]sync.Mutex
+	locks        threadLocks
+	settlements  sync.Map // thread ID -> settlement; at most one in flight per thread
 	active       map[string]bool
 }
 
@@ -90,95 +90,6 @@ func New(db *Store, engine Engine) *Server {
 		heads:       map[string]headState{},
 		threadEpoch: map[string]uint64{},
 		active:      map[string]bool{},
-	}
-}
-
-type peer struct {
-	conn net.Conn
-	resp chan []byte
-	out  chan []byte
-	done chan struct{}
-	once sync.Once
-}
-
-func (c *peer) close() { c.once.Do(func() { close(c.done); c.conn.Close() }) }
-
-func (c *peer) pushResp(msg Object) {
-	b := encode(msg)
-	if len(b) > MaxFrame {
-		c.close()
-		return
-	}
-	frame := append(b, '\n')
-	select {
-	case c.resp <- frame:
-	case <-c.done:
-	default:
-		timer := time.NewTimer(5 * time.Second)
-		defer timer.Stop()
-		select {
-		case c.resp <- frame:
-		case <-c.done:
-		case <-timer.C:
-			c.close()
-		}
-	}
-}
-
-func (c *peer) pushRawEvent(frame []byte, droppable bool) {
-	if len(frame)-1 > MaxFrame {
-		c.close()
-		return
-	}
-	select {
-	case c.out <- frame:
-	case <-c.done:
-	default:
-		if !droppable {
-			c.close()
-		}
-	}
-}
-
-func (c *peer) writeFrame(data []byte) error {
-	timeout := 15 * time.Second
-	if scaled := time.Duration(len(data)/(32*1024)) * time.Second; scaled > timeout {
-		timeout = scaled
-	}
-	if timeout > 90*time.Second {
-		timeout = 90 * time.Second
-	}
-	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
-	_, err := c.conn.Write(data)
-	return err
-}
-
-func (c *peer) write() {
-	defer c.close()
-	for {
-		// Always prioritize RPC responses over streaming notifications.
-		select {
-		case <-c.done:
-			return
-		case data := <-c.resp:
-			if c.writeFrame(data) != nil {
-				return
-			}
-			continue
-		default:
-		}
-		select {
-		case <-c.done:
-			return
-		case data := <-c.resp:
-			if c.writeFrame(data) != nil {
-				return
-			}
-		case data := <-c.out:
-			if c.writeFrame(data) != nil {
-				return
-			}
-		}
 	}
 }
 
@@ -243,7 +154,6 @@ func (s *Server) Notify(msg Object) {
 	}
 	raw := append(encode(msg), '\n')
 	itemScoped := !isRequest && threadId != "" && strings.HasPrefix(method, "item/")
-	droppable := itemScoped && (strings.HasSuffix(method, "/delta") || strings.HasSuffix(method, "Delta") || strings.HasSuffix(method, "/progress"))
 
 	// Encode outside s.mu, but perform non-blocking enqueue under s.mu so causal
 	// order (e.g. request before serverRequest/resolved) is strictly preserved.
@@ -285,7 +195,7 @@ func (s *Server) Notify(msg Object) {
 		if itemScoped && st.followed && st.thread != threadId {
 			continue
 		}
-		c.pushRawEvent(raw, droppable)
+		c.pushRawEvent(raw)
 	}
 	s.mu.Unlock()
 }
@@ -320,7 +230,7 @@ func (s *Server) answer(msg Object) {
 }
 
 func (s *Server) Serve(ctx context.Context, conn net.Conn) {
-	c := &peer{conn: conn, resp: make(chan []byte, 64), out: make(chan []byte, 256), done: make(chan struct{})}
+	c := newPeer(conn)
 	defer func() { s.mu.Lock(); delete(s.peers, c); s.mu.Unlock(); c.close() }()
 	go c.write()
 	go func() {
@@ -359,7 +269,7 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			s.peers[c] = &peerState{}
 			for _, k := range s.pendingOrder {
 				if r := s.pending[k]; r != nil {
-					c.pushRawEvent(append(encode(r), '\n'), false)
+					c.pushRawEvent(append(encode(r), '\n'))
 				}
 			}
 			s.mu.Unlock()
@@ -411,15 +321,19 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			// Once received a write must not be cancelled by a phone disconnect.
 			call, cancel := context.WithTimeout(ctx, 50*time.Second)
 			defer cancel()
+			respond := c.pushResp
+			if method == "thread/items/list" {
+				call, respond = c.orderedReply(call)
+			}
 			result, err := s.route(call, method, p)
 			if err != nil {
 				var refused *Rejection
 				if errors.As(err, &refused) {
-					c.pushResp(Object{"id": id, "error": refused})
+					respond(Object{"id": id, "error": refused})
 					return
 				}
 				if readOnlyMethods[method] {
-					c.pushResp(Object{"id": id, "error": &Rejection{Code: -32000, Message: err.Error()}})
+					respond(Object{"id": id, "error": &Rejection{Code: -32000, Message: err.Error()}})
 					return
 				}
 				// Native clients distinguish a definite rejection from an unknown write
@@ -430,20 +344,13 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn) {
 			if result == nil {
 				result = Object{}
 			}
-			c.pushResp(Object{"id": id, "result": result})
+			respond(Object{"id": id, "result": result})
 		}()
 	}
 }
 
 func (s *Server) queueChanged(t string) {
 	s.Notify(Object{"method": "thread/queue/changed", "params": Object{"threadId": t}})
-}
-func (s *Server) lock(t string) func() {
-	h := fnv.New32a()
-	h.Write([]byte(t))
-	l := &s.locks[h.Sum32()%uint32(len(s.locks))]
-	l.Lock()
-	return l.Unlock
 }
 
 var managedUploadRe = regexp.MustCompile(`^/tmp/pockethelm-img-[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp)$`)
@@ -710,7 +617,10 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 	default:
 		return nil, reject("开发机暂不支持此操作")
 	}
-	unlock := s.lock(t)
+	unlock, lockErr := s.locks.acquire(ctx, t)
+	if lockErr != nil {
+		return nil, reject("请求已过期，未执行")
+	}
 	defer unlock()
 	s.bumpThreadEpoch(t)
 	switch m {
@@ -734,7 +644,12 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 			return nil, err
 		}
 		defer s.queueChanged(t)
-		result, err := s.engine.Call(ctx, m, p)
+		var result Object
+		if ctx.Err() != nil {
+			err = reject("停止请求已过期，未执行")
+		} else {
+			result, err = s.engine.Call(ctx, m, p)
+		}
 		var refused *Rejection
 		if errors.As(err, &refused) {
 			if restoreErr := s.db.restoreWaiting(paused); restoreErr != nil {
@@ -747,6 +662,9 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 			return nil, reject("任务已结束，消息没有发出。")
 		}
 		return s.db.once(m, p, func() (Object, error) {
+			if !s.db.renewDocuments(p) {
+				return nil, reject("引用文件不可用，请重新上传")
+			}
 			if m == "turn/start" {
 				rows, err := load(s.db.db, t)
 				if err != nil {
@@ -779,249 +697,5 @@ func (s *Server) route(ctx context.Context, m string, p Object) (Object, error) 
 			s.queueChanged(t)
 		}
 		return result, err
-	}
-}
-
-// Older engines may acknowledge a duplicate using only the queue ID.
-// A supplied object must identify this message and agree with the outer ID.
-func matchesQueueReceipt(result Object, client string) bool {
-	outer, hasOuter := result["queuedSubmissionId"]
-	raw, hasRow := result["queuedSubmission"]
-	if !hasRow {
-		return strings.TrimSpace(str(outer)) != ""
-	}
-	row := object(raw)
-	id := str(row["id"])
-	return strings.TrimSpace(id) != "" && str(row["clientUserMessageId"]) == client &&
-		(!hasOuter || outer == id)
-}
-
-func (s *Server) dispatch(ctx context.Context, t string, p Object) (Object, error) {
-	row, err := s.db.claim(t, p)
-	if err != nil {
-		return nil, err
-	}
-	s.queueChanged(t)
-	method := "thread/queue/add"
-	args := row.payload
-	if p != nil {
-		method = "turn/steer"
-		args = Object{"threadId": t, "input": row.payload["input"], "clientUserMessageId": row.client, "expectedTurnId": p["expectedTurnId"]}
-	}
-	result, err := s.engine.Call(ctx, method, args)
-	next := "unknown"
-	if err == nil {
-		if p != nil && str(result["turnId"]) == str(p["expectedTurnId"]) ||
-			p == nil && matchesQueueReceipt(result, row.client) {
-			next = "done"
-		} else {
-			err = errLost
-		}
-	} else {
-		var refused *Rejection
-		if errors.As(err, &refused) {
-			next = "paused"
-		}
-	}
-	if e := finish(s.db.db, row.id, "dispatching", next); e != nil {
-		return nil, e
-	}
-	s.queueChanged(t)
-	return result, err
-}
-
-func (s *Server) confirmUncertain(ctx context.Context, t string, head Object, uncertain []entry) map[string]bool {
-	needed := map[string]bool{}
-	for _, row := range uncertain {
-		needed[row.client] = true
-	}
-	confirmed := map[string]bool{}
-	collectItems := func(page Object) {
-		for _, v := range array(page["data"]) {
-			item := object(object(v)["item"])
-			if str(item["type"]) == "userMessage" {
-				if cid := str(item["clientId"]); needed[cid] {
-					confirmed[cid] = true
-				}
-			}
-		}
-	}
-	collectItems(head)
-	if len(confirmed) < len(needed) {
-		if queue, e := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 100}); e == nil {
-			for _, v := range array(queue["data"]) {
-				if cid := str(object(v)["clientUserMessageId"]); needed[cid] {
-					confirmed[cid] = true
-				}
-			}
-		}
-	}
-	// If fast replies pushed the user message past the latest 8 items, scan up to 4 pages.
-	cursor := str(head["nextCursor"])
-	seenCursors := map[string]bool{}
-	for page := 0; page < 4 && len(confirmed) < len(needed) && cursor != "" && !seenCursors[cursor] && ctx.Err() == nil; page++ {
-		seenCursors[cursor] = true
-		nextPage, err := s.engine.Call(ctx, "thread/items/list", Object{"threadId": t, "limit": 100, "sortDirection": "desc", "cursor": cursor})
-		if err != nil {
-			break
-		}
-		collectItems(nextPage)
-		cursor = str(nextPage["nextCursor"])
-	}
-	return confirmed
-}
-
-func (s *Server) poll(ctx context.Context, t string, watch bool) {
-	// Never block an interactive write behind a read-only refresh or status probes.
-	rows, err := load(s.db.db, t)
-	if err != nil {
-		return
-	}
-	var uncertain []entry
-	for _, row := range rows {
-		if row.state == "unknown" {
-			uncertain = append(uncertain, row)
-		}
-	}
-	var head Object
-	if watch || len(uncertain) > 0 {
-		head, err = s.engine.Call(ctx, "thread/items/list", Object{"threadId": t, "limit": 8, "sortDirection": "desc"})
-		if err == nil {
-			head = stripListMedia(head)
-		}
-		if err == nil && watch {
-			seq, changed := s.observeHead(t, Object{"data": head["data"]})
-			if changed {
-				s.Notify(Object{"method": "host/changed", "params": Object{"threadId": t, "seq": seq}})
-			}
-		}
-	}
-	if len(rows) == 0 || ctx.Err() != nil {
-		return
-	}
-	if len(uncertain) > 0 {
-		confirmed := s.confirmUncertain(ctx, t, head, uncertain)
-		if len(confirmed) == 0 || ctx.Err() != nil {
-			return
-		}
-		unlock := s.lock(t)
-		defer unlock()
-		for _, row := range uncertain {
-			if confirmed[row.client] && finish(s.db.db, row.id, "unknown", "done") == nil {
-				s.queueChanged(t)
-			}
-		}
-		return
-	}
-	if rows[0].state != "waiting" {
-		return
-	}
-	firstId := rows[0].id
-	epochBefore := s.getThreadEpoch(t)
-	// Run read-only thread/queue probes outside s.lock(t) so user interrupt/steer are never blocked.
-	meta, err := s.engine.Call(ctx, "thread/read", Object{"threadId": t, "includeTurns": false})
-	if err != nil {
-		return
-	}
-	thread := object(meta["thread"])
-	if str(thread["id"]) != t || thread["archived"] == true {
-		return
-	}
-	status := str(object(thread["status"])["type"])
-	if status != "idle" && status != "notLoaded" {
-		return
-	}
-	if status == "idle" {
-		q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
-		external, valid := q["data"].([]any)
-		if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
-			return
-		}
-	}
-	unlock := s.lock(t)
-	defer unlock()
-	if ctx.Err() != nil || s.getThreadEpoch(t) != epochBefore {
-		return
-	}
-	fresh, err := load(s.db.db, t)
-	if err != nil || len(fresh) == 0 || fresh[0].id != firstId || fresh[0].state != "waiting" {
-		return
-	}
-	if status == "notLoaded" {
-		meta, err = s.engine.Call(ctx, "thread/resume", Object{"threadId": t, "excludeTurns": true})
-		if err != nil {
-			return
-		}
-		thread = object(meta["thread"])
-		if str(thread["id"]) != t || thread["archived"] == true || str(object(thread["status"])["type"]) != "idle" {
-			return
-		}
-		q, err := s.engine.Call(ctx, "thread/queue/list", Object{"threadId": t, "limit": 1})
-		external, valid := q["data"].([]any)
-		if err != nil || !valid || len(external) != 0 || str(q["nextCursor"]) != "" || ctx.Err() != nil {
-			return
-		}
-	}
-	_, _ = s.dispatch(ctx, t, nil)
-}
-
-func (s *Server) bumpThreadEpoch(t string) {
-	s.mu.Lock()
-	s.threadEpoch[t]++
-	s.mu.Unlock()
-}
-
-func (s *Server) getThreadEpoch(t string) uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.threadEpoch[t]
-}
-
-// Watch the tail, not only the turn ID. A dropped final delta can otherwise
-// leave an unchanged turn permanently stale. No phone is needed to drain queues.
-func (s *Server) Work(ctx context.Context) {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-	ticks := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		ticks++
-		if ticks%200 == 0 {
-			s.db.Prune()
-			pruneDocuments()
-		}
-		queued, err := s.db.pendingThreads()
-		if err != nil {
-			continue
-		}
-		targets := map[string]bool{}
-		for _, t := range queued {
-			targets[t] = false
-		}
-		s.mu.Lock()
-		for _, st := range s.peers {
-			if st.thread != "" {
-				targets[st.thread] = true
-			}
-		}
-		for t, watch := range targets {
-			if s.active[t] || len(s.active) >= 12 {
-				continue
-			}
-			s.active[t] = true
-			go func() {
-				deadline, cancel := context.WithTimeout(ctx, 15*time.Second)
-				defer cancel()
-				s.poll(deadline, t, watch)
-				s.mu.Lock()
-				delete(s.active, t)
-				s.mu.Unlock()
-			}()
-		}
-		s.mu.Unlock()
 	}
 }

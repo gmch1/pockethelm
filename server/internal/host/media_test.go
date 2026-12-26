@@ -187,7 +187,8 @@ func TestDocumentIsolation(t *testing.T) {
 	}
 	old := time.Now().Add(-25 * time.Hour)
 	os.Chtimes(string(path), old, old)
-	pruneDocuments()
+	s, _ := prepare(t)
+	s.db.pruneDocuments()
 	if _, e = os.Stat(string(path)); !os.IsNotExist(e) {
 		t.Fatal("expired file retained")
 	}

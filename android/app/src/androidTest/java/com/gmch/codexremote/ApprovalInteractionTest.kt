@@ -303,6 +303,10 @@ class ApprovalInteractionTest {
         val a = QueuedMessage("q", "c", "original", hostRevision = 1, hostState = "paused")
         val later = (2..3).map { QueuedMessage("q$it", "c$it", "later$it", hostRevision = 1, hostState = "waiting") }
         codexState.value = codexState.value.copy(useHost = true, queue = listOf(a) + later, draft = "long draft")
+        codexBridge.scripted["session.follow"] = { request ->
+            assertEquals("s1", request.getJSONObject("params").getString("threadId"))
+            obj("watching" to "s1")
+        }
         codexBridge.scripted["thread/queue/list"] = { obj("data" to JSONArray()) }
         // Disappeared rows trigger the normal, read-only history reconciliation.
         codexBridge.scripted["thread/read"] = {
@@ -372,6 +376,7 @@ class ApprovalInteractionTest {
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
             reviewAwait { reviewNodes().any { it.text?.toString() == "插话" } }
             assertTrue(codexState.value.preferQueue)
+            assertTrue(reviewNodes().any { it.contentDescription?.toString() == "停止执行" })
             assertEquals("keep", codexState.value.draft)
             assertFalse(codexState.value.sending)
             reviewClick("0/1 项")
@@ -389,7 +394,8 @@ class ApprovalInteractionTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { it.setContent { PocketHelmTheme { RemoteApp(codex) } } }
             reviewAwait { reviewNodes().any { it.contentDescription?.toString() == "附件与快捷命令" } }
-            assertEquals(1, reviewNodes().count { it.contentDescription?.toString() == "语音输入" })
+            assertFalse(reviewNodes().any { it.contentDescription?.toString() == "语音输入" })
+            assertTrue(reviewNodes().any { it.contentDescription?.toString() == "新建对话" })
             var button = reviewNodes().first { it.contentDescription?.toString() == "附件与快捷命令" }
             while (!button.isClickable && button.parent != null) button = button.parent
             assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))

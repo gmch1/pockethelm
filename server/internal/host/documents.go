@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -13,7 +14,6 @@ import (
 
 // A phone supplies a display name only. Never accept an upload destination.
 var documentName = regexp.MustCompile(`^[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,95}$`)
-var storedDocument = regexp.MustCompile(`^[a-f0-9-]{36}_[\p{L}\p{N}_.-]+$`)
 
 func documentDir() (string, error) {
 	home, e := os.UserCacheDir()
@@ -58,7 +58,65 @@ func receiveDocument(in io.Reader, req mediaRequest) ([]byte, error) {
 	return []byte(path), nil
 }
 
-func pruneDocuments() {
+// The mobile composer embeds @<absolute managed path> in text. Keep the
+// existing wire format and derive references from durable rows, including old ones.
+var managedName = regexp.MustCompile(`^[a-f0-9-]{36}_[\p{L}\p{N}_.-]+`)
+var storedDocument = regexp.MustCompile(managedName.String() + "$")
+
+func documentRefs(dir string, msg Object) map[string]bool {
+	refs := map[string]bool{}
+	for _, v := range array(msg["input"]) {
+		parts := strings.Split(str(object(v)["text"]), "@"+dir+"/")
+		for _, part := range parts[1:] {
+			if name := managedName.FindString(part); name != "" {
+				refs[name] = true
+			}
+		}
+	}
+	return refs
+}
+
+// Give the native queue a full retention interval after handoff.
+func (s *Store) renewDocuments(msg Object) bool {
+	s.documents.Lock()
+	defer s.documents.Unlock()
+	return checkDocuments(msg, true)
+}
+
+// The caller holds the document lock until the database commit or handoff check.
+func checkDocuments(msg Object, renew bool) bool {
+	dir, err := documentDir()
+	if err != nil {
+		for _, v := range array(msg["input"]) {
+			if strings.Contains(str(object(v)["text"]), "/pockethelm/incoming/") {
+				return false
+			}
+		}
+		return true
+	}
+	refs := documentRefs(dir, msg)
+	if len(refs) == 0 {
+		return true
+	}
+	if info, e := os.Lstat(dir); e != nil || !info.IsDir() {
+		return false
+	}
+	now := time.Now()
+	for name := range refs {
+		path := filepath.Join(dir, name)
+		if info, e := os.Lstat(path); e != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		if renew && os.Chtimes(path, now, now) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) pruneDocuments() {
+	s.documents.Lock()
+	defer s.documents.Unlock()
 	dir, e := documentDir()
 	if e != nil {
 		return
@@ -67,9 +125,34 @@ func pruneDocuments() {
 	if e != nil || !info.IsDir() {
 		return
 	}
-	entries, _ := os.ReadDir(dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	rows, err := s.db.Query("SELECT payload FROM inbox WHERE state!='done'")
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	keep := map[string]bool{}
+	for rows.Next() {
+		var raw []byte
+		if rows.Scan(&raw) != nil {
+			return
+		}
+		msg, e := decode(raw)
+		if e != nil {
+			return
+		}
+		for name := range documentRefs(dir, msg) {
+			keep[name] = true
+		}
+	}
+	if rows.Err() != nil {
+		return
+	}
 	for _, file := range entries {
-		if !storedDocument.MatchString(file.Name()) {
+		if keep[file.Name()] || !storedDocument.MatchString(file.Name()) {
 			continue
 		}
 		if info, e := file.Info(); e == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 24*time.Hour {

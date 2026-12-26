@@ -1,6 +1,7 @@
 package com.gmch.codexremote.engines.codex
 
 import com.gmch.codexremote.*
+import com.gmch.codexremote.application.PreparedDelivery
 import com.gmch.codexremote.engines.contract.*
 import com.gmch.codexremote.engines.engineItem
 import com.gmch.codexremote.transport.RpcEndpoint
@@ -552,15 +553,32 @@ internal class CodexEngineClient(val origin: EngineOrigin, private val rpc: RpcE
         return path
     }
 
+    private fun validateAttachment(attached: CodexAttachment, intent: MessageDelivery, turn: String): SessionInfo {
+        val ref = attached.session
+        require(attached.owner === rpc && ref.origin == origin)
+        val metadata = SessionInfo.parse(attached.response.getJSONObject("thread"))
+        require(metadata.id == ref.nativeId) { "恢复目标与发送会话不一致" }
+        if (attached.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
+        validateCodexIntent(intent, metadata, turn)
+        return metadata
+    }
+
+    fun delivery(attached: CodexAttachment): PreparedDelivery = object : PreparedDelivery {
+        override val ref = attached.session
+        override fun validate(intent: MessageDelivery, turn: String) {
+            validateAttachment(attached, intent, turn)
+        }
+        override suspend fun upload(image: ChatAttachment) = this@CodexEngineClient.upload(image)
+        override suspend fun submit(message: EngineMessage, beforeDispatch: suspend () -> Unit) =
+            sendAttached(message, attached, beforeDispatch)
+    }
+
     suspend fun sendAttached(message: EngineMessage, attached: CodexAttachment, beforeDispatch: suspend () -> Unit): EngineReceipt {
         validateTarget(message.session, null); checkChoice(message.choice)
         require(attached.owner === rpc && attached.session == message.session) { "会话连接已变化，请重新准备发送" }
         require(message.commandId.isNotBlank() && (message.text.isNotBlank() || message.attachments.isNotEmpty())) { "请输入消息或添加图片" }
-        val metadata = SessionInfo.parse(attached.response.getJSONObject("thread"))
-        require(metadata.id == message.session.nativeId) { "恢复目标与发送会话不一致" }
-        if (attached.unmaterialized) check(metadata.runtime == "idle") { "会话正在初始化，请稍后刷新再发送；草稿已保留" }
+        val metadata = validateAttachment(attached, message.delivery, message.expectedRunId)
         val steering = message.delivery == MessageDelivery.Steer
-        validateCodexIntent(message.delivery, metadata, message.expectedRunId)
         val paths = message.attachments.map {
             require(it.session == message.session && it.reference.matches(Regex("/tmp/pockethelm-img-[A-Za-z0-9_-]+\\.jpg"))) { "图片引用不属于当前会话" }
             it.reference

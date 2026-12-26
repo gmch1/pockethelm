@@ -72,7 +72,7 @@ type Codex struct {
 	mu      sync.Mutex
 	writes  sync.Mutex
 	next    atomic.Uint64
-	waiting map[string]chan Object
+	waiting map[string]pendingCall
 	done    chan struct{}
 }
 
@@ -110,7 +110,7 @@ func OpenCodex(ctx context.Context, bin string) (*Codex, error) {
 		return nil, err
 	}
 	ws.SetReadLimit(MaxEngineFrame)
-	c := &Codex{socket: ws, waiting: map[string]chan Object{}, done: make(chan struct{})}
+	c := &Codex{socket: ws, waiting: map[string]pendingCall{}, done: make(chan struct{})}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -146,33 +146,55 @@ func (c *Codex) Run(notify func(Object)) {
 		}
 		id := str(msg["id"])
 		c.mu.Lock()
-		ch := c.waiting[id]
+		pending := c.waiting[id]
 		c.mu.Unlock()
-		if ch != nil {
+		if pending.reply != nil {
+			if pending.reserve != nil {
+				pending.reserve()
+			}
 			select {
-			case ch <- msg:
+			case pending.reply <- msg:
 			default:
 			}
 		}
 	}
 }
-func (c *Codex) Respond(msg Object) error {
+
+type pendingCall struct {
+	reply   chan Object
+	reserve func()
+}
+
+func (c *Codex) Respond(msg Object) error { return c.write(context.Background(), msg) }
+func (c *Codex) write(ctx context.Context, msg Object) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
-	c.socket.SetWriteDeadline(time.Now().Add(20 * time.Second))
+	if ctx.Err() != nil {
+		return reject("请求已过期，未发出")
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	c.socket.SetWriteDeadline(deadline)
 	return c.socket.WriteJSON(msg)
 }
 func (c *Codex) Call(ctx context.Context, method string, params Object) (Object, error) {
 	id := fmt.Sprintf("host-%d", c.next.Add(1))
 	ch := make(chan Object, 1)
 	c.mu.Lock()
-	c.waiting[id] = ch
+	reserve, _ := ctx.Value(reserveKey{}).(func())
+	c.waiting[id] = pendingCall{ch, reserve}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.waiting, id); c.mu.Unlock() }()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, reject("请求已过期，未发出")
 	}
-	if err := c.Respond(Object{"id": id, "method": method, "params": params}); err != nil {
+	if err := c.write(ctx, Object{"id": id, "method": method, "params": params}); err != nil {
+		var refused *Rejection
+		if errors.As(err, &refused) {
+			return nil, err
+		}
 		return nil, errLost
 	}
 	select {
