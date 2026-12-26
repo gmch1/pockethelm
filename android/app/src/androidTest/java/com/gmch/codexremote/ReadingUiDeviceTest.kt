@@ -240,30 +240,23 @@ class ReadingUiDeviceTest {
         }
     }
 
-    @Test fun retiredEngineSelectionOpensCodexAndCanSwitchToDeepSeek() {
+    @Test fun retiredDshSelectionOpensCodexWithoutSwitcher() {
         val fixture = TestPrefsApp(java.util.UUID.randomUUID().toString()).apply { attach(instrumentation.targetContext) }
         val vault = Vault(fixture)
-        vault.put("ui:engine", "zcode")
+        vault.put("ui:engine", "dsh")
         var cancelModels = {}
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { activity ->
                     val codex = RemoteViewModel(fixture)
-                    val dsh = DshViewModel(fixture)
-                    cancelModels = { codex.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
+                    cancelModels = { codex.viewModelScope.cancel() }
                     codex.tab(0)
-                    activity.setContent { PocketHelmTheme { EngineApp(codex, dsh) } }
+                    activity.setContent { PocketHelmTheme { EngineApp(codex) } }
                 }
-                await { tabSelected("Codex") }
-                assertTrue(matching("ZCode").isEmpty())
-                click("DeepSeek · 实验")
-                await { tabSelected("DeepSeek · 实验") }
-                assertEquals("dsh", vault.get("ui:engine"))
-                assertTrue(matching("旧版").isEmpty())
-                assertTrue(matching("切换到内嵌网页").isEmpty())
-                click("Codex")
-                await { tabSelected("Codex") }
-                assertEquals("codex", vault.get("ui:engine"))
+                await { matching("Codex").isNotEmpty() && matching("新建会话").isNotEmpty() }
+                assertFalse(tabSelected("Codex"))
+                assertTrue(matching("DeepSeek").isEmpty())
+                assertTrue(matching("内嵌网页").isEmpty())
             }
         } finally {
             instrumentation.runOnMainSync { cancelModels() }
@@ -283,9 +276,9 @@ class ReadingUiDeviceTest {
             scenario.onActivity { activity -> activity.setContent {
                 PocketHelmTheme {
                     var engine by remember { mutableStateOf("codex") }
-                    CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("codex", "Codex"), EngineDescriptor("dsh", "DeepSeek · 实验"))) {
+                    CompositionLocalProvider(LocalEngineDescriptors provides listOf(EngineDescriptor("codex", "Codex"), EngineDescriptor("sample", "示例引擎"))) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                        WorkspaceListPage(engine, { require(it in setOf("codex", "dsh")); engine = it },
+                        WorkspaceListPage(engine, { require(it in setOf("codex", "sample")); engine = it },
                             data, connected = true, busy = false, canCreate = true, canOpen = true,
                             open = {}, create = {}, reconnect = {}, refresh = { true }, addProject = { added.set(true) },
                             error = null, dismissError = {}, detail = { _, _ -> }, selectTab = {})
@@ -301,9 +294,9 @@ class ReadingUiDeviceTest {
             await { matching("测试会话34").isNotEmpty() && matching("测试会话33").isEmpty() }
             click("全部")
             await { matching("35 个会话").isNotEmpty() && matching("测试会话33").isNotEmpty() }
-            assertTrue(tabSelected("Codex")); assertFalse(tabSelected("DeepSeek · 实验"))
-            click("DeepSeek · 实验")
-            await { tabSelected("DeepSeek · 实验") }; assertFalse(tabSelected("Codex"))
+            assertTrue(tabSelected("Codex")); assertFalse(tabSelected("示例引擎"))
+            click("示例引擎")
+            await { tabSelected("示例引擎") }; assertFalse(tabSelected("Codex"))
             fun scroll(): Boolean {
                 val scroller = nodes().lastOrNull { node -> node.isVisibleToUser && node.isScrollable &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }

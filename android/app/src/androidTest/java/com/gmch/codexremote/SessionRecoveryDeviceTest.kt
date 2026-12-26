@@ -253,18 +253,14 @@ class SessionRecoveryDeviceTest {
     @Test fun explicitDisconnectDoesNotReconnectOnForeground(): Unit = runBlocking {
         val app = TestPrefsApp(UUID.randomUUID().toString()).also { it.attach(instrumentation.targetContext) }
         lateinit var c: RemoteViewModel
-        lateinit var d: DshViewModel
         instrumentation.runOnMainSync {
-            c = RemoteViewModel(app); d = DshViewModel(app)
+            c = RemoteViewModel(app)
             state<UiState>(c).value = UiState(saved = true, connected = true)
-            state<DshState>(d).value = DshState(connected = true)
-            DshViewModel::class.java.getDeclaredField("active").apply { isAccessible = true }.set(d, true)
-            c.disconnectManually(); d.disconnectManually()
-            c.foreground(); d.foreground()
-            assertFalse(c.state.value.connected); assertFalse(d.state.value.connected)
+            c.disconnectManually()
+            c.foreground()
+            assertFalse(c.state.value.connected)
             assertNull(RemoteViewModel::class.java.getDeclaredField("connectionJob").apply { isAccessible = true }.get(c))
-            assertNull(DshViewModel::class.java.getDeclaredField("job").apply { isAccessible = true }.get(d))
-            c.viewModelScope.cancel(); d.viewModelScope.cancel()
+            c.viewModelScope.cancel()
         }
         instrumentation.targetContext.deleteSharedPreferences("pockethelm_test_${app.namespace}-vault")
         app.prefsContext.noBackupFilesDir.deleteRecursively()

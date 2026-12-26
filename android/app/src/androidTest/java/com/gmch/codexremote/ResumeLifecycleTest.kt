@@ -28,7 +28,6 @@ class ResumeLifecycleTest {
     private fun field(vm: Any, name: String) = vm.javaClass.getDeclaredField(name).apply { isAccessible = true }
     @Suppress("UNCHECKED_CAST") private fun <T> state(vm: Any) = field(vm, "mutable").get(vm) as MutableStateFlow<T>
     private fun codex(): RemoteViewModel { lateinit var vm: RemoteViewModel; main { vm = RemoteViewModel(app); models += vm }; return vm }
-    private fun dsh(): DshViewModel { lateinit var vm: DshViewModel; main { vm = DshViewModel(app); models += vm }; return vm }
     private suspend fun await(test: () -> Boolean) = withTimeout(8_000) { while (!test()) delay(20) }
     private fun seedProfile() { Vault(app).put("profile", profile.json().toString()) }
     private suspend fun restored(vm: Any) { (field(vm, "restoreJob").get(vm) as Job).join() }
@@ -76,20 +75,18 @@ class ResumeLifecycleTest {
         assertTrue(bridge.unexpected.isEmpty())
     }
 
-    @Test fun longBackgroundReleasesBothChannels() = runBlocking {
-        val c = codex(); val d = dsh(); restored(c)
+    @Test fun longBackgroundReleasesCodexChannel() = runBlocking {
+        val c = codex(); restored(c)
         main {
             state<UiState>(c).value = UiState(connected = true, foreground = true)
-            state<DshState>(d).value = DshState(connected = true)
-            field(d, "visible").set(d, true)
         }
         bridges += FakeRpcBridge(c).also { it.install() }
-        main { c.background(); d.background() }
-        assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
+        main { c.background() }
+        assertTrue(c.state.value.connected)
         withTimeout(BACKGROUND_GRACE_MS + 5_000) {
-            while (c.state.value.connected || d.state.value.connected) delay(100)
+            while (c.state.value.connected) delay(100)
         }
-        assertNull(field(c, "rpc").get(c)); assertNull(field(d, "proxy").get(d))
+        assertNull(field(c, "rpc").get(c))
     }
 
     @Test fun codexListAppearsBeforeSlowStatusEnrichment() = runBlocking {
@@ -109,23 +106,18 @@ class ResumeLifecycleTest {
         await { vm.state.value.sessions.single().lastTurnStatus == "completed" }
     }
 
-    @Test fun changingTabsKeepsBothChannelsPastBackgroundTimeout() = runBlocking {
-        seedProfile(); val c = codex(); val d = dsh(); restored(c)
+    @Test fun changingTabsKeepsCodexChannelPastBackgroundTimeout() = runBlocking {
+        seedProfile(); val c = codex(); restored(c)
         main {
             state<UiState>(c).value = UiState(profile = profile, saved = true, connected = true, foreground = true)
-            state<DshState>(d).value = DshState(connected = true, webOrigin = "http://127.0.0.1:43123")
-            field(d, "active").set(d, true); field(d, "visible").set(d, true)
         }
         val cb = FakeRpcBridge(c).also { it.install(); bridges += it }
-        val db = DshWebProxy(0) {}
-        field(d, "proxy").set(d, db)
-        val crpc = field(c, "rpc").get(c); val drpc = field(d, "proxy").get(d)
-        main { c.leave(); d.leave() }
+        val crpc = field(c, "rpc").get(c)
+        main { c.leave() }
         delay(BACKGROUND_GRACE_MS + 500)
-        assertTrue(c.state.value.connected); assertTrue(d.state.value.connected)
-        assertSame(crpc, field(c, "rpc").get(c)); assertSame(drpc, field(d, "proxy").get(d))
-        assertEquals("http://127.0.0.1:43123", d.state.value.webOrigin)
-        assertTrue(cb.unexpected.isEmpty()); db.close()
+        assertTrue(c.state.value.connected)
+        assertSame(crpc, field(c, "rpc").get(c))
+        assertTrue(cb.unexpected.isEmpty())
     }
 
     @After fun cleanup() {

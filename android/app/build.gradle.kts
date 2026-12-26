@@ -46,7 +46,6 @@ android {
     packaging { resources.excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/DEPENDENCIES") }
 }
 dependencies {
-    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.room:room-runtime:2.8.4")
     annotationProcessor("androidx.room:room-compiler:2.8.4")
     implementation("org.commonmark:commonmark:0.32.0")

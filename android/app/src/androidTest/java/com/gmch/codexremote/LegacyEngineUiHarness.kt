@@ -11,9 +11,9 @@ import kotlinx.coroutines.cancel
 /** Keep existing isolated UI fixtures, but route them through the production app
  * coordinator/registry. This overload exists only in androidTest, never in the APK. */
 @Composable
-internal fun EngineApp(codex: RemoteViewModel, dsh: DshViewModel) {
+internal fun EngineApp(codex: RemoteViewModel) {
     val app = remember(codex) { AppViewModel(codex.getApplication()) }
-    val registry = remember(codex, dsh) { builtinEngines(app.viewModelScope, codex, dsh) }
+    val registry = remember(codex) { builtinEngines(app.viewModelScope, codex) }
     // Bind once per app/registry pair; remember must return a value (lint RememberReturnType).
     remember(app, registry) {
         app.bind(registry.runtime, legacyEnvironmentVerifier)
@@ -29,12 +29,11 @@ internal fun EngineApp(codex: RemoteViewModel, dsh: DshViewModel) {
 @Composable
 internal fun RemoteApp(vm: RemoteViewModel) {
     val app = remember(vm) { AppViewModel(vm.getApplication()) }
-    val dsh = remember(vm) { DshViewModel(vm.getApplication()) }
-    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm, dsh) }
+    val registry = remember(vm) { builtinEngines(app.viewModelScope, vm) }
     remember(app) { app.bind(registry.runtime, legacyEnvironmentVerifier); true }
     DisposableEffect(app) {
         app.start()
-        onDispose { app.stop(); app.viewModelScope.cancel(); dsh.viewModelScope.cancel() }
+        onDispose { app.stop(); app.viewModelScope.cancel() }
     }
     CompositionLocalProvider(LocalEngineDescriptors provides registry.runtime.descriptors) { RemoteApp(vm, app) }
 }

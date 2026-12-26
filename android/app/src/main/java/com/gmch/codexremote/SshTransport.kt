@@ -41,9 +41,6 @@ class SshTransport : Closeable {
     suspend fun awaitRetired(): Boolean = isRetirementExpired() || awaitClosed() || isRetirementExpired()
 
     private val sessions = mutableListOf<Session>()
-    @Volatile private var webSession: Session? = null
-    internal fun webChannel(): ChannelExec = checkNotNull(webSession).openChannel("exec") as ChannelExec
-    internal fun isWebSessionAlive(): Boolean = !closing && webSession?.isConnected == true
     private var channel: ChannelExec? = null
     private val clients = mutableListOf<JSch>()
     @Volatile private var closing = false
@@ -137,10 +134,6 @@ class SshTransport : Closeable {
             val target = session(profile.user, targetHost, targetPort,
                 if (profile.useJump) "${profile.host}:${profile.port} via ${profile.jumpHost}:${profile.jumpPort}" else "${profile.host}:${profile.port}",
                 "target-key", targetPassword)
-            if (endpoint === com.gmch.codexremote.engines.BuiltinEndpoints.DshWeb) {
-                webSession = target
-                return@withContext
-            }
             val exec = target.openChannel("exec") as ChannelExec
             channel = exec
             if (closing) { exec.disconnect(); error("连接已取消") }

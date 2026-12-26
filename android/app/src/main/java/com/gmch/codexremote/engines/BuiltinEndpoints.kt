@@ -23,9 +23,4 @@ object BuiltinEndpoints {
             return "bash -lc ${shellQuote(command)}"
         }
     }
-    val DshWeb = object : EngineEndpoint {
-        override val id = "dsh-web"
-        override val framing = RpcFraming.JsonLines
-        override fun command(profile: ConnectionProfile) = "pockethelm-dsh-web-v1"
-    }
 }

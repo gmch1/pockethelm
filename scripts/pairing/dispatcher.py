@@ -35,8 +35,5 @@ def install(config):
     host = Path.home() / '.local/share/pockethelm/host/pockethelmd'
     if host.is_file() and (host.parent / 'enabled').is_file():
         routes.setdefault('pockethelm-server-v1', [str(host), 'connect'])
-    web = Path.home() / ".local/share/pockethelm/dsh/web-entry"
-    if web.is_file():
-        routes.setdefault("pockethelm-dsh-web-v1", [str(web)])
     proxy = dispatcher(config['codexBinary'], routes)
     atomic(Path(config['proxyPath']), proxy, 0o700)

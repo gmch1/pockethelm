@@ -67,9 +67,6 @@ def install(config, check_only):
     if routes.get(ROUTE, command) != command:
         raise ValueError("此开发机已为该入口配置了其他程序。")
     routes[ROUTE] = command
-    web = Path.home() / ".local/share/pockethelm/dsh/web-entry"
-    if web.is_file():
-        routes.setdefault("pockethelm-dsh-web-v1", [str(web)])
     proxy = dispatcher(codex, routes)
     local = Path.home() / ".config/systemd/user" / UNIT
     if local.exists() and "Description=PocketHelm Codex service\n" not in local.read_text():

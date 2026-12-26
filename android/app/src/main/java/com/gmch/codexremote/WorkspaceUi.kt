@@ -298,7 +298,7 @@ internal fun WorkspaceListPage(engine: String, onEngine: (String) -> Unit,
         (selectSessions(sessions, term, "", false, true) + remoteRows).distinctBy { it.id }
     } else sessions
     val scoped = selectSessions(sources, if (searchingRemote) "" else term, activeProject, false, newestFirst,
-        prioritize || engine == "dsh" && newestFirst)
+        prioritize)
     val filtered = when {
         onlyRunning -> scoped.filter { it.running }
         onlyWaiting -> scoped.filter { it.priority == 3 }
@@ -470,9 +470,14 @@ private fun OfflineBanner(busy: Boolean, reconnect: () -> Unit) {
 /** Engine switch keeps one-tap access without owning a whole row (原型 toolbar row). */
 @Composable
 internal fun EngineTabs(engine: String, onEngine: (String) -> Unit, small: Boolean = false) {
+    val engines = LocalEngineDescriptors.current
+    if (engines.size == 1) {
+        if (!small) Text(engines.single().label, style = MaterialTheme.typography.titleLarge)
+        return
+    }
     Row(Modifier.height(48.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        LocalEngineDescriptors.current.forEach { (id, label) ->
+        engines.forEach { (id, label) ->
             val active = id == engine
             Box(Modifier.height(44.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
                 .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)

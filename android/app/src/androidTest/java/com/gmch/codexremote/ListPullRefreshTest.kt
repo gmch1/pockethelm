@@ -21,7 +21,7 @@ class ListPullRefreshTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val busy = mutableStateOf(false)
         val connected = mutableStateOf(true)
-        val engine = mutableStateOf("dsh")
+        val engine = mutableStateOf("sample")
         val sessions = mutableStateOf(emptyList<WorkspaceSession>())
         var calls = 0
         var result = CompletableDeferred<Boolean>()
@@ -82,7 +82,7 @@ class ListPullRefreshTest {
                 assertTrue("Tap $label", target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
             }
             swipe()
-            assertEquals("Empty DeepSeek list can refresh", 1, calls)
+            assertEquals("Empty sample list can refresh", 1, calls)
             expect("刷新中…")
             swipe()
             assertEquals("A manual refresh is already running", 1, calls)

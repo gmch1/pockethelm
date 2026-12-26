@@ -28,7 +28,7 @@ class UserManagerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             user_manager()
 
-    def test_install_check_preserves_dsh_web_route(self):
+    def test_install_ignores_retired_web_entry(self):
         import tempfile
         from pathlib import Path
         import install as host_install
@@ -54,4 +54,4 @@ class UserManagerTest(unittest.TestCase):
                 host_install.install({"codexBinary": str(codex_bin), "proxyPath": str(fake_home / "proxy")}, check_only=True)
 
             self.assertIn("pockethelm-server-v1", captured["routes"])
-            self.assertEqual(captured["routes"].get("pockethelm-dsh-web-v1"), [str(web_entry)])
+            self.assertNotIn("pockethelm-dsh-web-v1", captured["routes"])

@@ -45,22 +45,6 @@ class PreviewConnectionTest {
             assertTrue(vm.state.value.sessions.isNotEmpty())
             assertFalse(vm.state.value.sending)
             assertTrue(vm.state.value.outgoing.isEmpty())
-            withContext(Dispatchers.Main) { vm.disconnect() }
-            val dsh = withContext(Dispatchers.Main) { DshViewModel(app).also { it.enter() } }
-            try {
-                withTimeout(90000) {
-                    dsh.state.first { state ->
-                        check(state.error == null) { "dsh handshake failed" }
-                        state.connected && state.webOrigin != null
-                    }
-                }
-                assertTrue(dsh.state.value.webOrigin!!.startsWith("http://127.0.0.1:"))
-            } finally {
-                withContext(Dispatchers.Main) {
-                    dsh.disconnectManually()
-                    dsh.viewModelScope.cancel()
-                }
-            }
         } finally {
             ticket.delete()
             withContext(Dispatchers.Main) { vm.disconnect(); vm.viewModelScope.cancel() }

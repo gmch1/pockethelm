@@ -60,7 +60,7 @@ internal fun ConnectionScreen(environment: EnvironmentUiState, connection: Engin
     }
     switchTo?.let { host ->
         AlertDialog(onDismissRequest = { switchTo = null }, title = { Text("切换开发机？") },
-            text = { Text("${host.name} · ${host.root}\n切换前请先处理 DeepSeek 里还没发出的消息。") },
+            text = { Text("${host.name} · ${host.root}") },
             confirmButton = { TextButton({ switchTo = null; vm.saveProfile(host, "", "") }, enabled = !busy) { Text("切换") } },
             dismissButton = { TextButton({ switchTo = null }) { Text("取消") } })
     }

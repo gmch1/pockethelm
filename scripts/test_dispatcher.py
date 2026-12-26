@@ -38,11 +38,15 @@ class EndpointRegistryTests(unittest.TestCase):
             cmd.parent.mkdir(parents=True)
             cmd.write_text('#!/bin/sh\necho "$1"\n')
             cmd.chmod(0o700)
+            retired_web = base / ".local/share/pockethelm/dsh/web-entry"
+            retired_web.parent.mkdir(parents=True)
+            retired_web.touch()
             proxy = base / "proxy"
             config = {"proxyPath": str(proxy), "codexBinary": "/bin/true",
                       "engineEndpoints": {"pockethelm-dsh-v1": ["/bin/echo", "dsh"]}}
             install(config)
             self.assertNotIn("pockethelm-server-v1", proxy.read_text())
+            self.assertNotIn("pockethelm-dsh-web-v1", proxy.read_text())
             (cmd.parent / "enabled").write_text("v1")
             install(config)
             for route, expected in [("pockethelm-server-v1", "connect"), ("pockethelm-dsh-v1", "dsh")]:
